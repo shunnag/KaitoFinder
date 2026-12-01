@@ -246,7 +246,7 @@ nonisolated final class ArchiveCreationTests: XCTestCase {
     }
 
     func testConversionNamesRemoveTheWholeArchiveExtension() {
-        for suffix in ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tgz", "tar.lz", "tar.lzma", "tar.lz4", "tar.br", "tar.lzfse", "tar.sz", "tar.lzo", "tar.Z", "aar", "yaa", "7z", "lzh"] {
+        for suffix in ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tgz", "tar.lz", "tar.lzma", "tar.lz4", "tar.br", "tar.lzfse", "tar.sz", "tar.Z", "aar", "yaa", "7z", "lzh"] {
             let source = URL(fileURLWithPath: "/tmp/original.photos." + suffix)
             XCTAssertEqual(ArchiveCreationPlan.conversionName(for: source, format: .sevenZip), "original.photos.7z")
         }

@@ -122,7 +122,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         selection: { [weak self] in self?.readableSelection() },
         controller: { [weak self] in self },
         canPreview: { [weak self] in self?.archiveSession != nil && self?.materialization != nil },
-        didBecomeKey: { [weak self] in (self?.document as? ArchiveDocument)?.checkDeferredIdentityWhenKey() },
+        didBecomeKey: { [weak self] in (self?.document as? ArchiveDocument)?.archiveWindowDidBecomeKey() },
         forwardKey: { [weak self] event in self?.forwardQuickLookKey(event) ?? false })
     private var materializationSheet: ExtractionProgressSheet?
     private let openWithMenu: NSMenu
@@ -1303,7 +1303,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return archiveSession != nil && !isLocked && !operationInFlight
         case #selector(setArchivePassword(_:)), #selector(changeArchivePassword(_:)), #selector(removeArchivePassword(_:)):
             guard let session = archiveSession, !isLocked else { menuItem.toolTip = nil; return false }
-            menuItem.toolTip = session.passwordFormat == nil
+            // 既存の Apple Archive は変換元にできないため、別名で保存を勧めずに読み取り専用の理由を示す。
+            menuItem.toolTip = session.format == .appleArchive ? session.capabilities.readOnlyReason(bundle: bundle)
+                : session.passwordFormat == nil
                 ? String(localized: "この形式は暗号化できません。別名で保存で ZIP か 7z にしてください。", bundle: bundle)
                 : session.capabilities.readOnlyReason
             guard document is ArchiveDocument, !operationInFlight, session.passwordFormat != nil,
@@ -1315,7 +1317,11 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return menuItem.action == #selector(setArchivePassword(_:))
                 ? !session.hasEncryptedEntries : session.hasEncryptedEntries && session.hasKnownPassword
         case #selector(saveArchiveAs(_:)):
-            return archiveSession != nil && archiveSession?.requiresSplitRecovery != true && !isLocked && document is ArchiveDocument && !operationInFlight
+            // 既存の Apple Archive は GyoshukuKit が変換の入力にも使わない。保存先を選ばせる前に断る。
+            let convertible = archiveSession?.format != .appleArchive
+            menuItem.toolTip = convertible ? nil : archiveSession?.capabilities.readOnlyReason(bundle: bundle)
+            return archiveSession != nil && convertible && archiveSession?.requiresSplitRecovery != true && !isLocked
+                && document is ArchiveDocument && !operationInFlight
         case #selector(newFolder(_:)):
             menuItem.toolTip = editRefusal
             return archiveSession != nil && document is ArchiveDocument && editRefusal == nil && !outlineView.isRenaming
@@ -1872,7 +1878,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return
         }
         if !session.capabilities.canEdit {
-            offerConversion(urls: urls, incoming: incoming, session: session)
+            // 既存の Apple Archive は変換の入力にも使えないため、新しいアーカイブの作成を勧めずに理由だけを示す。
+            if session.format == .appleArchive {
+                reportImportFailure(session.capabilities.readOnlyReason(bundle: bundle) ?? ArchiveErrorText.describe(session.capabilities.editRefusal, bundle: bundle))
+            } else {
+                offerConversion(urls: urls, incoming: incoming, session: session)
+            }
             return
         }
         guard let document = document as? ArchiveDocument else { return }
@@ -2466,7 +2477,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     // MARK: - ウインドウの通知（NSWindowDelegate）
 
     func windowDidBecomeKey(_ notification: Notification) {
-        (document as? ArchiveDocument)?.checkDeferredIdentityWhenKey()
+        (document as? ArchiveDocument)?.archiveWindowDidBecomeKey()
     }
 
     func windowWillClose(_ notification: Notification) {

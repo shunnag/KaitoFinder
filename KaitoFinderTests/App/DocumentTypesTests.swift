@@ -26,7 +26,7 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             .tar: ["public.tar-archive", "org.gnu.gnu-zip-tar-archive"],
             .cpio: ["public.cpio-archive", "com.apple.bom-compressed-cpio"],
             .ar: ["com.shunnag.KaitoFinder.ar-archive", "org.debian.deb-archive"],
-            .iso: ["public.iso-image", "com.shunnag.KaitoFinder.cue-sheet", "com.alcohol-soft.mdf-image"],
+            .iso: ["public.iso-image", "com.shunnag.KaitoFinder.cue-sheet", "com.shunnag.KaitoFinder.mdf-image", "com.alcohol-soft.mdf-image"],
             .cab: ["com.microsoft.cab"],
             .rpm: ["com.redhat.rpm-archive"],
             .xar: ["com.apple.xar-archive", "com.apple.installer-package-archive"],
@@ -52,9 +52,7 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             .appleArchive: ["com.apple.archive"],
             .lzfse: ["com.shunnag.KaitoFinder.lzfse-archive"],
             .asar: ["com.shunnag.KaitoFinder.asar-archive"],
-            .squashfs: ["com.shunnag.KaitoFinder.squashfs-archive"],
-            .snappy: ["com.shunnag.KaitoFinder.snappy-archive"],
-            .lzop: ["com.shunnag.KaitoFinder.lzop-archive"]
+            .snappy: ["com.shunnag.KaitoFinder.snappy-archive"]
         ]
         XCTAssertEqual(Set(expected.keys), Set(KaitoKit.ArchiveFormat.allCases))
         let documents = try XCTUnwrap(declaration()["CFBundleDocumentTypes"] as? [[String: Any]])
@@ -67,7 +65,8 @@ nonisolated final class DocumentTypesTests: XCTestCase {
         XCTAssertEqual(declared, Set(expected.values.flatMap { $0 }).union([ArchiveDocumentController.splitVolumeType]))
         for (name, identifiers) in [
             "ZIP": expected[.zip], "XZ": expected[.xz], "ar": expected[.ar],
-            "ISO 9660": expected[.iso], "cpio": expected[.cpio],
+            "ISO 9660": ["public.iso-image"], "CUE Sheet": ["com.shunnag.KaitoFinder.cue-sheet"],
+            "Alcohol 120% MDF Image": ["com.shunnag.KaitoFinder.mdf-image", "com.alcohol-soft.mdf-image"], "cpio": expected[.cpio],
             "Compound File": expected[.compoundFile], "ARJ": expected[.arj]
         ] {
             let document = try XCTUnwrap(documents.first { $0["CFBundleTypeName"] as? String == name })
@@ -103,13 +102,11 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             "com.shunnag.KaitoFinder.pbzx-archive": ["pbzx"],
             "com.apple.bom-compressed-cpio": ["cpgz"],
             "com.shunnag.KaitoFinder.cue-sheet": ["cue"],
-            "com.alcohol-soft.mdf-image": ["mdf"],
+            "com.shunnag.KaitoFinder.mdf-image": ["mdf"],
             "com.apple.archive": ["aar", "yaa"],
-            "com.shunnag.KaitoFinder.lzfse-archive": ["lzfse", "lzvn"],
+            "com.shunnag.KaitoFinder.lzfse-archive": ["lzfse"],
             "com.shunnag.KaitoFinder.asar-archive": ["asar"],
-            "com.shunnag.KaitoFinder.squashfs-archive": ["squashfs", "sfs"],
-            "com.shunnag.KaitoFinder.snappy-archive": ["sz"],
-            "com.shunnag.KaitoFinder.lzop-archive": ["lzo", "tzo"]
+            "com.shunnag.KaitoFinder.snappy-archive": ["sz"]
         ]
         for (identifier, extensions) in expected {
             let matches = imports.filter { $0["UTTypeIdentifier"] as? String == identifier }
@@ -131,11 +128,26 @@ nonisolated final class DocumentTypesTests: XCTestCase {
         }
     }
 
+    func testMDFBindsTheUnarchiverIdentifierWithoutDeclaringAnotherVendorsType() throws {
+        // com.alcohol-soft.mdf-image は The Unarchiver が宣言する識別子。文書型で受けるだけで、他社の名前空間に型を宣言しない。
+        let imports = try XCTUnwrap(declaration()["UTImportedTypeDeclarations"] as? [[String: Any]])
+        let exports = try declaration()["UTExportedTypeDeclarations"] as? [[String: Any]] ?? []
+        XCTAssertFalse((imports + exports).contains { $0["UTTypeIdentifier"] as? String == "com.alcohol-soft.mdf-image" })
+        let documents = try XCTUnwrap(declaration()["CFBundleDocumentTypes"] as? [[String: Any]])
+        let mdf = try XCTUnwrap(documents.first { $0["CFBundleTypeName"] as? String == "Alcohol 120% MDF Image" })
+        XCTAssertEqual(mdf["LSItemContentTypes"] as? [String], ["com.shunnag.KaitoFinder.mdf-image", "com.alcohol-soft.mdf-image"])
+        let cue = try XCTUnwrap(imports.first { $0["UTTypeIdentifier"] as? String == "com.shunnag.KaitoFinder.cue-sheet" })
+        XCTAssertEqual(cue["UTTypeDescription"] as? String, "CUE Sheet")
+        let iso = try XCTUnwrap(documents.first { $0["CFBundleTypeName"] as? String == "ISO 9660" })
+        XCTAssertEqual(iso["LSItemContentTypes"] as? [String], ["public.iso-image"])
+    }
+
     func testDocumentRolesAndHandlerRanksRespectBuiltInOpeners() throws {
         let expected = [
             "ZIP": "Alternate", "tar": "Alternate", "gzip": "Alternate", "bzip2": "Alternate",
             "XZ": "Alternate", "UNIX compress": "Alternate", "cpio": "Alternate",
-            "ISO 9660": "Alternate", "xar": "Alternate", "Installer Package": "Alternate",
+            "ISO 9660": "Alternate", "CUE Sheet": "Alternate", "Alcohol 120% MDF Image": "Alternate",
+            "xar": "Alternate", "Installer Package": "Alternate",
             "7-Zip": "Default", "RAR": "Default", "LHA": "Default", "ar": "Default",
             "CAB": "Default", "RPM": "Default", "LZMA": "Default", "StuffIt": "Default",
             "StuffIt X": "Default", "Zstandard": "Default", "LZ4": "Default",
@@ -154,9 +166,7 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             "Apple Archive": "Alternate",
             "LZFSE": "Default",
             "ASAR": "Default",
-            "SquashFS": "Default",
             "Snappy": "Default",
-            "LZOP": "Default",
             ArchiveDocumentController.splitVolumeType: "None"
         ]
         let documents = try XCTUnwrap(declaration()["CFBundleDocumentTypes"] as? [[String: Any]])
@@ -220,13 +230,11 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             .appleArchive: "Apple Archive",
             .lzfse: "LZFSE",
             .asar: "ASAR",
-            .squashfs: "SquashFS",
-            .snappy: "Snappy",
-            .lzop: "LZOP"
+            .snappy: "Snappy"
         ]
         XCTAssertEqual(Set(expected.keys), Set(KaitoKit.ArchiveFormat.allCases))
         // 指定表記の LZMA も rawValue の大文字化と一致する。
-        let uppercaseNames: Set<KaitoKit.ArchiveFormat> = [.zip, .rar, .lha, .cab, .rpm, .lzma, .lz4, .udf, .wim, .chm, .arj, .lzfse, .asar, .lzop]
+        let uppercaseNames: Set<KaitoKit.ArchiveFormat> = [.zip, .rar, .lha, .cab, .rpm, .lzma, .lz4, .udf, .wim, .chm, .arj, .lzfse, .asar]
         for format in KaitoKit.ArchiveFormat.allCases {
             XCTAssertEqual(format.displayName, try XCTUnwrap(expected[format]), format.rawValue)
             XCTAssertFalse(format.displayName.isEmpty, format.rawValue)

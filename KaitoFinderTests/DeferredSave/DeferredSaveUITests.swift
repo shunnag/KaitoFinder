@@ -293,8 +293,11 @@ nonisolated final class DeferredSaveUITests: XCTestCase {
         let fixture = try DeferredSaveFixture(), document = fixture.document
         defer { document.close() }
         let source = try fixture.file("added.txt", contents: "staged preview")
-        _ = try await document.append(urls: [source], to: "", progress: Progress())
+        // 登録された UTType のない拡張子は、「このアプリケーションで開く」の一覧を作るために実体化する。
+        let unknown = try fixture.file("added.kfunknown", contents: "staged unknown")
+        _ = try await document.append(urls: [source, unknown], to: "", progress: Progress())
         try Data("changed source".utf8).write(to: source)
+        try Data("changed unknown".utf8).write(to: unknown)
         let session = try XCTUnwrap(document.session), controller = ArchiveWindowController(preferencesStore: fixture.store)
         document.addWindowController(controller)
         let materialization = try XCTUnwrap(document.materializationController())
@@ -324,21 +327,33 @@ nonisolated final class DeferredSaveUITests: XCTestCase {
         let openWith = try XCTUnwrap(controller.outlineView.menu?.items.first {
             $0.action == #selector(ArchiveWindowController.openWithEntry(_:))
         }?.submenu)
-        // 既知の UTType は一時コピーを作らずにアプリ一覧を組み立てる。
+        // 既知の UTType は一時コピーを作らずにアプリ一覧を組み立てる（LaunchServices が handler を返す環境だけ）。
+        if !NSWorkspace.shared.urlsForApplications(toOpen: controller.kindResolver.kind(for: node).type).isEmpty {
+            controller.menuNeedsUpdate(openWith)
+            XCTAssertNil(materialization.task)
+            XCTAssertTrue(openWith.items.contains { $0.action == #selector(ArchiveWindowController.openWithEntry(_:)) })
+        }
+        // 未知の種類は、コントローラーが選択から実体化した一時コピーで照会する。外部のアプリは起動しない。
+        let unknownRow = try XCTUnwrap((0..<controller.outlineView.numberOfRows).first {
+            (controller.outlineView.item(atRow: $0) as? EntryNode)?.name == "added.kfunknown"
+        })
+        controller.outlineView.selectRowIndexes(IndexSet(integer: unknownRow), byExtendingSelection: false)
+        let unknownNode = try XCTUnwrap(controller.outlineView.item(atRow: unknownRow) as? EntryNode)
+        XCTAssertTrue(controller.kindResolver.kind(for: unknownNode).type.isDynamic)
         controller.menuNeedsUpdate(openWith)
-        XCTAssertNil(materialization.task)
-        XCTAssertFalse(openWith.items.isEmpty)
-        // 同じ origin を使って外部オープン / Quick Look 用の実体化コピーが現在内容を運ぶことを確かめる。
-        let previewItem = ArchivePreviewItem(payload: delegate.payload,
-            capability: EntryReadCapability(entry: node.entry, isDirectory: false, format: session.format),
-            requiresProgress: false)
-        materialization.setSelection([previewItem])
-        materialization.display(index: 0) { _ in }
+        let loading = try XCTUnwrap(openWith.items.first)
+        XCTAssertEqual(openWith.items.count, 1)
+        XCTAssertFalse(loading.isEnabled)
         await materialization.task?.value
         let item = try XCTUnwrap(materialization.item(at: 0)), openURL = try XCTUnwrap(item.previewItemURL)
-        XCTAssertEqual(item.payload, delegate.payload)
-        XCTAssertEqual(try Data(contentsOf: openURL), Data("staged preview".utf8))
+        // Open With の実体は、保存前の追加の origin と現在の revision を持ち、追加時に退避した内容を運ぶ。
+        XCTAssertEqual(item.payload.path, "added.kfunknown")
+        XCTAssertEqual(item.payload.origin, .pending(try XCTUnwrap(unknownNode.entry?.pendingID)))
+        XCTAssertEqual(item.payload.revision, document.pendingChanges.revision)
+        XCTAssertEqual(try Data(contentsOf: openURL), Data("staged unknown".utf8))
         XCTAssertTrue(ArchiveTemporaryCopy.contains(openURL))
+        try await scenarioWait { !openWith.items.contains { $0 === loading } }
+        XCTAssertFalse(openWith.items.isEmpty)
         let revision = item.payload.revision
         _ = try await document.rename(fixture.node("added.txt"), to: "renamed.txt", progress: Progress())
         let fresh = try XCTUnwrap(document.materializationController())

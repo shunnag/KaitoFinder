@@ -168,6 +168,135 @@ nonisolated final class ArchiveSaveAsTests: XCTestCase {
         try await assertConversion(gzip: true, format: .zip)
     }
 
+    @MainActor func testSaveAsAppleArchiveKeepsSymlinkTargetsInSingleAndSplitOutput() async throws {
+        let directory = try ArchiveTestDirectory()
+        // 分割保存の索引と巻の記録は各成分を NOFOLLOW で開く。/var の別名を解決した場所に置く（製品では Application Support）。
+        let root = try volumePublishTestURL(directory.url)
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        // 64 KiB の巻に分かれるよう、圧縮の効かない内容にする。
+        var bytes = Data(count: 200_000)
+        bytes.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
+        try bytes.write(to: source.appendingPathComponent("note.bin"))
+        try FileManager.default.createSymbolicLink(atPath: source.appendingPathComponent("link").path, withDestinationPath: "note.bin")
+        let tar = root.appendingPathComponent("source.tar")
+        try directory.run(ExternalTool.bsdtar, ["--no-mac-metadata", "--no-xattrs", "-cf", tar.path, "-C", source.path, "note.bin", "link"])
+        let session = try ArchiveSession(url: tar)
+        let existing = try await ArchiveCreationController.existingArchive(from: session, progress: Progress())
+        XCTAssertEqual(existing.entries.first { $0.name == "link" }?.kind, .symlink)
+        let index = RecoverableWorkIndex(fileURL: root.appendingPathComponent("support/index.json"))
+        let metadata = ArchiveVolumeMetadataStore(fileURL: root.appendingPathComponent("support/metadata.json"))
+        for split in [false, true] {
+            let destination = root.appendingPathComponent(split ? "split.aar" : "single.aar")
+            var plan = ArchiveCreationPlan(sources: [], destination: destination, format: .appleArchive, existing: existing)
+            // 分割の出力は作業ファイルを読み直して照合する。Apple Archive の symlink は参照先を header に持ち、サイズは 0。
+            if split { plan.splitSchedule = .uniform(size: 65536) }
+            let output = try ArchiveCreationTransaction.run(plan: plan, progress: Progress(),
+                                                            volumeIndex: index, metadataStore: metadata)
+            let reopened = try ArchiveSession(url: output)
+            XCTAssertEqual(reopened.format, .appleArchive)
+            XCTAssertNil(reopened.capabilities.mode, "保存した Apple Archive は読み取り専用で開く")
+            if split { XCTAssertGreaterThan(reopened.volumeLayout?.volumes.count ?? 0, 1) }
+            let entries = await reopened.entries()
+            let link = try XCTUnwrap(entries.first { $0.name == "link" })
+            XCTAssertEqual(link.kind, .symlink)
+            XCTAssertEqual(link.formatSpecific["linkPath"], "note.bin")
+            XCTAssertEqual(try ArchiveOracle.contents(output)["note.bin"], bytes)
+            await reopened.close()
+        }
+        XCTAssertTrue(try index.entries().isEmpty)
+        await session.close()
+    }
+
+    @MainActor func testExistingAppleArchiveIsNotOfferedAsConversionSource() async throws {
+        let directory = try ArchiveTestDirectory()
+        let source = directory.url.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        try Data("inside".utf8).write(to: source.appendingPathComponent("note.txt"))
+        let archive = directory.url.appendingPathComponent("tool.aar")
+        try directory.run(ExternalTool.appleArchive, ["archive", "-d", source.path, "-o", archive.path])
+        let original = try Data(contentsOf: archive)
+        let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
+        let document = ArchiveDocument(undoStack: ArchiveUndoStack(), preferencesStore: store)
+        try document.read(from: archive, ofType: "archive")
+        document.fileURL = archive
+        let controller = ArchiveWindowController(preferencesStore: store)
+        document.addWindowController(controller)
+        let session = try XCTUnwrap(document.session), snapshot = await session.snapshot()
+        controller.display(EntryNode.tree(from: snapshot.entries), session: session,
+                           materializationController: document.materializationController())
+        closeDocumentAfterTest(document, controller: controller, retaining: (suite, directory))
+        let reason = try XCTUnwrap(session.capabilities.readOnlyReason)
+
+        // GyoshukuKit は既存の Apple Archive を変換の入力に使わない。失敗は翻訳済みの形式の拒否で示す。
+        let existing = try await ArchiveCreationController.existingArchive(from: session, progress: Progress())
+        let converted = directory.url.appendingPathComponent("converted.zip")
+        XCTAssertThrowsError(try ArchiveCreationTransaction.run(
+            plan: .init(sources: [], destination: converted, format: .zip, existing: existing), progress: Progress())) { error in
+            guard case RewriterError.unsupportedFormat = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(ArchiveErrorText.describe(error), String(localized: "対応していないアーカイブ形式です"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: converted.path))
+
+        // 「別名で保存…」は保存先を選ばせる前に断り、理由を示す。
+        let saveAs = NSMenuItem(title: "", action: #selector(ArchiveWindowController.saveArchiveAs(_:)), keyEquivalent: "")
+        XCTAssertFalse(controller.validateMenuItem(saveAs))
+        XCTAssertEqual(saveAs.toolTip, reason)
+        // パスワードの項目も、使えない「別名で保存」を勧めずに読み取り専用の理由を示す。
+        for action in [#selector(ArchiveWindowController.setArchivePassword(_:)), #selector(ArchiveWindowController.changeArchivePassword(_:)),
+                       #selector(ArchiveWindowController.removeArchivePassword(_:))] {
+            let item = NSMenuItem(title: "", action: action, keyEquivalent: "")
+            XCTAssertFalse(controller.validateMenuItem(item))
+            XCTAssertEqual(item.toolTip, reason)
+        }
+        // 項目を加えようとしても、新しいアーカイブの作成を勧めずに理由だけを示す。
+        let incoming = directory.url.appendingPathComponent("incoming.txt")
+        try Data("incoming".utf8).write(to: incoming)
+        controller.startImport(urls: [incoming], incoming: nil, folder: "")
+        XCTAssertNil(controller.conversionConfirmation)
+        XCTAssertNil(controller.creationController)
+        XCTAssertNil(controller.extractionTask)
+        try await waitUntil("追加できない理由のシートが出ること") { controller.window?.attachedSheet != nil }
+        let sheet = try XCTUnwrap(controller.window?.attachedSheet)
+        controller.window?.endSheet(sheet)
+        XCTAssertEqual(try Data(contentsOf: archive), original)
+    }
+
+    @MainActor func testSaveAsAppleArchiveOpensSavedArchiveReadOnlyAndKeepsOriginalBytes() async throws {
+        let (directory, document, controller, store) = try await interface()
+        let source = try XCTUnwrap(document.fileURL), original = try Data(contentsOf: source)
+        let expected = try contents(source), oldSession = try XCTUnwrap(document.session)
+        let destination = directory.url.appendingPathComponent("saved.aar")
+        let creator = ArchiveCreationController(store: store)
+        creator.destinationHandler = { save, _ in
+            let index = try XCTUnwrap(ArchiveSavePanelController.formats.firstIndex(of: .appleArchive))
+            save.formatPopup.selectItem(at: index)
+            save.changeFormat(save.formatPopup)
+            return destination
+        }
+        // Apple Archive は作成と変換だけに対応する。保存後は読み取り専用の文書へ切り替え、保存の成功を失敗として扱わない。
+        try await controller.saveArchiveAs(using: creator)
+        XCTAssertEqual(document.fileURL, destination)
+        XCTAssertEqual(document.fileType, ArchiveSavePanelController.contentType(for: GyoshukuKit.ArchiveFormat.appleArchive).identifier)
+        let session = try XCTUnwrap(document.session)
+        XCTAssertFalse(session === oldSession)
+        XCTAssertEqual(session.sourceURL, destination)
+        XCTAssertEqual(session.format, .appleArchive)
+        XCTAssertNil(session.capabilities.mode)
+        XCTAssertEqual(session.capabilities.refusal, .format("Apple Archive"))
+        XCTAssertEqual(try contents(destination), expected)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        let saved = try Data(contentsOf: destination)
+        do {
+            _ = try await document.createFolder(in: "", baseName: "after-save", progress: Progress())
+            XCTFail("保存した Apple Archive は編集できない")
+        } catch ExtractionFailure.refused(let reason) {
+            XCTAssertEqual(reason, session.capabilities.readOnlyReason)
+        }
+        XCTAssertEqual(try Data(contentsOf: destination), saved)
+        XCTAssertNil(controller.creationController)
+    }
+
     @MainActor func testSaveAsKeepsAcceptedPromiseAliveUntilDelayedWriteCompletes() async throws {
         let (directory, document, _, _) = try await interface()
         let oldSession = try XCTUnwrap(document.session)

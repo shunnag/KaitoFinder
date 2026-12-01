@@ -89,6 +89,7 @@
 				<string>public.lha-archive</string>
 				<string>public.iso-image</string>
 				<string>com.shunnag.KaitoFinder.cue-sheet</string>
+				<string>com.shunnag.KaitoFinder.mdf-image</string>
 				<string>com.alcohol-soft.mdf-image</string>
 				<string>public.cpio-archive</string>
 				<string>com.apple.bom-compressed-cpio</string>
@@ -121,9 +122,7 @@
 				<string>com.apple.archive</string>
 				<string>com.shunnag.KaitoFinder.lzfse-archive</string>
 				<string>com.shunnag.KaitoFinder.asar-archive</string>
-				<string>com.shunnag.KaitoFinder.squashfs-archive</string>
 				<string>com.shunnag.KaitoFinder.snappy-archive</string>
-				<string>com.shunnag.KaitoFinder.lzop-archive</string>
 				<string>com.shunnag.KaitoFinder.split-volume</string>
 			</array>
 			<key>NSRequiredContext</key>
@@ -288,7 +287,34 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.iso-image</string>
+			</array>
+			<key>NSDocumentClass</key>
+			<string>$(PRODUCT_MODULE_NAME).ArchiveDocument</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>CUE Sheet</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
 				<string>com.shunnag.KaitoFinder.cue-sheet</string>
+			</array>
+			<key>NSDocumentClass</key>
+			<string>$(PRODUCT_MODULE_NAME).ArchiveDocument</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Alcohol 120% MDF Image</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.shunnag.KaitoFinder.mdf-image</string>
 				<string>com.alcohol-soft.mdf-image</string>
 			</array>
 			<key>NSDocumentClass</key>
@@ -650,20 +676,6 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>SquashFS</string>
-			<key>CFBundleTypeRole</key>
-			<string>Viewer</string>
-			<key>LSHandlerRank</key>
-			<string>Default</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>com.shunnag.KaitoFinder.squashfs-archive</string>
-			</array>
-			<key>NSDocumentClass</key>
-			<string>$(PRODUCT_MODULE_NAME).ArchiveDocument</string>
-		</dict>
-		<dict>
-			<key>CFBundleTypeName</key>
 			<string>Snappy</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
@@ -672,20 +684,6 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.shunnag.KaitoFinder.snappy-archive</string>
-			</array>
-			<key>NSDocumentClass</key>
-			<string>$(PRODUCT_MODULE_NAME).ArchiveDocument</string>
-		</dict>
-		<dict>
-			<key>CFBundleTypeName</key>
-			<string>LZOP</string>
-			<key>CFBundleTypeRole</key>
-			<string>Viewer</string>
-			<key>LSHandlerRank</key>
-			<string>Default</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>com.shunnag.KaitoFinder.lzop-archive</string>
 			</array>
 			<key>NSDocumentClass</key>
 			<string>$(PRODUCT_MODULE_NAME).ArchiveDocument</string>
@@ -1636,7 +1634,7 @@
 			<key>UTTypeIdentifier</key>
 			<string>com.shunnag.KaitoFinder.cue-sheet</string>
 			<key>UTTypeDescription</key>
-			<string>ISO 9660</string>
+			<string>CUE Sheet</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
@@ -1652,9 +1650,9 @@
 		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.alcohol-soft.mdf-image</string>
+			<string>com.shunnag.KaitoFinder.mdf-image</string>
 			<key>UTTypeDescription</key>
-			<string>ISO 9660</string>
+			<string>Alcohol 120% MDF Image</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
@@ -1702,7 +1700,6 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>lzfse</string>
-					<string>lzvn</string>
 				</array>
 			</dict>
 		</dict>
@@ -1726,25 +1723,6 @@
 		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.shunnag.KaitoFinder.squashfs-archive</string>
-			<key>UTTypeDescription</key>
-			<string>SquashFS</string>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-				<string>public.archive</string>
-			</array>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>squashfs</string>
-					<string>sfs</string>
-				</array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeIdentifier</key>
 			<string>com.shunnag.KaitoFinder.snappy-archive</string>
 			<key>UTTypeDescription</key>
 			<string>Snappy</string>
@@ -1758,25 +1736,6 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>sz</string>
-				</array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>com.shunnag.KaitoFinder.lzop-archive</string>
-			<key>UTTypeDescription</key>
-			<string>LZOP</string>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-				<string>public.archive</string>
-			</array>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>lzo</string>
-					<string>tzo</string>
 				</array>
 			</dict>
 		</dict>

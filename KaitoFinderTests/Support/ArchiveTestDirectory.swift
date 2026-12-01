@@ -70,6 +70,8 @@ nonisolated enum ExternalTool {
     static let sevenZip = "/opt/homebrew/bin/7zz"
     static let xz = "/opt/homebrew/bin/xz"
     static let zstd = "/opt/homebrew/bin/zstd"
+    static let appleArchive = "/usr/bin/aa"
+    static let compressionTool = "/usr/bin/compression_tool"
 
     /// `tool` を実行できない環境では、テストを失敗ではなく XCTSkip にする。
     static func require(_ tool: String) throws {

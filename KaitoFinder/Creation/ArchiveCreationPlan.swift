@@ -150,8 +150,8 @@ nonisolated struct ArchiveCreationPlan: Sendable {
         let name = archive.lastPathComponent
         // 二重拡張子も一つのアーカイブ拡張子として外し、形式変換と一括展開で共有する。
         let wrappers = [
-            "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz4", "tar.lzma", "tar.lz", "tar.br", "tar.lzfse", "tar.sz", "tar.lzo", "tar.Z",
-            "cpio.gz", "cpio.bz2", "cpio.xz", "cpio.zst", "cpio.lz4", "cpio.lzma", "cpio.lz", "cpio.br", "cpio.lzfse", "cpio.sz", "cpio.lzo", "cpio.Z"
+            "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz4", "tar.lzma", "tar.lz", "tar.br", "tar.lzfse", "tar.sz", "tar.Z",
+            "cpio.gz", "cpio.bz2", "cpio.xz", "cpio.zst", "cpio.lz4", "cpio.lzma", "cpio.lz", "cpio.br", "cpio.lzfse", "cpio.sz", "cpio.Z"
         ]
         let stem: String
         if let suffix = wrappers.first(where: { name.lowercased().hasSuffix("." + $0.lowercased()) }) {

@@ -194,6 +194,7 @@ nonisolated final class TarBackslashExtractionTests: XCTestCase {
     @MainActor func testZIPKeepsPortableExtractionCapabilityAndPromiseName() async throws {
         let fixture = try Fixture(suffix: "zip", names: ["a\\b.txt", "x\\..\\y"]), output = try fixture.output()
         let session = try ArchiveSession(url: fixture.archive), entries = await session.entries()
+        XCTAssertEqual(session.pendingNameSyntax, .portable)
         let result = try await ExtractionService.extract(.init(entries: entries), from: session, to: output)
         XCTAssertEqual(result.failures.map(\.name), ["x\\..\\y"])
         XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("a/b.txt")), Data("0".utf8))
@@ -216,10 +217,39 @@ nonisolated final class TarBackslashExtractionTests: XCTestCase {
                 else { XCTAssertThrowsError(try ExtractionPath.components(name, syntax: syntax), name) }
             }
         }
-        XCTAssertEqual(ExtractionPath.NameSyntax(KaitoKit.ArchiveFormat.tar), .posix)
+        // Apple Archive と ASAR も / だけで区切る POSIX の path を持つ。
+        for format: KaitoKit.ArchiveFormat in [.tar, .appleArchive, .asar] { XCTAssertEqual(ExtractionPath.NameSyntax(format), .posix) }
         for format: KaitoKit.ArchiveFormat in [.zip, .cpio, .ar, .xar, .iso] { XCTAssertEqual(ExtractionPath.NameSyntax(format), .portable) }
         for format: GyoshukuKit.ArchiveFormat in [.tar, .tarGzip, .tarBzip2, .tarXZ] { XCTAssertEqual(ExtractionPath.NameSyntax(format), .posix) }
         for format: GyoshukuKit.ArchiveFormat in [.zip, .sevenZip, .lha] { XCTAssertEqual(ExtractionPath.NameSyntax(format), .portable) }
+    }
+
+    @MainActor func testAppleArchiveKeepsBackslashAndDriveLetterNamesAndRefusesBackslashParents() async throws {
+        let directory = try ArchiveTestDirectory()
+        let source = directory.url.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        let names = ["foo\\bar", "a:notes.txt", "x\\..\\y"]
+        for (index, name) in names.enumerated() { try Data(String(index).utf8).write(to: source.appendingPathComponent(name)) }
+        let archive = directory.url.appendingPathComponent("names.aar")
+        try directory.run(ExternalTool.appleArchive, ["archive", "-d", source.path, "-o", archive.path])
+        let session = try ArchiveSession(url: archive)
+        XCTAssertEqual(session.format, .appleArchive)
+        // 保存前モードの一覧の解決も、読み取り専用の .aar では展開と同じ POSIX の規則を使う。
+        XCTAssertEqual(session.pendingNameSyntax, .posix)
+        let entries = await session.entries()
+        // 一覧は / だけで区切る。\ も先頭の a: も名前の一部として一つの項目に見せる。
+        let listed = EntryNode.tree(from: entries).children.filter { !$0.isDirectory }.map { Data($0.name.utf8) }
+        XCTAssertEqual(Set(listed), Set(names.map { Data($0.utf8) }))
+        let output = directory.url.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+        let result = try await ExtractionService.extract(.init(entries: entries), from: session, to: output)
+        // \ で区切った .. は POSIX の名前でも親へ戻る一歩として拒否する。
+        XCTAssertEqual(result.failures.map(\.name), ["x\\..\\y"])
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: output.path).map { Data($0.utf8) }),
+                       Set(["foo\\bar", "a:notes.txt"].map { Data($0.utf8) }))
+        XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("foo\\bar")), Data("0".utf8))
+        XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("a:notes.txt")), Data("1".utf8))
+        await session.close()
     }
 
     func testDestinationKeepsPortableDefaultAndDefendsPOSIXComponents() throws {

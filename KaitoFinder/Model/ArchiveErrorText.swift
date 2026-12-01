@@ -45,6 +45,9 @@ nonisolated enum ArchiveErrorText {
             }
         case let error as RewriterError:
             switch error {
+            // 既存の Apple Archive は編集・変換の入力に使えない。理由の文は GyoshukuKit の日本語だけなので、
+            // 翻訳済みの形式の拒否で示す。
+            case .unsupportedFormat: return String(localized: "対応していないアーカイブ形式です", bundle: bundle)
             case .unrepresentable(let entry, let reason):
                 return String(localized: "書き直せない項目があります: \(entry)(\(reason))", bundle: bundle)
             case .password(nil): return String(localized: "暗号化されたアーカイブです", bundle: bundle)

@@ -70,29 +70,45 @@ nonisolated final class ExtractionOutputBudgetTests: XCTestCase {
         XCTAssertThrowsError(try budget.writing(1, on: fd, file: &staged) {})
     }
 
-    func testAmpleVolumeHeadroomAmortizesSpaceQueriesWithoutWeakeningLowSpaceEnforcement() throws {
+    func testManyTinyAndEmptyFilesCannotConsumeVolumeReserve() throws {
         let dir = try ArchiveTestDirectory()
         let fd = open(dir.url.path, O_RDONLY | O_DIRECTORY)
         XCTAssertGreaterThanOrEqual(fd, 0)
         defer { close(fd); withExtendedLifetime(dir) {} }
-        let free = Mutex<UInt64>(10 << 30) // 10 GiB
+        // 空き容量に余裕のある大きなボリュームでも、作成したファイルの数だけ空き容量を照会する。
+        // 割り当ての単位とメタデータで、1 ファイルごとに中身の大きさとは無関係に空き容量が減る状況を模す。
+        let initialFree: UInt64 = 2 << 30
+        let reserve = min(UInt64(1) << 30, initialFree / 20)
+        let perFile: UInt64 = 1 << 20
+        let free = Mutex<UInt64>(initialFree)
         let queries = Mutex(0)
-        let budget = ExtractionOutputBudget(archiveLimit: 1 << 30, available: { _ in
+        let budget = ExtractionOutputBudget(archiveLimit: 1 << 40, available: { _ in
             queries.withLock { $0 += 1 }
             return free.withLock { $0 }
         }, maximum: { _ in nil })
-
-        // 十分な余裕がある間は 128 KiB × 32 チャンク（4 MiB）のあいだ fstatvfs を再照会しない。
-        var file = try budget.begin(on: fd, declared: 4 << 20, isStaged: false)
-        XCTAssertEqual(queries.withLock { $0 }, 1)
-        for _ in 0..<32 {
-            try budget.writing(128 << 10, on: fd, file: &file) {}
+        var begins = 0, created = 0
+        var refusal: (any Error)?
+        // 空ファイル（writing を呼ばない）と 1 バイトのファイルを交互に作る。
+        while begins < 4096 {
+            let declared: UInt64 = begins.isMultiple(of: 2) ? 0 : 1
+            do {
+                begins += 1
+                var file = try budget.begin(on: fd, declared: declared, isStaged: false)
+                free.withLock { $0 -= min($0, perFile) }
+                if declared > 0 { try budget.writing(1, on: fd, file: &file) {} }
+                created += 1
+            } catch {
+                refusal = error
+                break
+            }
         }
-        XCTAssertEqual(queries.withLock { $0 }, 1)
-
-        // 4 MiB のキャッシュを使い切った次のチャンクで再照会し、空き容量低下を直ちに検出する。
-        free.withLock { $0 = 1 << 20 } // 1 MiB < reserve (512 MiB)
-        XCTAssertThrowsError(try budget.writing(128 << 10, on: fd, file: &file) {})
-        XCTAssertEqual(queries.withLock { $0 }, 2)
+        guard case ExtractionFailure.system(let code)? = refusal as? ExtractionFailure else {
+            return XCTFail("予約を消費する前に ENOSPC で止まること: \(String(describing: refusal))")
+        }
+        XCTAssertEqual(code, ENOSPC)
+        XCTAssertGreaterThan(created, 0)
+        XCTAssertGreaterThanOrEqual(queries.withLock { $0 }, begins, "作成するファイルごとに空き容量を照会する")
+        // 予約を下回るのは、最後に許可したファイル 1 個分の割り当てまで。
+        XCTAssertGreaterThanOrEqual(free.withLock { $0 } + perFile, reserve)
     }
 }

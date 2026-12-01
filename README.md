@@ -52,7 +52,7 @@ Finder のサービスの「**KaitoFinderで圧縮**」からも作成できま�
 - **分割アーカイブはどう開きますか。** 全巻を同じフォルダに置き、「ファイル > 開く…」で選びます。
   `.001`・`.zNN`・`.zxNN` は Finder に関連付けません。[編集と保存の条件](Documentation/user-guide.md#分割アーカイブの編集と保存)も確認してください。
 - **設定や表示を変えたいです。** 「KaitoFinder > 設定…」（⌘,）に一般・圧縮・展開・パフォーマンス・アップデートの設定があります。圧縮はZIP / 7z / tar / LHAに分かれ、並列数・電力・速さ優先はパフォーマンスで変更できます。列や文字の大きさは「表示 > 表示オプションを表示」（⌘J）で変更できます。
-- **開けない・編集できない形式があります。** 読み取り専用の形式は「別名で保存…」で変換できます。
+- **開けない・編集できない形式があります。** 読み取り専用の形式は「別名で保存…」で変換できます（既存の Apple Archive を除く）。
   [対応形式](Documentation/formats.md)と[制限](Documentation/limitations.md)を確認し、問題が続く場合は[GitHub Issues](https://github.com/shunnag/KaitoFinder/issues)へアプリと macOS のバージョン・形式・操作手順をお知らせください。
 
 ## 対応形式
@@ -77,13 +77,13 @@ Finder のサービスの「**KaitoFinderで圧縮**」からも作成できま�
 
 ## ライセンスと謝辞
 
-KaitoFinder は [MIT ライセンス](LICENSE)で公開しています。0.11.0 には次のライブラリを同梱しています。
+KaitoFinder は [MIT ライセンス](LICENSE)で公開しています。0.12.0 には次のライブラリを同梱しています。
 
-- [KaitoKit](https://github.com/shunnag/KaitoKit) 0.23.0 — 読み取り
-- [GyoshukuKit](https://github.com/shunnag/GyoshukuKit) 0.19.0 — 書き込み
+- [KaitoKit](https://github.com/shunnag/KaitoKit) 0.24.0 — 読み取り
+- [GyoshukuKit](https://github.com/shunnag/GyoshukuKit) 0.20.0 — 書き込み
 - [Sparkle](https://sparkle-project.org/) 2.10.1 — 自動更新
 
-同梱版と変更点は[0.11.0 のリリースノート](Documentation/releases/0.11.0.md)をご覧ください。
+同梱版と変更点は[0.12.0 のリリースノート](Documentation/releases/0.12.0.md)をご覧ください。
 開発者向けのビルド・テスト・配布手順は[開発者向け情報](Documentation/development.md)をご覧ください。
 
 ## English
@@ -122,7 +122,7 @@ File > Expand Archives… also extracts several archives together. See the [user
 - **Passwords:** Enter the creator's password. “Remember this password” reuses it automatically and is off by default.
 - **Split archives:** Keep all volumes together and use File > Open…; `.001` / `.zNN` / `.zxNN` have no Finder association. Check the [editing conditions](Documentation/user-guide.md#add-and-edit).
 - **Settings:** KaitoFinder > Settings… (⌘,) has General / Compression / Extract / Performance / Updates. Compression has ZIP / 7z / tar / LHA tabs; threads, power usage and speed preference are in Performance. View > Show View Options (⌘J) changes columns and text size.
-- **Read-only or unsupported files:** Try Save As… to convert; see [limitations](Documentation/limitations.md#english). Report app and macOS versions, format and steps via [GitHub Issues](https://github.com/shunnag/KaitoFinder/issues).
+- **Read-only or unsupported files:** Try Save As… to convert (except existing Apple Archives); see [limitations](Documentation/limitations.md#english). Report app and macOS versions, format and steps via [GitHub Issues](https://github.com/shunnag/KaitoFinder/issues).
 
 ### Formats
 
@@ -140,4 +140,4 @@ Archive operations run on your Mac. Update checks and downloads connect to GitHu
 
 ### License
 
-[MIT licensed](LICENSE). Version 0.11.0 includes KaitoKit 0.23.0 (reading), GyoshukuKit 0.19.0 (writing), and Sparkle 2.10.1 (updates). See the [0.11.0 release notes](Documentation/releases/0.11.0.md).
+[MIT licensed](LICENSE). Version 0.12.0 includes KaitoKit 0.24.0 (reading), GyoshukuKit 0.20.0 (writing), and Sparkle 2.10.1 (updates). See the [0.12.0 release notes](Documentation/releases/0.12.0.md).

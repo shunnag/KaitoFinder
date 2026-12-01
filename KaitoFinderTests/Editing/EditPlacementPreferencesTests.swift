@@ -107,8 +107,10 @@ nonisolated final class EditPlacementPreferencesTests: XCTestCase {
         for format in ArchivePreferences.formats where format != .zip {
             for placement: AdditionPlacement in [.end, .beginning] {
                 let directory = try ArchiveTestDirectory()
-                let url = directory.url.appendingPathComponent("input." + ArchiveCreationPlan.filenameExtension(for: format))
-                let writer = try ArchiveWriter.create(url: url, format: format)
+                // 既存の Apple Archive は書き直しの入力に使えない。Apple Archive は tar からの変換で追加位置を確かめる。
+                let inputFormat: GyoshukuKit.ArchiveFormat = format == .appleArchive ? .tar : format
+                let url = directory.url.appendingPathComponent("input." + ArchiveCreationPlan.filenameExtension(for: inputFormat))
+                let writer = try ArchiveWriter.create(url: url, format: inputFormat)
                 try writer.add(data: Data("original".utf8), as: "original"); try writer.finish()
                 let source = directory.url.appendingPathComponent("added"); try Data("added".utf8).write(to: source)
                 let output = directory.url.appendingPathComponent("output." + ArchiveCreationPlan.filenameExtension(for: format))

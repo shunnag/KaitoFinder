@@ -5797,163 +5797,163 @@
         }
       }
     },
-    "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.Zには設定がありません。" : {
+    "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。" : {
       "extractionState" : "manual",
       "localizations" : {
         "cs" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Stejné úrovně se používají pro samostatné soubory (.gz, .bz2, .xz, .zst, .lz a .lzma). tar, tar.lz4, tar.br a tar.Z nemají nastavení."
+            "value" : "Stejné úrovně se používají pro samostatné soubory (.gz, .bz2, .xz, .zst, .lz a .lzma). tar, tar.lz4, tar.br, tar.lzfse a tar.Z nemají nastavení."
           }
         },
         "da" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "De samme niveauer bruges til enkeltstående filer (.gz, .bz2, .xz, .zst, .lz og .lzma). tar, tar.lz4, tar.br og tar.Z har ingen indstillinger."
+            "value" : "De samme niveauer bruges til enkeltstående filer (.gz, .bz2, .xz, .zst, .lz og .lzma). tar, tar.lz4, tar.br, tar.lzfse og tar.Z har ingen indstillinger."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dieselben Stufen gelten für einzelne Dateien (.gz, .bz2, .xz, .zst, .lz und .lzma). Für tar, tar.lz4, tar.br und tar.Z gibt es keine Einstellungen."
+            "value" : "Dieselben Stufen gelten für einzelne Dateien (.gz, .bz2, .xz, .zst, .lz und .lzma). Für tar, tar.lz4, tar.br, tar.lzfse und tar.Z gibt es keine Einstellungen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The same levels apply to standalone files (.gz, .bz2, .xz, .zst, .lz, and .lzma). Plain tar, tar.lz4, tar.br, and tar.Z have no settings."
+            "value" : "The same levels apply to standalone files (.gz, .bz2, .xz, .zst, .lz, and .lzma). Plain tar, tar.lz4, tar.br, tar.lzfse, and tar.Z have no settings."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Los mismos niveles se aplican a archivos independientes (.gz, .bz2, .xz, .zst, .lz y .lzma). tar, tar.lz4, tar.br y tar.Z no tienen ajustes."
+            "value" : "Los mismos niveles se aplican a archivos independientes (.gz, .bz2, .xz, .zst, .lz y .lzma). tar, tar.lz4, tar.br, tar.lzfse y tar.Z no tienen ajustes."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Samoja tasoja käytetään erillisiin tiedostoihin (.gz, .bz2, .xz, .zst, .lz ja .lzma). Muodoille tar, tar.lz4, tar.br ja tar.Z ei ole asetuksia."
+            "value" : "Samoja tasoja käytetään erillisiin tiedostoihin (.gz, .bz2, .xz, .zst, .lz ja .lzma). Muodoille tar, tar.lz4, tar.br, tar.lzfse ja tar.Z ei ole asetuksia."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les mêmes niveaux s’appliquent aux fichiers seuls (.gz, .bz2, .xz, .zst, .lz et .lzma). tar, tar.lz4, tar.br et tar.Z n’ont pas de réglages."
+            "value" : "Les mêmes niveaux s’appliquent aux fichiers seuls (.gz, .bz2, .xz, .zst, .lz et .lzma). tar, tar.lz4, tar.br, tar.lzfse et tar.Z n’ont pas de réglages."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "यही स्तर अलग फ़ाइलों (.gz, .bz2, .xz, .zst, .lz और .lzma) पर भी लागू होते हैं। tar, tar.lz4, tar.br और tar.Z की कोई सेटिंग नहीं है।"
+            "value" : "यही स्तर अलग फ़ाइलों (.gz, .bz2, .xz, .zst, .lz और .lzma) पर भी लागू होते हैं। tar, tar.lz4, tar.br, tar.lzfse और tar.Z की कोई सेटिंग नहीं है।"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Level yang sama berlaku untuk file mandiri (.gz, .bz2, .xz, .zst, .lz, dan .lzma). tar, tar.lz4, tar.br, dan tar.Z tidak memiliki pengaturan."
+            "value" : "Level yang sama berlaku untuk file mandiri (.gz, .bz2, .xz, .zst, .lz, dan .lzma). tar, tar.lz4, tar.br, tar.lzfse, dan tar.Z tidak memiliki pengaturan."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gli stessi livelli si applicano ai file singoli (.gz, .bz2, .xz, .zst, .lz e .lzma). tar, tar.lz4, tar.br e tar.Z non hanno impostazioni."
+            "value" : "Gli stessi livelli si applicano ai file singoli (.gz, .bz2, .xz, .zst, .lz e .lzma). tar, tar.lz4, tar.br, tar.lzfse e tar.Z non hanno impostazioni."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.Zには設定がありません。"
+            "value" : "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "단독 파일(.gz, .bz2, .xz, .zst, .lz, .lzma)에도 같은 수준을 사용합니다. tar, tar.lz4, tar.br, tar.Z에는 설정이 없습니다."
+            "value" : "단독 파일(.gz, .bz2, .xz, .zst, .lz, .lzma)에도 같은 수준을 사용합니다. tar, tar.lz4, tar.br, tar.lzfse, tar.Z에는 설정이 없습니다."
           }
         },
         "ms" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tahap yang sama digunakan untuk fail berasingan (.gz, .bz2, .xz, .zst, .lz dan .lzma). tar, tar.lz4, tar.br dan tar.Z tiada seting."
+            "value" : "Tahap yang sama digunakan untuk fail berasingan (.gz, .bz2, .xz, .zst, .lz dan .lzma). tar, tar.lz4, tar.br, tar.lzfse dan tar.Z tiada seting."
           }
         },
         "nb" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "De samme nivåene brukes til enkeltstående filer (.gz, .bz2, .xz, .zst, .lz og .lzma). tar, tar.lz4, tar.br og tar.Z har ingen innstillinger."
+            "value" : "De samme nivåene brukes til enkeltstående filer (.gz, .bz2, .xz, .zst, .lz og .lzma). tar, tar.lz4, tar.br, tar.lzfse og tar.Z har ingen innstillinger."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dezelfde niveaus gelden voor losse bestanden (.gz, .bz2, .xz, .zst, .lz en .lzma). tar, tar.lz4, tar.br en tar.Z hebben geen instellingen."
+            "value" : "Dezelfde niveaus gelden voor losse bestanden (.gz, .bz2, .xz, .zst, .lz en .lzma). tar, tar.lz4, tar.br, tar.lzfse en tar.Z hebben geen instellingen."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Te same poziomy dotyczą osobnych plików (.gz, .bz2, .xz, .zst, .lz i .lzma). tar, tar.lz4, tar.br i tar.Z nie mają ustawień."
+            "value" : "Te same poziomy dotyczą osobnych plików (.gz, .bz2, .xz, .zst, .lz i .lzma). tar, tar.lz4, tar.br, tar.lzfse i tar.Z nie mają ustawień."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Os mesmos níveis se aplicam a arquivos avulsos (.gz, .bz2, .xz, .zst, .lz e .lzma). tar, tar.lz4, tar.br e tar.Z não têm ajustes."
+            "value" : "Os mesmos níveis se aplicam a arquivos avulsos (.gz, .bz2, .xz, .zst, .lz e .lzma). tar, tar.lz4, tar.br, tar.lzfse e tar.Z não têm ajustes."
           }
         },
         "pt-PT" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Os mesmos níveis aplicam-se a ficheiros individuais (.gz, .bz2, .xz, .zst, .lz e .lzma). tar, tar.lz4, tar.br e tar.Z não têm definições."
+            "value" : "Os mesmos níveis aplicam-se a ficheiros individuais (.gz, .bz2, .xz, .zst, .lz e .lzma). tar, tar.lz4, tar.br, tar.lzfse e tar.Z não têm definições."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Те же уровни применяются к отдельным файлам (.gz, .bz2, .xz, .zst, .lz и .lzma). Для tar, tar.lz4, tar.br и tar.Z настроек нет."
+            "value" : "Те же уровни применяются к отдельным файлам (.gz, .bz2, .xz, .zst, .lz и .lzma). Для tar, tar.lz4, tar.br, tar.lzfse и tar.Z настроек нет."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Samma nivåer används för fristående filer (.gz, .bz2, .xz, .zst, .lz och .lzma). tar, tar.lz4, tar.br och tar.Z har inga inställningar."
+            "value" : "Samma nivåer används för fristående filer (.gz, .bz2, .xz, .zst, .lz och .lzma). tar, tar.lz4, tar.br, tar.lzfse och tar.Z har inga inställningar."
           }
         },
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ไฟล์เดี่ยว (.gz, .bz2, .xz, .zst, .lz และ .lzma) ก็ใช้ระดับเดียวกันนี้ ส่วน tar, tar.lz4, tar.br และ tar.Z ไม่มีการตั้งค่า"
+            "value" : "ไฟล์เดี่ยว (.gz, .bz2, .xz, .zst, .lz และ .lzma) ก็ใช้ระดับเดียวกันนี้ ส่วน tar, tar.lz4, tar.br, tar.lzfse และ tar.Z ไม่มีการตั้งค่า"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aynı düzeyler tek dosyalara da uygulanır (.gz, .bz2, .xz, .zst, .lz ve .lzma). tar, tar.lz4, tar.br ve tar.Z için ayar yoktur."
+            "value" : "Aynı düzeyler tek dosyalara da uygulanır (.gz, .bz2, .xz, .zst, .lz ve .lzma). tar, tar.lz4, tar.br, tar.lzfse ve tar.Z için ayar yoktur."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ті самі рівні застосовуються до окремих файлів (.gz, .bz2, .xz, .zst, .lz і .lzma). Для tar, tar.lz4, tar.br і tar.Z налаштувань немає."
+            "value" : "Ті самі рівні застосовуються до окремих файлів (.gz, .bz2, .xz, .zst, .lz і .lzma). Для tar, tar.lz4, tar.br, tar.lzfse і tar.Z налаштувань немає."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Các mức này cũng áp dụng cho tệp riêng lẻ (.gz, .bz2, .xz, .zst, .lz và .lzma). tar, tar.lz4, tar.br và tar.Z không có cài đặt."
+            "value" : "Các mức này cũng áp dụng cho tệp riêng lẻ (.gz, .bz2, .xz, .zst, .lz và .lzma). tar, tar.lz4, tar.br, tar.lzfse và tar.Z không có cài đặt."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "单独的文件（.gz、.bz2、.xz、.zst、.lz、.lzma）也使用相同级别。tar、tar.lz4、tar.br、tar.Z没有可设置的选项。"
+            "value" : "单独的文件（.gz、.bz2、.xz、.zst、.lz、.lzma）也使用相同级别。tar、tar.lz4、tar.br、tar.lzfse、tar.Z没有可设置的选项。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "單獨的檔案（.gz、.bz2、.xz、.zst、.lz、.lzma）也使用相同等級。tar、tar.lz4、tar.br、tar.Z沒有可設定的選項。"
+            "value" : "單獨的檔案（.gz、.bz2、.xz、.zst、.lz、.lzma）也使用相同等級。tar、tar.lz4、tar.br、tar.lzfse、tar.Z沒有可設定的選項。"
           }
         }
       }
@@ -84103,6 +84103,167 @@
         }
       }
     },
+    "tar.lzfse" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tar.lzfse"
+          }
+        }
+      }
+    },
     "tar.Z" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -84260,6 +84421,167 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "tar.Z"
+          }
+        }
+      }
+    },
+    "Apple Archive" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Archive"
           }
         }
       }

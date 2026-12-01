@@ -91,6 +91,8 @@ nonisolated struct ArchiveOutputProjection: Sendable {
         let updates: Bool
         if case .update = mode { updates = true } else { updates = false }
         let isTar = format?.isTarFamily ?? false
+        // tar と Apple Archive は symlink の参照先を header に持ち、読み直した項目のサイズは 0 になる。
+        let linksHaveNoSize = isTar || format == .appleArchive
         var dataTargets: [Int: Int] = [:]
         if format != nil {
             // 削除された参照先も含め、rewriter と同じ順で最終データ項目を解決する。
@@ -105,7 +107,8 @@ nonisolated struct ArchiveOutputProjection: Sendable {
         var addedFiles: [[Int64]: String] = [:]
         let added = additions.map { entry in
             var entry = entry
-            if isTar, entry.kind == .symlink || entry.kind == .directory { entry.size = 0 }
+            if isTar, entry.kind == .directory { entry.size = 0 }
+            if linksHaveNoSize, entry.kind == .symlink { entry.size = 0 }
             // tar writer は追加元の同じ inode を二度目から hard link にする。
             if isTar, entry.kind == .file, let identity = entry.hardLinkIdentity {
                 if let target = addedFiles[identity] {
@@ -150,7 +153,7 @@ nonisolated struct ArchiveOutputProjection: Sendable {
                     expected.size = expected.kind == .hardlink ? 0 : existing[data].uncompressedSize
                 }
             case .symlink:
-                if isTar { expected.size = 0 }
+                if linksHaveNoSize { expected.size = 0 }
                 else if let target = entry.formatSpecific["linkPath"] { expected.size = UInt64(target.utf8.count) }
             case .file, .other: break
             }

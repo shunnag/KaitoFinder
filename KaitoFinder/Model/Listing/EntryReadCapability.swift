@@ -114,9 +114,10 @@ nonisolated struct EntryReadCapability: Sendable {
                 && !entry.isEncrypted
                 && entry.formatSpecific["continuesInNextVolume"] == nil
                 && entry.formatSpecific["extendedFilePosition"] == nil
-        case .wim, .iso, .udf, .asar, .squashfs:
+        case .wim, .iso, .udf, .asar, .appleArchive:
             // 各 reader が stream の unsupportedMethod と同じ理由を一覧に公開する。
-            // ISO の zisofs2 / multi-extent、WIM の他巻 resource、UDF の未対応 allocation、ASAR の unpacked 等。
+            // ISO の zisofs2 / multi-extent、WIM の他巻 resource、UDF の未対応 allocation、ASAR の unpacked、
+            // Apple Archive の DAT も共有先もない項目（aa manifest の出力など）等。
             return entry.formatSpecific["unsupported"] == nil
         case .dmg:
             // DMGReader は ISO / UDF の一覧を委譲する場合もある。

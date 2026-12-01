@@ -76,7 +76,8 @@ nonisolated final class ArchiveImportConflictTests: XCTestCase {
         let old = try fixture.file("old/report.txt", bytes: Data("old".utf8))
         let incoming = try fixture.file("new/report.txt", bytes: Data("new contents".utf8))
         let keep = try fixture.file("keep.txt", bytes: Data("keep".utf8))
-        for format in ArchivePreferences.formats {
+        // Apple Archive は作成だけに対応し、作成後の書庫は読み取り専用になる。
+        for format in ArchivePreferences.formats where format != .appleArchive {
             let archive = fixture.root.appendingPathComponent("replace." + ArchiveCreationPlan.filenameExtension(for: format))
             _ = try ArchiveCreationTransaction.run(plan: .init(sources: [old, keep], destination: archive, format: format), progress: Progress())
             let session = try ArchiveSession(url: archive), before = try ScenarioFixture.digest(archive)
