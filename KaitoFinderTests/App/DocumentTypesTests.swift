@@ -52,9 +52,7 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             .appleArchive: ["com.apple.archive"],
             .lzfse: ["com.shunnag.KaitoFinder.lzfse-archive"],
             .asar: ["com.shunnag.KaitoFinder.asar-archive"],
-            .squashfs: ["com.shunnag.KaitoFinder.squashfs-archive"],
-            .snappy: ["com.shunnag.KaitoFinder.snappy-archive"],
-            .lzop: ["com.shunnag.KaitoFinder.lzop-archive"]
+            .snappy: ["com.shunnag.KaitoFinder.snappy-archive"]
         ]
         XCTAssertEqual(Set(expected.keys), Set(KaitoKit.ArchiveFormat.allCases))
         let documents = try XCTUnwrap(declaration()["CFBundleDocumentTypes"] as? [[String: Any]])
@@ -108,9 +106,7 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             "com.apple.archive": ["aar", "yaa"],
             "com.shunnag.KaitoFinder.lzfse-archive": ["lzfse", "lzvn"],
             "com.shunnag.KaitoFinder.asar-archive": ["asar"],
-            "com.shunnag.KaitoFinder.squashfs-archive": ["squashfs", "sfs"],
-            "com.shunnag.KaitoFinder.snappy-archive": ["sz"],
-            "com.shunnag.KaitoFinder.lzop-archive": ["lzo", "tzo"]
+            "com.shunnag.KaitoFinder.snappy-archive": ["sz"]
         ]
         for (identifier, extensions) in expected {
             let matches = imports.filter { $0["UTTypeIdentifier"] as? String == identifier }
@@ -170,9 +166,7 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             "Apple Archive": "Alternate",
             "LZFSE": "Default",
             "ASAR": "Default",
-            "SquashFS": "Default",
             "Snappy": "Default",
-            "LZOP": "Default",
             ArchiveDocumentController.splitVolumeType: "None"
         ]
         let documents = try XCTUnwrap(declaration()["CFBundleDocumentTypes"] as? [[String: Any]])
@@ -236,13 +230,11 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             .appleArchive: "Apple Archive",
             .lzfse: "LZFSE",
             .asar: "ASAR",
-            .squashfs: "SquashFS",
-            .snappy: "Snappy",
-            .lzop: "LZOP"
+            .snappy: "Snappy"
         ]
         XCTAssertEqual(Set(expected.keys), Set(KaitoKit.ArchiveFormat.allCases))
         // 指定表記の LZMA も rawValue の大文字化と一致する。
-        let uppercaseNames: Set<KaitoKit.ArchiveFormat> = [.zip, .rar, .lha, .cab, .rpm, .lzma, .lz4, .udf, .wim, .chm, .arj, .lzfse, .asar, .lzop]
+        let uppercaseNames: Set<KaitoKit.ArchiveFormat> = [.zip, .rar, .lha, .cab, .rpm, .lzma, .lz4, .udf, .wim, .chm, .arj, .lzfse, .asar]
         for format in KaitoKit.ArchiveFormat.allCases {
             XCTAssertEqual(format.displayName, try XCTUnwrap(expected[format]), format.rawValue)
             XCTAssertFalse(format.displayName.isEmpty, format.rawValue)
