@@ -183,6 +183,25 @@ nonisolated final class ArchiveRewriteTests: XCTestCase {
         }
     }
 
+    func testCompressedTarWithReadOnlyOuterCodecNamesTheCompressedFormat() throws {
+        let directory = try ArchiveTestDirectory()
+        let tar = directory.url.appendingPathComponent("inner.tar")
+        let writer = try ArchiveWriter.create(url: tar, format: .tar)
+        try writer.add(data: Data("inside framed snappy".utf8), as: "note.txt")
+        try writer.finish()
+        let archive = directory.url.appendingPathComponent("wrapped.tar.sz")
+        try FramedSnappyFixture.frame(Data(contentsOf: tar)).write(to: archive)
+        let reader = try ArchiveReader.open(url: archive)
+        XCTAssertEqual(reader.format, .tar)
+        XCTAssertEqual(reader.entries.map(\.name), ["note.txt"])
+        // 内側の tar ではなく、書き込めない外側の圧縮を含む名前で断る。
+        let capability = ArchiveCapabilities.inspect(url: archive, format: reader.format)
+        XCTAssertEqual(capability.refusal, .format("tar.sz"))
+        XCTAssertNil(capability.mode)
+        XCTAssertEqual(capability.readOnlyReason, String(localized: "\("tar.sz")アーカイブは変更できません。"))
+        try assertNoWorkDirectory(directory.url)
+    }
+
     private func zip(in directory: ArchiveTestDirectory, encrypted: Bool = false) throws -> URL {
         let archive = directory.url.appendingPathComponent("archive.zip")
         try Data("secret contents".utf8).write(to: directory.url.appendingPathComponent("secret.txt"))

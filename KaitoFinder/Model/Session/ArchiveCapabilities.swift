@@ -165,7 +165,8 @@ nonisolated struct ArchiveCapabilities: Sendable {
             case .sevenZip: mode = .rewrite(.sevenZip)
             case .lha: mode = .rewrite(.lha)
             case .tar:
-                switch try FormatDetector.detect(url: layout.gateURL) {
+                let outer = try FormatDetector.detect(url: layout.gateURL)
+                switch outer {
                 case .tar: mode = .rewrite(.tar)
                 case .gzip: mode = .rewrite(.tarGzip)
                 case .bzip2: mode = .rewrite(.tarBzip2)
@@ -177,7 +178,7 @@ nonisolated struct ArchiveCapabilities: Sendable {
                 case .lzma: mode = .rewrite(.tarLZMA)
                 case .lz4: mode = .rewrite(.tarLZ4)
                 case .compress: mode = .rewrite(.tarCompress)
-                default: return Self(refusal: .format(try FormatDetector.detect(url: layout.gateURL).displayName))
+                default: return compressedTarRefusal(outer: outer)
                 }
             default: return Self(refusal: .format(reader.format.displayName))
             }
@@ -217,7 +218,8 @@ nonisolated struct ArchiveCapabilities: Sendable {
             case .tar:
                 // ArchiveReader は圧縮 tar の内側を報告する。外側の判定もエンジンに任せ、
                 // skippable frame や tar のファイル名を短い圧縮署名と取り違えない。
-                switch try FormatDetector.detect(url: url) {
+                let outer = try FormatDetector.detect(url: url)
+                switch outer {
                 case .tar:
                     // TarUpdater と同じ門番: 分割巻の名前を持つ tar は、一巻だけでも書き直す。
                     mode = ArchiveVolumeSet.parse(fileName: url.lastPathComponent) == nil ? .update(.tar) : .rewrite(.tar)
@@ -231,7 +233,7 @@ nonisolated struct ArchiveCapabilities: Sendable {
                 case .lzip: mode = .rewrite(.tarLzip)
                 case .brotli: mode = .rewrite(.tarBrotli)
                 case .lzfse: mode = .rewrite(.tarLZFSE)
-                default: return Self(refusal: .format(format.displayName))
+                default: return compressedTarRefusal(outer: outer)
                 }
             case .sevenZip: mode = .update(.sevenZip)
             case .lha: mode = .update(.lha)
@@ -265,6 +267,11 @@ nonisolated struct ArchiveCapabilities: Sendable {
             }
             return Self(mode: mode)
         } catch { return Self(refusal: refusal(for: error)) }
+    }
+
+    /// 外側の圧縮を書き込めない圧縮 tar は、内側の tar ではなく外側を含む形式名で断る（単一ファイルと分割セットで同じ名前）。
+    private static func compressedTarRefusal(outer: KaitoKit.ArchiveFormat) -> Self {
+        Self(refusal: .format(outer == .snappy ? "tar.sz" : outer.displayName))
     }
 
     private static func refusal(for error: any Error) -> Refusal {
