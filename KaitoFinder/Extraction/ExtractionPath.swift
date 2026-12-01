@@ -7,7 +7,13 @@ nonisolated enum ExtractionPath {
     enum NameSyntax: Sendable, Equatable {
         case portable, posix
 
-        init(_ format: KaitoKit.ArchiveFormat) { self = format == .tar ? .posix : .portable }
+        /// tar・Apple Archive・ASAR の名前は / だけで区切る POSIX の path。バックスラッシュと先頭の X: は名前の一部として残す。
+        init(_ format: KaitoKit.ArchiveFormat) {
+            switch format {
+            case .tar, .appleArchive, .asar: self = .posix
+            default: self = .portable
+            }
+        }
         init(_ format: GyoshukuKit.ArchiveFormat) { self = format.allowsColonsAndBackslashes ? .posix : .portable }
     }
 
