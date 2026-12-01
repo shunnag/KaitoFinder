@@ -897,37 +897,90 @@ nonisolated final class CompressionCapabilityTests: XCTestCase {
         withExtendedLifetime(directory) {}
     }
 
-    @MainActor func testAppleArchiveLZFSEAsarSquashFSSnappyAndLZOPCanBeOpenedPreviewedAndEdited() async throws {
+    /// 読み取り専用の形式も、プレビュー・開くと同じ EntryMaterializer の経路で entry の内容を取り出せる。
+    @MainActor private func materialized(_ session: ArchiveSession, entry name: String, in directory: URL) async throws -> Data {
+        let snapshot = await session.snapshot()
+        let entry = try XCTUnwrap(snapshot.entries.first { $0.name == name }, name)
+        let capability = EntryReadCapability(entry: entry, isDirectory: false, format: session.format)
+        XCTAssertTrue(capability.canPreview, capability.reason ?? name)
+        XCTAssertTrue(capability.canOpen, capability.reason ?? name)
+        let materializer = EntryMaterializer(session: session, temporaryDirectory: ExtractionTemporaryDirectory(
+            root: directory.appendingPathComponent("preview-" + UUID().uuidString)))
+        let payload = ArchiveEntryPayload(archiveURL: session.sourceURL, generation: snapshot.generation,
+            entryIndex: entry.index, path: entry.name, isDirectory: false)
+        do {
+            let url = try await materializer.materialize(payload, progress: Progress(totalUnitCount: 1))
+            let bytes = try Data(contentsOf: url)
+            await materializer.close()
+            return bytes
+        } catch {
+            await materializer.close()
+            throw error
+        }
+    }
+
+    @MainActor func testAppleArchiveLZFSETarLZFSEAsarAndSnappyMaterializeEntryBytes() async throws {
         let directory = try ArchiveTestDirectory()
-
-        // 1. Apple Archive (.aar): create via GyoshukuKit, preview & edit in ArchiveSession
+        // LZFSE の block（bvx2）になるよう、圧縮の効く 64 KiB 超の本文を使う。framed Snappy では複数のチャンクにまたがる。
+        var text = ""
+        for line in 0..<2000 { text += "line \(line % 37): KaitoFinder fixture text\n" }
+        let note = Data(text.utf8)
         let noteURL = directory.url.appendingPathComponent("note.txt")
-        let noteData = Data("Apple Archive in KaitoFinder\n".utf8)
-        try noteData.write(to: noteURL)
-        let aarURL = directory.url.appendingPathComponent("sample.aar")
-        _ = try ArchiveCreationTransaction.run(
-            plan: .init(sources: [noteURL], destination: aarURL, format: .appleArchive),
-            progress: Progress()
-        )
-        let aarSession = try ArchiveSession(url: aarURL)
-        XCTAssertEqual(aarSession.format, .appleArchive)
-        // 既存の Apple Archive は書き直すとメタデータを失うため、読み取り専用で開く。
-        XCTAssertNil(aarSession.capabilities.mode)
-        XCTAssertEqual(aarSession.capabilities.refusal, .format("Apple Archive"))
-        let aarEntries = await aarSession.entries()
-        XCTAssertEqual(Set(aarEntries.map(\.name)), ["note.txt"])
+        try note.write(to: noteURL)
 
-        // 2. Standalone .lzfse
+        // 1. Apple Archive: aa archive が作った書庫を読む。既存の .aar は編集せず、形式で断る。
+        let aaSource = directory.url.appendingPathComponent("aa-source", isDirectory: true)
+        try FileManager.default.createDirectory(at: aaSource.appendingPathComponent("docs"), withIntermediateDirectories: true)
+        try note.write(to: aaSource.appendingPathComponent("docs/note.txt"))
+        let aaURL = directory.url.appendingPathComponent("tool.aar")
+        try directory.run(ExternalTool.appleArchive, ["archive", "-d", aaSource.path, "-o", aaURL.path])
+        let aaSession = try ArchiveSession(url: aaURL)
+        XCTAssertEqual(aaSession.format, .appleArchive)
+        XCTAssertNil(aaSession.capabilities.mode)
+        XCTAssertEqual(aaSession.capabilities.refusal, .format("Apple Archive"))
+        let aaBytes = try await materialized(aaSession, entry: "docs/note.txt", in: directory.url)
+        XCTAssertEqual(aaBytes, note)
+        await aaSession.close()
+
+        // GyoshukuKit で作った .aar も同じく読め、作成後は読み取り専用になる。
+        let createdURL = directory.url.appendingPathComponent("created.aar")
+        _ = try ArchiveCreationTransaction.run(
+            plan: .init(sources: [noteURL], destination: createdURL, format: .appleArchive), progress: Progress())
+        let createdSession = try ArchiveSession(url: createdURL)
+        XCTAssertEqual(createdSession.format, .appleArchive)
+        XCTAssertNil(createdSession.capabilities.mode)
+        XCTAssertEqual(createdSession.capabilities.refusal, .format("Apple Archive"))
+        let createdBytes = try await materialized(createdSession, entry: "note.txt", in: directory.url)
+        XCTAssertEqual(createdBytes, note)
+        await createdSession.close()
+
+        // 2. 単独の .lzfse（compression_tool の出力）
         let lzfseURL = directory.url.appendingPathComponent("note.txt.lzfse")
-        try SingleStreamCompressor.compress(file: noteURL, to: lzfseURL, format: .lzfse)
+        try directory.run(ExternalTool.compressionTool, ["-encode", "-a", "lzfse", "-i", noteURL.path, "-o", lzfseURL.path])
+        XCTAssertEqual(try Data(contentsOf: lzfseURL).prefix(4), Data("bvx2".utf8))
         let lzfseSession = try ArchiveSession(url: lzfseURL)
         XCTAssertEqual(lzfseSession.format, .lzfse)
         XCTAssertNil(lzfseSession.capabilities.mode)
         let lzfseEntries = await lzfseSession.entries()
-        let lzfseEntry = try XCTUnwrap(lzfseEntries.first)
-        XCTAssertTrue(EntryReadCapability(entry: lzfseEntry, isDirectory: false, format: .lzfse).canPreview)
+        let lzfseBytes = try await materialized(lzfseSession, entry: XCTUnwrap(lzfseEntries.first).name, in: directory.url)
+        XCTAssertEqual(lzfseBytes, note)
+        await lzfseSession.close()
 
-        // 3. Electron ASAR (.asar) — normal file previewable, unpacked entry refused clearly
+        // 3. tar.lzfse: bsdtar の tar を compression_tool で圧縮する。読めて、書き直しで編集できる。
+        let tarURL = directory.url.appendingPathComponent("bundle.tar")
+        try directory.run(ExternalTool.bsdtar, ["--no-mac-metadata", "--no-xattrs", "-cf", tarURL.path,
+                                                "-C", directory.url.path, "note.txt"])
+        let tarLZFSEURL = directory.url.appendingPathComponent("bundle.tar.lzfse")
+        try directory.run(ExternalTool.compressionTool, ["-encode", "-a", "lzfse", "-i", tarURL.path, "-o", tarLZFSEURL.path])
+        XCTAssertEqual(try Data(contentsOf: tarLZFSEURL).prefix(4), Data("bvx2".utf8))
+        let tarSession = try ArchiveSession(url: tarLZFSEURL)
+        XCTAssertEqual(tarSession.format, .tar)
+        XCTAssertEqual(tarSession.capabilities.mode, .rewrite(.tarLZFSE))
+        let tarBytes = try await materialized(tarSession, entry: "note.txt", in: directory.url)
+        XCTAssertEqual(tarBytes, note)
+        await tarSession.close()
+
+        // 4. Electron ASAR (.asar): packed の項目は読め、unpacked の項目は理由つきで断る。
         let jsonStr = "{\"files\":{\"index.js\":{\"size\":5,\"offset\":\"0\"},\"native.node\":{\"size\":16,\"unpacked\":true}}}"
         let jsonBytes = Data(jsonStr.utf8)
         let aligned = (jsonBytes.count + 3) & ~3
@@ -949,31 +1002,24 @@ nonisolated final class CompressionCapabilityTests: XCTestCase {
         let asarEntries = await asarSession.entries()
         let indexEntry = try XCTUnwrap(asarEntries.first { $0.name == "index.js" })
         let unpackedEntry = try XCTUnwrap(asarEntries.first { $0.name == "native.node" })
-        XCTAssertTrue(EntryReadCapability(entry: indexEntry, isDirectory: false, format: .asar).canPreview)
+        XCTAssertNil(asarSession.capabilities.mode)
+        XCTAssertEqual(asarEntries.count, 2)
+        XCTAssertEqual(indexEntry.uncompressedSize, 5)
         XCTAssertFalse(EntryReadCapability(entry: unpackedEntry, isDirectory: false, format: .asar).canPreview)
+        let indexBytes = try await materialized(asarSession, entry: "index.js", in: directory.url)
+        XCTAssertEqual(indexBytes, Data("hello".utf8))
+        await asarSession.close()
 
-        // 4. Framed Snappy (.sz)
-        let szPayload = Data("hello snappy".utf8)
-        let szURL = directory.url.appendingPathComponent("msg.txt.sz")
-        var szData = Data([0xFF, 0x06, 0x00, 0x00, 0x73, 0x4E, 0x61, 0x50, 0x70, 0x59])
-        // Uncompressed chunk: type=0x01, len=4+12=16, masked CRC32C of "hello snappy"
-        // Compute Castagnoli CRC32C inline to keep test self-contained
-        var crc: UInt32 = 0xFFFF_FFFF
-        for b in szPayload {
-            crc ^= UInt32(b)
-            for _ in 0..<8 { crc = (crc & 1) != 0 ? (crc >> 1) ^ 0x82F6_3B78 : (crc >> 1) }
-        }
-        crc = ~crc
-        let masked = ((crc >> 15) | (crc << 17)) &+ 0xA282_EAD8
-        szData.append(contentsOf: [0x01, UInt8(4 + szPayload.count), 0x00, 0x00])
-        szData.append(contentsOf: [UInt8(masked & 0xFF), UInt8((masked >> 8) & 0xFF), UInt8((masked >> 16) & 0xFF), UInt8((masked >> 24) & 0xFF)])
-        szData.append(szPayload)
-        try szData.write(to: szURL)
+        // 5. framed Snappy (.sz): 非圧縮チャンク二つにまたがる stream と、そのチャンクの CRC32C を読む。
+        let szURL = directory.url.appendingPathComponent("note.txt.sz")
+        try FramedSnappyFixture.frame(note).write(to: szURL)
         let szSession = try ArchiveSession(url: szURL)
         XCTAssertEqual(szSession.format, .snappy)
+        XCTAssertNil(szSession.capabilities.mode)
         let szEntries = await szSession.entries()
-        let szEntry = try XCTUnwrap(szEntries.first)
-        XCTAssertTrue(EntryReadCapability(entry: szEntry, isDirectory: false, format: .snappy).canPreview)
+        let szBytes = try await materialized(szSession, entry: XCTUnwrap(szEntries.first).name, in: directory.url)
+        XCTAssertEqual(szBytes, note)
+        await szSession.close()
 
         withExtendedLifetime(directory) {}
     }
