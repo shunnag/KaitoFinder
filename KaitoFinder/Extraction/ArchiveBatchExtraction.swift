@@ -9,6 +9,40 @@ nonisolated struct ArchiveBatchPlan: Sendable {
         let destinationFolder: URL
     }
 
+    struct TopLevelSummary: Sendable {
+        struct RevealItem: Sendable {
+            let name: String
+            let isDirectory: Bool
+        }
+
+        let entries: [ArchiveEntry]
+        let topLevelNames: Set<String>
+        let revealItems: [RevealItem]
+    }
+
+    /// UI ツリー（EntryNode）を組み立てずに、展開対象と最上位項目・表示対象を一走査で集計する。
+    @concurrent static func summarizeTopLevel(_ entries: [ArchiveEntry]) async -> TopLevelSummary {
+        var extractable: [ArchiveEntry] = []
+        extractable.reserveCapacity(entries.count)
+        var topLevelNames = Set<String>()
+        var seenDirectories = Set<String>()
+        var revealItems: [TopLevelSummary.RevealItem] = []
+        for entry in entries {
+            let components = entry.pathComponents.drop(while: { $0 == "." })
+            guard let first = components.first else { continue }
+            extractable.append(entry)
+            topLevelNames.insert(first)
+            if components.count > 1 || entry.kind == .directory {
+                if seenDirectories.insert(first).inserted {
+                    revealItems.append(.init(name: first, isDirectory: true))
+                }
+            } else {
+                revealItems.append(.init(name: first, isDirectory: false))
+            }
+        }
+        return TopLevelSummary(entries: extractable, topLevelNames: topLevelNames, revealItems: revealItems)
+    }
+
     static func destinationFolder(for archive: URL, base: URL, policy: ArchivePreferences.FolderPolicy,
                                   topLevelNames: Set<String>, exists: (URL) -> Bool) -> URL {
         guard !topLevelNames.isEmpty,
@@ -118,14 +152,14 @@ nonisolated struct ArchiveBatchPlan: Sendable {
                     return password
                 }
                 let snapshot = await opened.snapshot()
-                let root = EntryNode.tree(from: snapshot.entries)
+                let summary = await ArchiveBatchPlan.summarizeTopLevel(snapshot.entries)
                 let parent = base ?? archive.deletingLastPathComponent()
                 guard parent.isFileURL else {
                     throw ExtractionFailure.refused(String(localized: "出力先はfile URLが必要です。"))
                 }
                 let item = ArchiveBatchPlan.Item(archive: archive, destinationFolder:
                     ArchiveBatchPlan.destinationFolder(for: archive, base: parent, policy: preferences.folderPolicy,
-                        topLevelNames: Set(root.children.map(\.name)), exists: Self.exists))
+                        topLevelNames: summary.topLevelNames, exists: Self.exists))
                 try Self.checkCancellation(progress)
                 if item.destinationFolder != parent {
                     try await Self.createFolder(item.destinationFolder)
@@ -134,9 +168,8 @@ nonisolated struct ArchiveBatchPlan: Sendable {
                         try ExtractionQuarantine.apply(quarantine, to: item.destinationFolder)
                     }
                 }
-                let payloads = ArchiveEntryPayload.payloads(for: root.children, archiveURL: item.archive,
-                                                           generation: snapshot.generation)
-                let result = try await ExtractionService.extract(payloads, from: opened, to: item.destinationFolder,
+                let result = try await ExtractionService.extract(ExtractionSelection(entries: summary.entries),
+                    from: opened, to: item.destinationFolder,
                     progress: child, didWrite: didWrite, didProcess: didProcess)
                 written = result.written
                 if result.cancelled { throw CancellationError() }
@@ -148,7 +181,7 @@ nonisolated struct ArchiveBatchPlan: Sendable {
                 // 成功した出力だけを一度に表示する。ゴミ箱への移動失敗でも出力は残っている。
                 if let createdFolder { revealedItems.append(createdFolder) }
                 else {
-                    revealedItems.append(contentsOf: root.children.map {
+                    revealedItems.append(contentsOf: summary.revealItems.map {
                         item.destinationFolder.appendingPathComponent($0.name, isDirectory: $0.isDirectory)
                     })
                 }

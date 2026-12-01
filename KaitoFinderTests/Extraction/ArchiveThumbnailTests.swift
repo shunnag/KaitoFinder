@@ -487,4 +487,43 @@ nonisolated final class ArchiveThumbnailTests: XCTestCase {
         XCTAssertTrue(provider.isIdle)
         XCTAssertFalse(FileManager.default.fileExists(atPath: documentDirectory.path))
     }
+
+    @MainActor func testThumbnailCacheEvictsLeastRecentlyUsedAndRegeneratesOnRevisit() async throws {
+        let names = ["a.png", "b.png", "c.png"]
+        let fixture = try Fixture(images: names)
+        let session = try ArchiveSession(url: fixture.archive), snapshot = await session.snapshot()
+        session.setPasswordPrompt(PasswordPrompts.refusing("サムネイルはパスワード入力を要求しない"))
+        let worker = EntryMaterializer(session: session, temporaryDirectory: fixture.temporary)
+        var generated: [String] = []
+        let provider = ArchiveThumbnailProvider(materializer: worker, session: session, generation: snapshot.generation,
+            cacheLimit: 2, isImage: { $0.hasSuffix(".png") }) { url, _ in
+                generated.append(url.lastPathComponent)
+                return NSImage(size: NSSize(width: 16, height: 16))
+            }
+        addTeardownBlock { @MainActor in
+            await provider.cancelAll().value
+            await worker.close()
+            await session.close()
+            withExtendedLifetime(fixture) {}
+        }
+        let root = EntryNode.tree(from: snapshot.entries)
+        let a = try node("a.png", in: root), b = try node("b.png", in: root), c = try node("c.png", in: root)
+        XCTAssertNil(provider.thumbnail(for: a))
+        try await waitUntil(timeout: .seconds(5)) { provider.isIdle }
+        XCTAssertNil(provider.thumbnail(for: b))
+        try await waitUntil(timeout: .seconds(5)) { provider.isIdle }
+        // a を参照して最新側へ移すと、c の追加で押し出されるのは b になる。
+        XCTAssertNotNil(provider.thumbnail(for: a))
+        XCTAssertNil(provider.thumbnail(for: c))
+        try await waitUntil(timeout: .seconds(5)) { provider.isIdle }
+        XCTAssertNotNil(provider.cachedThumbnail(for: a))
+        XCTAssertNil(provider.cachedThumbnail(for: b))
+        XCTAssertNotNil(provider.cachedThumbnail(for: c))
+        // 押し出された b は再表示時に再生成できる。
+        XCTAssertNil(provider.thumbnail(for: b))
+        try await waitUntil(timeout: .seconds(5)) { provider.isIdle }
+        XCTAssertNotNil(provider.cachedThumbnail(for: b))
+        XCTAssertEqual(generated, ["a.png", "b.png", "c.png", "b.png"])
+        XCTAssertTrue(fixture.files().isEmpty)
+    }
 }

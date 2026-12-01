@@ -324,8 +324,16 @@ nonisolated final class DeferredSaveUITests: XCTestCase {
         let openWith = try XCTUnwrap(controller.outlineView.menu?.items.first {
             $0.action == #selector(ArchiveWindowController.openWithEntry(_:))
         }?.submenu)
-        // Build the actual Open With copy without launching an external application.
+        // 既知の UTType は一時コピーを作らずにアプリ一覧を組み立てる。
         controller.menuNeedsUpdate(openWith)
+        XCTAssertNil(materialization.task)
+        XCTAssertFalse(openWith.items.isEmpty)
+        // 同じ origin を使って外部オープン / Quick Look 用の実体化コピーが現在内容を運ぶことを確かめる。
+        let previewItem = ArchivePreviewItem(payload: delegate.payload,
+            capability: EntryReadCapability(entry: node.entry, isDirectory: false, format: session.format),
+            requiresProgress: false)
+        materialization.setSelection([previewItem])
+        materialization.display(index: 0) { _ in }
         await materialization.task?.value
         let item = try XCTUnwrap(materialization.item(at: 0)), openURL = try XCTUnwrap(item.previewItemURL)
         XCTAssertEqual(item.payload, delegate.payload)

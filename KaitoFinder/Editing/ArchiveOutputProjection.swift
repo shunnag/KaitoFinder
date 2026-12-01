@@ -183,7 +183,8 @@ nonisolated struct ArchiveOutputProjection: Sendable {
             let expected: KaitoKit.ArchiveFormat
             switch format {
             case .zip: expected = .zip
-            case .tar, .tarGzip, .tarBzip2, .tarXZ, .tarZstd, .tarLZMA, .tarLzip, .tarLZ4, .tarBrotli, .tarCompress: expected = .tar
+            case .tar, .tarGzip, .tarBzip2, .tarXZ, .tarZstd, .tarLZMA, .tarLzip, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress: expected = .tar
+            case .appleArchive: expected = .appleArchive
             case .sevenZip: expected = .sevenZip
             case .lha: expected = .lha
             }

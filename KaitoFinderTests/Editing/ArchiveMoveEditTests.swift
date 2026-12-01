@@ -4,7 +4,7 @@ import GyoshukuKit
 import KaitoKit
 import Synchronization
 import XCTest
-@testable public import KaitoFinder
+@testable import KaitoFinder
 
 /// 移動の公開と取り消し・やり直し、拒否条件を確かめる（12 テスト）。
 nonisolated final class ArchiveMoveEditTests: XCTestCase, EditTestSupport {

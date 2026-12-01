@@ -293,7 +293,7 @@ nonisolated struct ArchiveEditPlan: Sendable {
         ArchiveTestCounters.editPlanKeys.get()?.increment()
         #endif
         let displayed = displayPath(path)
-        return (displayed.hasSuffix("/") ? String(displayed.dropLast()) : displayed).precomposedStringWithCanonicalMapping
+        return ArchivePath.precomposed(displayed.hasSuffix("/") ? String(displayed.dropLast()) : displayed)
     }
 
     private static func displayPath(_ path: String) -> String {
@@ -311,7 +311,7 @@ nonisolated struct ArchiveEditPlan: Sendable {
     }
 
     static func normalizedPath(_ path: String, directory: Bool, format: GyoshukuKit.ArchiveFormat = .zip) throws -> String {
-        var name = path.precomposedStringWithCanonicalMapping
+        var name = ArchivePath.precomposed(path)
         if directory && !name.hasSuffix("/") { name += "/" }
         let body = directory ? String(name.dropLast()) : name
         let parts = ArchivePath.components(body, omittingEmptySubsequences: false)

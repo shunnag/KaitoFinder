@@ -164,7 +164,8 @@ final class ArchivePreviewSidebar: NSViewController {
         } else if item.capability.needsUnlocking && materialization?.cachedItem(for: item.payload) == nil {
             showMessage(String(localized: "パスワードを入力すると内容を表示できます。", bundle: bundle),
                         state: .locked, symbol: "lock", action: true)
-        } else if (node.entry?.solidGroup ?? -1) >= 0 || node.size == nil || node.size! > Self.automaticPreviewLimit {
+        } else if ((node.entry?.solidGroup ?? -1) >= 0 || node.size == nil || node.size! > Self.automaticPreviewLimit)
+                    && materialization?.cachedItem(for: item.payload) == nil {
             showMessage(String(localized: "大きなファイルです。プレビューを表示するには読み込みが必要です。", bundle: bundle),
                         state: .awaitingLoad, symbol: "doc.badge.ellipsis", action: true)
         } else {

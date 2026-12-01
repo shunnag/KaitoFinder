@@ -92,12 +92,12 @@ PR と push は 26 言語の描画検査を 6 言語、7z の凍結行列を代�
 
 ## アーカイブ処理の技術詳細
 
-利用者向け文書から分離した実装上の補足。0.10.6 の挙動と旧READMEの情報を保持する。
+利用者向け文書から分離した実装上の補足。0.11.0 時点の挙動と設計の前提を保持する。
 
 ### 読み取りと形式の補足
 
 - LZ4 は現行 frame の独立／連続ブロック・チェックサムと、8 MiB ブロックの legacy frame・連結に対応する。外部辞書は未対応。新規作成には現行 frame を使う。
-- ZIP 内の XZ は method 95、旧 Zstandard は method 20。Shrink / Reduce 1〜4 / Implode、7z の Zstandard coder も展開・プレビューに対応する。
+- ZIP 内の XZ は method 95、旧 Zstandard は method 20。Shrink / Reduce 1〜4 / Implode、7z の Zstandard / Deflate64 coder・RISC-V フィルタ、RAR 1.3 / RAR 7 / RAR5 file copy も展開・プレビューに対応する。
 - Finder 製 ZIP は 0.1.0 と同じく `__MACOSX` の付随ファイルを保った一覧で表示・編集する。
 - tar.xz・7z LZMA2・ZIP XZ のレベル 6 は従来の Apple エンコーダーを使う。
 - 対応範囲の全表は[KaitoKit の対応状況](https://github.com/shunnag/KaitoKit/blob/main/Documentation/formats.md#対応状況)を参照。
@@ -108,7 +108,7 @@ PR と push は 26 言語の描画検査を 6 言語、7z の凍結行列を代�
 64 MiB を超えると一時ファイルへ保存するため、起動ボリュームに展開後の tar とほぼ同じ空き容量が必要。
 一時ファイルの書き込み中に空き容量が 1 GiB を下回ると、開く操作を中止する（KaitoKit の `stagingFreeSpaceReserve`）。
 KaitoKit 既定の reader 制限は、1,000,000 項目 / 保持するメタデータ 256 MiB、RAR / `.001` セットの128巻、コーデック辞書 1 GiB。
-項目ごと・全体の展開サイズはアプリで制限せず、展開先の空き容量に従う。
+KaitoFinder の展開制限（`FinderArchiveLimits`）は、1項目最大 1 TiB / 合計最大 4 TiB / 展開倍率 `max(1 GiB, 入力サイズ × 1024)`、並列復号のメモリ予算は物理メモリの半分。加えて展開先の空き容量予約（`min(1 GiB, 空き容量の 5%)`）とファイルシステムの単一ファイル上限（FAT32 等）を検査する。
 パーミッションが格納されていない項目には、プラットフォーム既定の mode（ファイル 0666 / フォルダ 0777 に umask を適用）を使う。
 
 KaitoKit 0.17.0 以降の `maxSevenZipEntryKDFWork` の既定は `16 * (1 << 24)`（268,435,456 SHA-256 rounds）。`maxStuffItXKDFWork` も `.sitx` を開くときのパスワード処理に適用される。
@@ -167,10 +167,10 @@ software update verification, signing, and notarization run on the Mac mini.
 ### Technical notes
 
 - LZ4 supports current frames with independent or linked blocks and checksums, plus concatenated legacy frames with 8 MiB blocks. External dictionaries are unsupported; creation uses current frames.
-- ZIP XZ is method 95 and legacy Zstandard is method 20. Shrink / Reduce 1–4 / Implode and the 7z Zstandard coder also support extraction and previews.
+- ZIP XZ is method 95 and legacy Zstandard is method 20. Shrink / Reduce 1–4 / Implode, 7z Zstandard / Deflate64 / RISC-V, and RAR 1.3 / RAR 7 / RAR5 file copy also support extraction and previews.
 - Finder-created ZIPs retain `__MACOSX` companion files for listing and editing, as in 0.1.0. Level 6 for tar.xz, 7z LZMA2, and ZIP XZ retains the Apple encoder path.
 - Compressed tar stages its inner tar when opened. Above 64 MiB, staging uses a temporary file and needs roughly the expanded tar size on the startup volume; opening stops below 1 GiB of free space (`stagingFreeSpaceReserve`).
-- KaitoKit reader defaults are 1,000,000 entries / 256 MiB of retained metadata, 128 volumes for RAR / `.001` sets, and a 1 GiB codec dictionary. There is no app-level per-entry or total extraction-size cap; destination space governs extraction.
+- KaitoKit reader defaults are 1,000,000 entries / 256 MiB of retained metadata, 128 volumes for RAR / `.001` sets, and a 1 GiB codec dictionary. KaitoFinder's extraction limits (`FinderArchiveLimits`) cap output at 1 TiB per entry, 4 TiB total, `max(1 GiB, 1024×input)` expansion, and half of physical memory for parallel decoding, while enforcing destination free-space reserves (`min(1 GiB, 5%)`) and filesystem file-size limits.
 - Entries without stored permissions use platform defaults: files 0666 and folders 0777, with umask applied.
 - Dragging out uses a file promise; ⌘C explicitly extracts temporary real files for the clipboard. Quarantine propagates to extracted files; path traversal and links outside the destination are refused.
 - Before single-file immediate edits, `clonefile` backs up the original on the same volume for undo. External-change detection checks device, inode, size, and modification time; an in-place overwrite retaining the same inode and size and restoring the timestamp is undetected.

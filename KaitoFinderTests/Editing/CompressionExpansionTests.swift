@@ -10,7 +10,7 @@ nonisolated final class CompressionExpansionTests: XCTestCase {
     @MainActor func testEveryFormatMethodAndNumericLevelMapsToWriterOptions() throws {
         let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
         let controller = ArchiveSavePanelController(store: store)
-        XCTAssertEqual(ArchivePreferences.formats.count, 13)
+        XCTAssertEqual(ArchivePreferences.formats.count, 15)
         for (index, format) in ArchivePreferences.formats.enumerated() {
             controller.selectFormat(at: index)
             let methods = controller.methods
@@ -372,7 +372,7 @@ nonisolated final class CompressionExpansionTests: XCTestCase {
         var preferences = ArchivePreferences()
         preferences.tarLzipLevel = 0
         preferences.tarLZMALevel = 0
-        for format in [GyoshukuKit.ArchiveFormat.tarZstd, .tarLZMA, .tarLzip, .tarLZ4, .tarBrotli, .tarCompress] {
+        for format in [GyoshukuKit.ArchiveFormat.tarZstd, .tarLZMA, .tarLzip, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress] {
             let archive = directory.url.appendingPathComponent("edited." + ArchiveCreationPlan.filenameExtension(for: format))
             _ = try ArchiveCreationTransaction.run(plan: .init(sources: [source], destination: archive, format: format, options: preferences.writerOptions(for: format)), progress: Progress())
             let saved = preferences

@@ -154,7 +154,7 @@ nonisolated final class CompressionThreadPreferenceTests: XCTestCase {
                         case .zip:
                             WriterOptions(compressionMethod: method == .stored ? .stored : .deflate,
                                           deflateLevel: 2, useCompressionHeuristic: false, additionPlacement: .end)
-                        case .tar, .tarXZ, .tarZstd, .tarLzip, .tarLZMA, .tarLZ4, .tarBrotli, .tarCompress:
+                        case .tar, .tarXZ, .tarZstd, .tarLzip, .tarLZMA, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress:
                             WriterOptions(preserveOwnerIDs: true, additionPlacement: placement, carriedTarOwnerIDs: carried)
                         case .tarGzip:
                             WriterOptions(deflateLevel: 4, preserveOwnerIDs: true,
@@ -162,7 +162,7 @@ nonisolated final class CompressionThreadPreferenceTests: XCTestCase {
                         case .tarBzip2:
                             WriterOptions(bzip2Level: 1, preserveOwnerIDs: true,
                                           additionPlacement: placement, carriedTarOwnerIDs: carried)
-                        case .sevenZip, .lha:
+                        case .sevenZip, .lha, .appleArchive:
                             WriterOptions(additionPlacement: placement)
                         }
                         for threads in [0, 3] {

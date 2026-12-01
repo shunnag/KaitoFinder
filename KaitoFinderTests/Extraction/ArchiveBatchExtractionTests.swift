@@ -147,7 +147,9 @@ nonisolated final class ArchiveBatchExtractionTests: XCTestCase {
         let directory = try ArchiveTestDirectory()
         for (name, stem) in [("sample.zip", "sample"), ("sample.tar.gz", "sample"), ("sample.7z", "sample"),
                              ("sample.lzh", "sample"), ("photo.jpg.zip", "photo.jpg"), ("sample.tgz", "sample"),
-                             ("sample.TAR.GZ", "sample"), ("sample.tar.bz2", "sample")] {
+                             ("sample.TAR.GZ", "sample"), ("sample.tar.bz2", "sample"),
+                             ("sample.cpio.gz", "sample"), ("sample.CPIO.ZST", "sample"),
+                             ("sample.cpgz", "sample"), ("disc.cue", "disc"), ("disc.mdf", "disc")] {
             let archive = directory.url.appendingPathComponent(name)
             XCTAssertEqual(ArchiveCreationPlan.archiveStem(for: archive), stem)
             XCTAssertEqual(ArchiveCreationPlan.conversionName(for: archive, format: .sevenZip), stem + ".7z")

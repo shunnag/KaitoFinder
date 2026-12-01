@@ -496,4 +496,41 @@ extension ArchivePreviewSidebarTests {
         document.close()
         await document.materializationCleanup?.value
     }
+
+    @MainActor func testCachedSolidMemberDisplaysAutomaticallyWhenRevisited() async throws {
+        let (fixture, document, controller) = try await self.fixture()
+        controller.togglePreviewSidebar(nil)
+        let sidebar = controller.previewSidebar
+        let session = try XCTUnwrap(document.session)
+        let calls = Mutex(0), output = try fixture.folder(UUID().uuidString).appendingPathComponent("solid.txt")
+        try Data("solid-preview".utf8).write(to: output)
+        let owner = ArchiveMaterializationController { _, _ in calls.withLock { $0 += 1 }; return output }
+        sidebar.configure(materialization: owner)
+        let solidEntry = ArchiveEntry(index: 0, rawName: RawName(bytes: Array("solid.txt".utf8)), name: "solid.txt",
+            pathComponents: ["solid.txt"], kind: .file, uncompressedSize: 13, compressedSize: 5,
+            modificationDate: nil, posixPermissions: nil, isEncrypted: false, solidGroup: 0, crc32: nil,
+            methodDescription: "stored", formatSpecific: [:])
+        let nodes = EntryNode.tree(from: [solidEntry]).children
+        sidebar.display(nodes, session: session, generation: 0)
+        XCTAssertEqual(sidebar.state, .awaitingLoad)
+        func buttons(_ view: NSView) -> [NSButton] {
+            (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
+        }
+        try XCTUnwrap(buttons(sidebar.view).first { !$0.isHidden }).performClick(nil)
+        await owner.task?.value
+        XCTAssertEqual(sidebar.state, .ready)
+        XCTAssertEqual(calls.withLock { $0 }, 1)
+
+        // 別選択へ移ってから戻ると、読み込み済みキャッシュをそのまま表示する。
+        sidebar.display([], session: session, generation: 0)
+        XCTAssertEqual(sidebar.state, .empty)
+        sidebar.display(nodes, session: session, generation: 0)
+        XCTAssertEqual(sidebar.state, .ready)
+        XCTAssertEqual(calls.withLock { $0 }, 1)
+
+        sidebar.close()
+        await owner.close().value
+        document.close()
+        await document.materializationCleanup?.value
+    }
 }

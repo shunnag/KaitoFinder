@@ -48,7 +48,7 @@ nonisolated struct ArchiveCreationPlan: Sendable {
         return true
     }
 
-    static let singleStreamFormats: [SingleStreamFormat] = [.gzip, .bzip2, .xz, .zstd, .lzip, .lzma, .lz4, .brotli, .compress]
+    static let singleStreamFormats: [SingleStreamFormat] = [.gzip, .bzip2, .xz, .zstd, .lzip, .lzma, .lz4, .brotli, .lzfse, .compress]
 
     static func filenameExtension(for format: SingleStreamFormat) -> String {
         switch format {
@@ -60,6 +60,7 @@ nonisolated struct ArchiveCreationPlan: Sendable {
         case .lzma: "lzma"
         case .lz4: "lz4"
         case .brotli: "br"
+        case .lzfse: "lzfse"
         case .compress: "Z"
         }
     }
@@ -74,6 +75,7 @@ nonisolated struct ArchiveCreationPlan: Sendable {
         case .lzma: .tarLZMA
         case .lz4: .tarLZ4
         case .brotli: .tarBrotli
+        case .lzfse: .tarLZFSE
         case .compress: .tarCompress
         }
     }
@@ -101,7 +103,9 @@ nonisolated struct ArchiveCreationPlan: Sendable {
         case .tarLZMA: "tar.lzma"
         case .tarLZ4: "tar.lz4"
         case .tarBrotli: "tar.br"
+        case .tarLZFSE: "tar.lzfse"
         case .tarCompress: "tar.Z"
+        case .appleArchive: "aar"
         case .sevenZip: "7z"
         case .lha: "lzh"
         }
@@ -120,7 +124,9 @@ nonisolated struct ArchiveCreationPlan: Sendable {
         case .tarLZMA: ["tar.lzma"]
         case .tarLZ4: ["tar.lz4"]
         case .tarBrotli: ["tar.br", "tbr"]
+        case .tarLZFSE: ["tar.lzfse"]
         case .tarCompress: ["tar.z", "taz"]
+        case .appleArchive: ["aar", "yaa"]
         case .sevenZip: ["7z"]
         case .lha: ["lzh", "lha"]
         }
@@ -143,7 +149,10 @@ nonisolated struct ArchiveCreationPlan: Sendable {
     static func archiveStem(for archive: URL) -> String {
         let name = archive.lastPathComponent
         // 二重拡張子も一つのアーカイブ拡張子として外し、形式変換と一括展開で共有する。
-        let wrappers = ["tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz4", "tar.lzma", "tar.lz", "tar.br", "tar.Z"]
+        let wrappers = [
+            "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz4", "tar.lzma", "tar.lz", "tar.br", "tar.lzfse", "tar.sz", "tar.lzo", "tar.Z",
+            "cpio.gz", "cpio.bz2", "cpio.xz", "cpio.zst", "cpio.lz4", "cpio.lzma", "cpio.lz", "cpio.br", "cpio.lzfse", "cpio.sz", "cpio.lzo", "cpio.Z"
+        ]
         let stem: String
         if let suffix = wrappers.first(where: { name.lowercased().hasSuffix("." + $0.lowercased()) }) {
             stem = String(name.dropLast(suffix.count + 1))

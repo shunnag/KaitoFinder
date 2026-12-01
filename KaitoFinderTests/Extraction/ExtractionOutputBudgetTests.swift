@@ -69,4 +69,30 @@ nonisolated final class ExtractionOutputBudgetTests: XCTestCase {
         try budget.writing(3, on: fd, file: &staged) {}
         XCTAssertThrowsError(try budget.writing(1, on: fd, file: &staged) {})
     }
+
+    func testAmpleVolumeHeadroomAmortizesSpaceQueriesWithoutWeakeningLowSpaceEnforcement() throws {
+        let dir = try ArchiveTestDirectory()
+        let fd = open(dir.url.path, O_RDONLY | O_DIRECTORY)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd); withExtendedLifetime(dir) {} }
+        let free = Mutex<UInt64>(10 << 30) // 10 GiB
+        let queries = Mutex(0)
+        let budget = ExtractionOutputBudget(archiveLimit: 1 << 30, available: { _ in
+            queries.withLock { $0 += 1 }
+            return free.withLock { $0 }
+        }, maximum: { _ in nil })
+
+        // 十分な余裕がある間は 128 KiB × 32 チャンク（4 MiB）のあいだ fstatvfs を再照会しない。
+        var file = try budget.begin(on: fd, declared: 4 << 20, isStaged: false)
+        XCTAssertEqual(queries.withLock { $0 }, 1)
+        for _ in 0..<32 {
+            try budget.writing(128 << 10, on: fd, file: &file) {}
+        }
+        XCTAssertEqual(queries.withLock { $0 }, 1)
+
+        // 4 MiB のキャッシュを使い切った次のチャンクで再照会し、空き容量低下を直ちに検出する。
+        free.withLock { $0 = 1 << 20 } // 1 MiB < reserve (512 MiB)
+        XCTAssertThrowsError(try budget.writing(128 << 10, on: fd, file: &file) {})
+        XCTAssertEqual(queries.withLock { $0 }, 2)
+    }
 }

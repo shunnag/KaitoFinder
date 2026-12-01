@@ -564,11 +564,16 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
         }
     }
 
-    @MainActor func testOpenWithSubmenuRequestsPasswordWhenLookingUpApplications() async throws {
+    @MainActor func testOpenWithSubmenuPopulatesKnownTypeWithoutPasswordAndPromptsOnOpen() async throws {
         let fixture = try Fixture(.pkware), (document, controller) = try await interface(fixture)
         try selectSecret(controller)
         let submenu = try XCTUnwrap(controller.outlineView.menu?.items.first { $0.submenu != nil }?.submenu)
         controller.menuNeedsUpdate(submenu)
+        // 既知の UTType（.txt）はサブメニュー表示だけでは展開・パスワード入力を求めない。
+        XCTAssertNil(controller.passwordPrompt)
+        XCTAssertNil(document.materializationController()?.task)
+        let chosen = try XCTUnwrap(submenu.items.first { $0.action == #selector(ArchiveWindowController.openWithEntry(_:)) })
+        controller.openWithEntry(chosen)
         try await waitUntil { controller.passwordPrompt != nil }
         let task = document.materializationController()?.task
         _ = try respond(controller, password: nil)

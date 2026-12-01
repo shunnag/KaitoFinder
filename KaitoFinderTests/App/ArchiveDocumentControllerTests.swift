@@ -15,7 +15,7 @@ nonisolated final class ArchiveDocumentControllerTests: XCTestCase {
             try Data().write(to: url)
             let values = try url.resourceValues(forKeys: [.contentTypeKey])
             let systemType = try XCTUnwrap(values.contentType?.identifier, name)
-            let systemClass = controller.documentClass(forType: systemType)
+            let systemClass: AnyClass? = controller.documentClass(forType: systemType)
             let type = try controller.typeForContents(of: url)
             // .z01 の public.zip-archive.first-part は The Unarchiver などが宣言する型で、macOS 標準ではない。
             // 宣言済みならその型を使い、未宣言（dyn.*）なら内部の分割巻型に置き換える（.ZX02 も同じ）。

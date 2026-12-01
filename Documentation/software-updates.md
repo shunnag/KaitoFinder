@@ -128,6 +128,7 @@ gui-run "$work_dir" "$PWD/build/drive_standard_update_dialog" \
 0.10.10 (build 24) は 2026-11-05 に公開済み（`verification/2026-11-05-release-0.10.10.md`）。
 0.10.11 (build 25) は 2026-11-05 に公開済み（`verification/2026-11-05-release-0.10.11.md`）。
 0.10.12 (build 26) は 2026-11-22 に公開済み。[起動・署名・公開更新の検証記録](verification/2026-11-22-release-0.10.12.md)を参照。
+0.11.0 (build 27) は 2026-11-28 に公開済み（[リリースノート](releases/0.11.0.md)）。
 
 ## ローカルの検証
 
