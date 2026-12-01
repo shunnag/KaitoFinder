@@ -560,8 +560,10 @@ actor ArchiveSession {
         sourceIdentity = current
     }
 
-    func followDeferredMove(to url: URL) throws {
-        guard url != sourceURL else { return }
+    /// 移動先へ追従したときだけ true を返す。既に同じ場所なら何もしない。
+    @discardableResult
+    func followDeferredMove(to url: URL) throws -> Bool {
+        guard url != sourceURL else { return false }
         guard !invalidated, !requiresSplitRecovery else { throw ArchiveEditError.archiveChanged }
         if let layout = volumeLayout {
             guard url.lastPathComponent == sourceURL.lastPathComponent else { throw ArchiveEditError.archiveChanged }
@@ -573,13 +575,14 @@ actor ArchiveSession {
             // 親フォルダの移動では名前は変わらない。全巻と、次の巻の不在が一致しなければならない。
             guard current.contentEquals(sourceIdentity) else { throw ArchiveEditError.archiveChanged }
             try reanchorSplitReader(at: url, layout: moved, identity: current)
-            return
+            return true
         }
         let current = try ArchiveSetIdentity.capture(url: url)
         guard current.contentEqualsAfterMove(sourceIdentity) else { throw ArchiveEditError.archiveChanged }
         sourceURLStorage.withLock { $0 = url }
         sourceIdentity = current
         refreshCapabilities()
+        return true
     }
 
     /// 記録した場所の書庫が、記録した内容（volume・inode・size・mtime）のまま残っているか。
@@ -1119,6 +1122,11 @@ actor ArchiveSession {
 nonisolated extension ArchiveSession {
     var reservationFormat: GyoshukuKit.ArchiveFormat {
         capabilities.mode?.outputFormat ?? .zip
+    }
+
+    /// 保存前モードの一覧から項目を解決するときの名前の規則。書き込めない形式は、展開と同じく reader の形式に従う。
+    var pendingNameSyntax: ExtractionPath.NameSyntax {
+        capabilities.mode.map { ExtractionPath.NameSyntax($0.outputFormat) } ?? ExtractionPath.NameSyntax(format)
     }
 }
 

@@ -194,6 +194,7 @@ nonisolated final class TarBackslashExtractionTests: XCTestCase {
     @MainActor func testZIPKeepsPortableExtractionCapabilityAndPromiseName() async throws {
         let fixture = try Fixture(suffix: "zip", names: ["a\\b.txt", "x\\..\\y"]), output = try fixture.output()
         let session = try ArchiveSession(url: fixture.archive), entries = await session.entries()
+        XCTAssertEqual(session.pendingNameSyntax, .portable)
         let result = try await ExtractionService.extract(.init(entries: entries), from: session, to: output)
         XCTAssertEqual(result.failures.map(\.name), ["x\\..\\y"])
         XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("a/b.txt")), Data("0".utf8))
@@ -233,6 +234,8 @@ nonisolated final class TarBackslashExtractionTests: XCTestCase {
         try directory.run(ExternalTool.appleArchive, ["archive", "-d", source.path, "-o", archive.path])
         let session = try ArchiveSession(url: archive)
         XCTAssertEqual(session.format, .appleArchive)
+        // 保存前モードの一覧の解決も、読み取り専用の .aar では展開と同じ POSIX の規則を使う。
+        XCTAssertEqual(session.pendingNameSyntax, .posix)
         let entries = await session.entries()
         // 一覧は / だけで区切る。\ も先頭の a: も名前の一部として一つの項目に見せる。
         let listed = EntryNode.tree(from: entries).children.filter { !$0.isDirectory }.map { Data($0.name.utf8) }

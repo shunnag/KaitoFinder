@@ -71,6 +71,7 @@ import Synchronization
     var presentedErrorObserverForTesting: ((any Error) -> Void)?
     /// synchronizeDeferredLocation が session を移動先へ追従させる直前に呼ぶ。
     var willFollowDeferredMoveForTesting: (@MainActor () async -> Void)?
+    var reportedMoveURLForTesting: URL? { reportedMoveURL }
 
     func waitForDeferredPreparationForTesting() async {
         while let task = loadingTask {
@@ -387,7 +388,7 @@ import Synchronization
                         if self.pendingChanges.isEmpty, self.pendingChanges.revision == revision {
                             // 変更のない一覧を先に公開し、編集用の全件検査は表示後に進める。
                             session.setPendingReadSnapshot(try .init(deferredBase: snapshot.entries, generation: snapshot.generation,
-                                changes: self.pendingChanges, staging: nil, nameSyntax: .init(session.reservationFormat)))
+                                changes: self.pendingChanges, staging: nil, nameSyntax: session.pendingNameSyntax))
                             controller?.display(tree, session: session, generation: snapshot.generation,
                                                 materializationController: self.materializationController(),
                                                 preparedFilter: controller.flatMap { filters[$0.filterConfiguration] })
@@ -636,7 +637,7 @@ import Synchronization
             let previous = editor.changes
             editor.replace(pending)
             session.setPendingReadSnapshot(try .init(deferredBase: editor.base, generation: session.generation,
-                changes: editor.changes, staging: editor.staging, nameSyntax: .init(session.reservationFormat)))
+                changes: editor.changes, staging: editor.staging, nameSyntax: session.pendingNameSyntax))
             action.pending = previous
             registerUndo(action)
             let revision = editor.changes.revision, previousRefresh = undoTask, refreshID = UUID()
@@ -747,6 +748,8 @@ import Synchronization
         defer {
             switchingBackingFile = false
             (undoManager as? ArchiveUndoManager)?.isSuspended = closed
+            // 切り替えに成功すると移動の記録は消える。失敗したときだけ、待たせた移動への追従をやり直す。
+            retryReportedMove()
         }
         // 新しい reader・capabilities・identity が揃うまでは文書の参照先を変えない。
         // 作成 transaction の公開後は、遅れて届いた取消しで成功を隠さない。
@@ -873,7 +876,7 @@ import Synchronization
                 guard !closed, self.session === session, session.generation == snapshot.generation,
                       pendingEditor === editor, editor.changes.isEmpty, editor.changes.revision == revision else { return false }
                 session.setPendingReadSnapshot(try .init(deferredBase: snapshot.entries, generation: snapshot.generation,
-                                                        changes: editor.changes, staging: nil, nameSyntax: .init(session.reservationFormat)))
+                                                        changes: editor.changes, staging: nil, nameSyntax: session.pendingNameSyntax))
                 for (controller, token) in loading where controller.isCurrentListLoading(token) {
                     controller.display(tree, session: session, generation: snapshot.generation,
                         materializationController: materializationController(), preparedFilter: filters[controller.filterConfiguration], loadingToken: token)
@@ -1119,7 +1122,8 @@ import Synchronization
     /// 通知された移動先へ session を追従させる。保存・予約の最中は、それぞれの終了時に呼び直す。
     /// 追従先は followDeferredMove が同じ volume・inode・size・mtime の書庫に限り、別のファイルには差し替えない。
     private func followReportedMove() async {
-        guard let target = reportedMoveURL, !closed, !isDeferredSaveRunning, !reservationInFlight else { return }
+        guard let target = reportedMoveURL, !closed, !isDeferredSaveRunning, !reservationInFlight,
+              !switchingBackingFile, let session else { return }
         // super.presentedItemDidMove は fileURL を非同期に更新するため、通知された移動先を直接渡す。
         do {
             try await synchronizeDeferredLocation(to: target)
@@ -1127,6 +1131,11 @@ import Synchronization
         } catch {
             // 後から別の移動先が届いていれば、その追従に任せる。
             guard reportedMoveURL == target else { return }
+            // 記録した場所の書庫が同じ内容のまま残っていれば、移動先が無いか別のファイルである。
+            // 追従できないことが確定しているので、以後やり直さない。どちらも読めない間だけ記録を残す。
+            if await session.isUnchangedAtSource(), reportedMoveURL == target, self.session === session {
+                reportedMoveURL = nil
+            }
             checkDeferredIdentityWhenKey()
         }
     }
@@ -1720,13 +1729,16 @@ extension ArchiveDocument {
         #if DEBUG
         await willFollowDeferredMoveForTesting?()
         #endif
-        do { try await session.followDeferredMove(to: url) }
+        let moved: Bool
+        do { moved = try await session.followDeferredMove(to: url) }
         catch {
             // NSDocument は fileURL を非同期に更新する。通知で移動先へ追従した後に古い fileURL が残る間は、
             // 記録した場所の書庫が同じ内容のままなら、元の場所へ戻さずにそのまま使う。
             guard targetURL == nil, await session.isUnchangedAtSource() else { throw error }
             return
         }
+        // 待つ間に文書が閉じた・別の書庫へ切り替わった・別の追従が先に済んだときは、表示を作り直さない。
+        guard moved, !closed, self.session === session else { return }
         disposeMaterialization()
         let controllers = windowControllers.compactMap { $0 as? ArchiveWindowController }
         guard !controllers.isEmpty else { return }

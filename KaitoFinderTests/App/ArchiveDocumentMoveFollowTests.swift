@@ -132,13 +132,17 @@ nonisolated final class ArchiveDocumentMoveFollowTests: XCTestCase {
         let (directory, document, archive) = try document(.immediate)
         let session = try XCTUnwrap(document.session)
         let moved = directory.url.appendingPathComponent("renamed.zip")
-        // 移動先がまだ見えない間に届いた通知の追従は失敗し、移動先を残しておく。
+        // 元の場所にも移動先にも書庫が見えない間に届いた通知の追従は失敗し、移動先を残しておく。
+        let inFlight = directory.url.appendingPathComponent(".in-flight.zip")
+        try FileManager.default.moveItem(at: archive, to: inFlight)
         await document.noteReportedMove(to: moved)
         XCTAssertEqual(session.sourceURL, archive)
-        XCTAssertEqual(link(archive.path, moved.path), 0)
+        XCTAssertEqual(document.reportedMoveURLForTesting, moved)
+        try FileManager.default.moveItem(at: inFlight, to: moved)
         // 即時モードでも、ウインドウが key になった時点で追従をやり直す。
         document.archiveWindowDidBecomeKey()
         try await waitUntil("key になった時点で移動先へ追従すること") { session.sourceURL == moved }
+        try await waitUntil("追従した移動の記録を消すこと") { document.reportedMoveURLForTesting == nil }
     }
 
     @MainActor func testReportedMoveNeverFollowsADifferentFile() async throws {
@@ -151,6 +155,8 @@ nonisolated final class ArchiveDocumentMoveFollowTests: XCTestCase {
         try writer.finish()
         await document.noteReportedMove(to: other)
         XCTAssertEqual(session.sourceURL, archive)
+        // 元の場所の書庫が同じ内容のまま残るので、追従できないことが確定する。以後はやり直さない。
+        XCTAssertNil(document.reportedMoveURLForTesting)
         document.archiveWindowDidBecomeKey()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(session.sourceURL, archive)
