@@ -206,6 +206,53 @@ nonisolated final class ArchiveSaveAsTests: XCTestCase {
         await session.close()
     }
 
+    @MainActor func testExistingAppleArchiveIsNotOfferedAsConversionSource() async throws {
+        let directory = try ArchiveTestDirectory()
+        let source = directory.url.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        try Data("inside".utf8).write(to: source.appendingPathComponent("note.txt"))
+        let archive = directory.url.appendingPathComponent("tool.aar")
+        try directory.run(ExternalTool.appleArchive, ["archive", "-d", source.path, "-o", archive.path])
+        let original = try Data(contentsOf: archive)
+        let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
+        let document = ArchiveDocument(undoStack: ArchiveUndoStack(), preferencesStore: store)
+        try document.read(from: archive, ofType: "archive")
+        document.fileURL = archive
+        let controller = ArchiveWindowController(preferencesStore: store)
+        document.addWindowController(controller)
+        let session = try XCTUnwrap(document.session), snapshot = await session.snapshot()
+        controller.display(EntryNode.tree(from: snapshot.entries), session: session,
+                           materializationController: document.materializationController())
+        closeDocumentAfterTest(document, controller: controller, retaining: (suite, directory))
+        let reason = try XCTUnwrap(session.capabilities.readOnlyReason)
+
+        // GyoshukuKit は既存の Apple Archive を変換の入力に使わない。失敗は翻訳済みの形式の拒否で示す。
+        let existing = try await ArchiveCreationController.existingArchive(from: session, progress: Progress())
+        let converted = directory.url.appendingPathComponent("converted.zip")
+        XCTAssertThrowsError(try ArchiveCreationTransaction.run(
+            plan: .init(sources: [], destination: converted, format: .zip, existing: existing), progress: Progress())) { error in
+            guard case RewriterError.unsupportedFormat = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(ArchiveErrorText.describe(error), String(localized: "対応していないアーカイブ形式です"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: converted.path))
+
+        // 「別名で保存…」は保存先を選ばせる前に断り、理由を示す。
+        let saveAs = NSMenuItem(title: "", action: #selector(ArchiveWindowController.saveArchiveAs(_:)), keyEquivalent: "")
+        XCTAssertFalse(controller.validateMenuItem(saveAs))
+        XCTAssertEqual(saveAs.toolTip, reason)
+        // 項目を加えようとしても、新しいアーカイブの作成を勧めずに理由だけを示す。
+        let incoming = directory.url.appendingPathComponent("incoming.txt")
+        try Data("incoming".utf8).write(to: incoming)
+        controller.startImport(urls: [incoming], incoming: nil, folder: "")
+        XCTAssertNil(controller.conversionConfirmation)
+        XCTAssertNil(controller.creationController)
+        XCTAssertNil(controller.extractionTask)
+        try await waitUntil("追加できない理由のシートが出ること") { controller.window?.attachedSheet != nil }
+        let sheet = try XCTUnwrap(controller.window?.attachedSheet)
+        controller.window?.endSheet(sheet)
+        XCTAssertEqual(try Data(contentsOf: archive), original)
+    }
+
     @MainActor func testSaveAsAppleArchiveOpensSavedArchiveReadOnlyAndKeepsOriginalBytes() async throws {
         let (directory, document, controller, store) = try await interface()
         let source = try XCTUnwrap(document.fileURL), original = try Data(contentsOf: source)

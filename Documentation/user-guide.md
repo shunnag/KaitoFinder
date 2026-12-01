@@ -72,9 +72,9 @@ ZIP 本来の分割（`.z01…/.zip`）は読み取り専用です。
 ## 作成と変換
 
 「新規アーカイブ…」（⌘N）や Finder のサービス「KaitoFinderで圧縮」から、ファイル・フォルダをアーカイブにまとめられます。
-作成できる形式は ZIP / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / tar.lz / tar.lzma / tar.lz4 / tar.br / tar.Z / 7z / LHA です。
+作成できる形式は ZIP / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / tar.lz / tar.lzma / tar.lz4 / tar.br / tar.lzfse / tar.Z / Apple Archive / 7z / LHA です。
 「別名で保存…」（⇧⌘S）では元ファイルを残して別の形式へ変換し、同じ文書ウインドウで新しい保存先を開きます。
-読み取り専用のアーカイブへの追加・ペーストでも、新しいアーカイブへの変換を案内します。
+読み取り専用のアーカイブへの追加・ペーストでも、新しいアーカイブへの変換を案内します。既存の Apple Archive は変換元にできないため、「別名で保存…」は使えず、追加しようとしたときは理由だけを示します。
 保存画面で形式・方式・レベルを選べます。[方式・レベル](formats.md#圧縮方式とレベル)、[1ファイルの圧縮](formats.md#1ファイルの圧縮)、[編集時の書き込み](formats.md#編集時の書き込み)も参照してください。
 
 ## 暗号化
@@ -238,9 +238,9 @@ An overwrite of the same file that preserves its size and restores its modificat
 ### Create and Convert
 
 New Archive… (⌘N) or Finder's “Compress with KaitoFinder” service creates an archive from files and folders.
-Available formats are ZIP / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / tar.lz / tar.lzma / tar.lz4 / tar.br / tar.Z / 7z / LHA.
+Available formats are ZIP / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / tar.lz / tar.lzma / tar.lz4 / tar.br / tar.lzfse / tar.Z / Apple Archive / 7z / LHA.
 Save As… (⇧⌘S) converts to a new file, keeps the original, and switches the same document window to the saved file.
-Adding or pasting into a read-only archive also offers conversion to a new archive.
+Adding or pasting into a read-only archive also offers conversion to a new archive. Existing Apple Archives cannot be conversion sources, so Save As… is unavailable for them and adding items only shows the reason.
 Choose format, method, and level in the save panel. See [methods and levels](formats.md#english), [single-file compression](formats.md#single-file-compression), and [update behavior](formats.md#update-behavior).
 
 ### Encryption

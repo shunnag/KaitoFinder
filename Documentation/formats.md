@@ -41,7 +41,7 @@ Office / Outlook の文書拡張子と拡張子のない pbzx Payload は関連�
 | 単独 .gz / .bz2 / .xz / .zst / .lz / .lzma / .lz4 / .br / .lzfse / .Z | 通常ファイル1個のみ | 読み取り専用 |
 | その他の読み取り対応形式 | 変換元として開ける | 読み取り専用 |
 
-Apple Archive は新規作成と変換だけに対応する。書き直すと拡張属性・ACL・フラグ・作成日時などを保てないため、既存の .aar は編集しない。
+Apple Archive は新規作成と、ほかの形式から Apple Archive への変換だけに対応する。書き直すと拡張属性・ACL・フラグ・作成日時などを保てないため、既存の .aar は編集せず、ほかの形式への変換元にもしない。
 Electron ASAR の unpacked 項目（書庫の外の `.asar.unpacked` にある本体）は読めない。
 操作の入口は[作成と変換](user-guide.md#作成と変換)。ZIP 本来の分割（`.z01…/.zip`）は読み取り専用。
 番号付きバイト分割（`.001…`）の編集条件は[分割アーカイブの編集と保存](user-guide.md#分割アーカイブの編集と保存)を参照。
@@ -122,7 +122,7 @@ Opening split volumes and password handling are described in the [user guide](us
 ### Creation, methods, and levels
 
 ZIP / 7z / LHA, tar, and the compressed tar formats listed above except read-only tar.sz support creation, conversion, addition, deletion, renaming, and replacement within their supported ranges.
-Apple Archive (`.aar`) supports creation and conversion only. Rewriting would lose extended attributes, ACLs, flags, creation times and similar metadata, so existing Apple Archives open read-only.
+Apple Archive (`.aar`) supports creation and conversion from other formats only. Rewriting would lose extended attributes, ACLs, flags, creation times and similar metadata, so existing Apple Archives open read-only and cannot be converted to other formats.
 Unpacked Electron ASAR items (stored outside the archive in `.asar.unpacked`) cannot be read.
 Native split ZIP (`.z01…/.zip`) remains read-only. Numbered byte-split (`.001…`) editing has [separate conditions](user-guide.md#add-and-edit). Other readable formats are read-only but can be conversion sources.
 ZIP offers Deflate (default), BZip2, LZMA, XZ, Zstandard, and PPMd; 7z offers LZMA2 (default), LZMA, Deflate, BZip2, and PPMd; LHA offers lh5 (default), lh6, and lh7.

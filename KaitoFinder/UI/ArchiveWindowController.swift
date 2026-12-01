@@ -1315,7 +1315,11 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return menuItem.action == #selector(setArchivePassword(_:))
                 ? !session.hasEncryptedEntries : session.hasEncryptedEntries && session.hasKnownPassword
         case #selector(saveArchiveAs(_:)):
-            return archiveSession != nil && archiveSession?.requiresSplitRecovery != true && !isLocked && document is ArchiveDocument && !operationInFlight
+            // 既存の Apple Archive は GyoshukuKit が変換の入力にも使わない。保存先を選ばせる前に断る。
+            let convertible = archiveSession?.format != .appleArchive
+            menuItem.toolTip = convertible ? nil : archiveSession?.capabilities.readOnlyReason(bundle: bundle)
+            return archiveSession != nil && convertible && archiveSession?.requiresSplitRecovery != true && !isLocked
+                && document is ArchiveDocument && !operationInFlight
         case #selector(newFolder(_:)):
             menuItem.toolTip = editRefusal
             return archiveSession != nil && document is ArchiveDocument && editRefusal == nil && !outlineView.isRenaming
@@ -1872,7 +1876,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return
         }
         if !session.capabilities.canEdit {
-            offerConversion(urls: urls, incoming: incoming, session: session)
+            // 既存の Apple Archive は変換の入力にも使えないため、新しいアーカイブの作成を勧めずに理由だけを示す。
+            if session.format == .appleArchive {
+                reportImportFailure(session.capabilities.readOnlyReason(bundle: bundle) ?? ArchiveErrorText.describe(session.capabilities.editRefusal, bundle: bundle))
+            } else {
+                offerConversion(urls: urls, incoming: incoming, session: session)
+            }
             return
         }
         guard let document = document as? ArchiveDocument else { return }

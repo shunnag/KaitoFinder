@@ -6,7 +6,7 @@ KaitoFinder 0.12.0 の利用上の制限です。[対応形式](formats.md)、[�
 
 - RAR / ISO 9660 / cpio / ar / xar / pkg / CAB / RPM / StuffIt / StuffIt X / ASAR と、単体の gzip・bzip2・xz・Zstandard・LZ4・LZMA・lzip・Brotli・LZFSE・Snappy・UNIX compress、tar.sz は読み取り専用です。
   「別名で保存…」で編集できる形式へ変換できます。その他の読み取り専用形式は[対応形式](formats.md)をご覧ください。
-- Apple Archive（`.aar` / `.yaa`）は新規作成と変換だけに対応します。書き直すと拡張属性・ACL・フラグ・作成日時などを保てないため、既存の書庫は読み取り専用で開きます。
+- Apple Archive（`.aar` / `.yaa`）は新規作成と、ほかの形式から Apple Archive への変換だけに対応します。書き直すと拡張属性・ACL・フラグ・作成日時などを保てないため、既存の書庫は読み取り専用で開き、ほかの形式への変換元にもできません。内容を持たない項目（`aa manifest` の出力など）は一覧に表示しますが、読めません。
 - Electron ASAR の unpacked 項目（書庫の外の `.asar.unpacked` にある本体）は読めません。
 - 圧縮 tar（tar.gz / tar.bz2 / tar.xz / tar.zst / tar.lz4 / tar.lzma / tar.lz / tar.br / tar.lzfse / tar.sz / tar.Z）は、開くときに内側の tar を一時的に展開します。
   64 MiB を超える場合は、起動ディスクに展開後の tar とほぼ同じ空き容量が必要です。展開中に空き容量が 1 GiB を下回ると、開く操作を中止します。
@@ -26,7 +26,7 @@ KaitoFinder 0.12.0 の利用上の制限です。[対応形式](formats.md)、[�
 
 - RAR / ISO 9660 / cpio / ar / xar / pkg / CAB / RPM / StuffIt / StuffIt X / ASAR, standalone gzip / bzip2 / xz / Zstandard / LZ4 / LZMA / lzip / Brotli / LZFSE / Snappy / UNIX compress streams, and tar.sz are read-only.
   Save As… converts to an editable format; see [formats](formats.md#english) for other read-only types.
-- Apple Archive (`.aar` / `.yaa`) supports creation and conversion only. Rewriting would lose extended attributes, ACLs, flags, creation times and similar metadata, so existing archives open read-only.
+- Apple Archive (`.aar` / `.yaa`) supports creation and conversion from other formats only. Rewriting would lose extended attributes, ACLs, flags, creation times and similar metadata, so existing archives open read-only and cannot be converted to other formats. Items without data (such as `aa manifest` output) are listed but cannot be read.
 - Unpacked Electron ASAR items (stored outside the archive in `.asar.unpacked`) cannot be read.
 - Opening compressed tar (tar.gz / tar.bz2 / tar.xz / tar.zst / tar.lz4 / tar.lzma / tar.lz / tar.br / tar.lzfse / tar.sz / tar.Z) temporarily expands its inner tar.
   Above 64 MiB, the startup disk needs roughly the expanded tar size in free space. Opening stops if free space drops below 1 GiB while expanding.
