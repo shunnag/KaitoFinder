@@ -16,12 +16,14 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
         let archive: URL
         let password = "fixture-password-2026"
         let original = Data((0..<8192).map { UInt8(truncatingIfNeeded: $0) }) + Data("original\0日本語\n".utf8)
+        let entryName: String
 
-        init(_ format: Format, publicEntry: Bool = false) throws {
+        init(_ format: Format, publicEntry: Bool = false, entryName: String = "secret.bin") throws {
             directory = try ArchiveTestDirectory()
+            self.entryName = entryName
             let isZIP = format == .pkware || format == .aes
             archive = directory.url.appendingPathComponent(isZIP ? "archive.zip" : "archive.7z")
-            try original.write(to: directory.url.appendingPathComponent("secret.bin"))
+            try original.write(to: directory.url.appendingPathComponent(entryName))
             if publicEntry {
                 XCTAssertTrue(isZIP)
                 try Data("public".utf8).write(to: directory.url.appendingPathComponent("public.txt"))
@@ -29,14 +31,14 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
             }
             switch format {
             case .pkware:
-                try directory.run(ExternalTool.zip, ["-q", "-P", password, archive.path, "secret.bin"])
+                try directory.run(ExternalTool.zip, ["-q", "-P", password, archive.path, entryName])
             case .aes:
                 try directory.run(ExternalTool.sevenZip, ["a", "-bd", "-y", "-tzip", "-p" + password,
-                                                           "-mem=AES256", archive.path, "secret.bin"])
+                                                           "-mem=AES256", archive.path, entryName])
             case .sevenZip, .encryptedHeaders:
                 var arguments = ["a", "-bd", "-y", "-p" + password]
                 if format == .encryptedHeaders { arguments.append("-mhe=on") }
-                try directory.run(ExternalTool.sevenZip, arguments + [archive.path, "secret.bin"])
+                try directory.run(ExternalTool.sevenZip, arguments + [archive.path, entryName])
             }
         }
 
@@ -87,9 +89,9 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
         return (document, controller)
     }
 
-    @MainActor private func selectSecret(_ controller: ArchiveWindowController) throws {
+    @MainActor private func selectSecret(_ controller: ArchiveWindowController, name: String = "secret.bin") throws {
         let row = try XCTUnwrap((0..<controller.outlineView.numberOfRows).first {
-            (controller.outlineView.item(atRow: $0) as? EntryNode)?.path == "secret.bin"
+            (controller.outlineView.item(atRow: $0) as? EntryNode)?.path == name
         })
         controller.outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
     }
@@ -567,9 +569,13 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
     @MainActor func testOpenWithSubmenuPopulatesKnownTypeWithoutPasswordAndPromptsOnOpen() async throws {
         let fixture = try Fixture(.pkware), (document, controller) = try await interface(fixture)
         try selectSecret(controller)
+        let node = try XCTUnwrap(controller.selectedNodes.first)
+        guard !NSWorkspace.shared.urlsForApplications(toOpen: controller.kindResolver.kind(for: node).type).isEmpty else {
+            throw XCTSkip("この環境では LaunchServices が secret.bin の種類の handler を解決できません")
+        }
         let submenu = try XCTUnwrap(controller.outlineView.menu?.items.first { $0.submenu != nil }?.submenu)
         controller.menuNeedsUpdate(submenu)
-        // 既知の UTType（.txt）はサブメニュー表示だけでは展開・パスワード入力を求めない。
+        // 既知の UTType（.bin）はサブメニュー表示だけでは展開・パスワード入力を求めない。
         XCTAssertNil(controller.passwordPrompt)
         XCTAssertNil(document.materializationController()?.task)
         let chosen = try XCTUnwrap(submenu.items.first { $0.action == #selector(ArchiveWindowController.openWithEntry(_:)) })
@@ -580,6 +586,40 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
         await task?.value
         XCTAssertNil(controller.passwordPrompt)
         XCTAssertNil(controller.window?.attachedSheet)
+    }
+
+    @MainActor func testOpenWithSubmenuForUnknownTypeRequestsPasswordWhenLookingUpApplications() async throws {
+        let name = "secret.kfunknown"
+        let fixture = try Fixture(.pkware, entryName: name), (document, controller) = try await interface(fixture)
+        try selectSecret(controller, name: name)
+        let node = try XCTUnwrap(controller.selectedNodes.first)
+        XCTAssertTrue(controller.kindResolver.kind(for: node).type.isDynamic)
+        let submenu = try XCTUnwrap(controller.outlineView.menu?.items.first { $0.submenu != nil }?.submenu)
+        let materialization = try XCTUnwrap(document.materializationController())
+        // 登録された UTType のない項目は、アプリ一覧を照会するために実体化し、その時点でパスワードを求める。
+        for password in [nil, fixture.password] {
+            controller.menuNeedsUpdate(submenu)
+            let loading = try XCTUnwrap(submenu.items.first)
+            XCTAssertEqual(submenu.items.count, 1)
+            XCTAssertFalse(loading.isEnabled)
+            try await waitUntil { controller.passwordPrompt != nil }
+            let task = materialization.task
+            XCTAssertNotNil(task)
+            _ = try respond(controller, password: password)
+            await task?.value
+            XCTAssertNil(controller.passwordPrompt)
+            XCTAssertNil(controller.window?.attachedSheet)
+            if password == nil {
+                // 取り消した照会は実体を残さず、照会中の項目だけを残す。
+                XCTAssertNil(materialization.item(at: 0)?.previewItemURL)
+                XCTAssertTrue(submenu.items.contains { $0 === loading })
+            } else {
+                let url = try XCTUnwrap(materialization.item(at: 0)?.previewItemURL)
+                XCTAssertEqual(try Data(contentsOf: url), fixture.original)
+                try await waitUntil { !submenu.items.contains { $0 === loading } }
+                XCTAssertFalse(submenu.items.isEmpty)
+            }
+        }
     }
 
     @MainActor func testMaterializerPublishesExactBytesAfterAuthentication() async throws {
