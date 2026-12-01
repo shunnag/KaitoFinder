@@ -122,7 +122,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         selection: { [weak self] in self?.readableSelection() },
         controller: { [weak self] in self },
         canPreview: { [weak self] in self?.archiveSession != nil && self?.materialization != nil },
-        didBecomeKey: { [weak self] in (self?.document as? ArchiveDocument)?.checkDeferredIdentityWhenKey() },
+        didBecomeKey: { [weak self] in (self?.document as? ArchiveDocument)?.archiveWindowDidBecomeKey() },
         forwardKey: { [weak self] event in self?.forwardQuickLookKey(event) ?? false })
     private var materializationSheet: ExtractionProgressSheet?
     private let openWithMenu: NSMenu
@@ -2466,7 +2466,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     // MARK: - ウインドウの通知（NSWindowDelegate）
 
     func windowDidBecomeKey(_ notification: Notification) {
-        (document as? ArchiveDocument)?.checkDeferredIdentityWhenKey()
+        (document as? ArchiveDocument)?.archiveWindowDidBecomeKey()
     }
 
     func windowWillClose(_ notification: Notification) {

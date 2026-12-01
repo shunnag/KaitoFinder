@@ -39,6 +39,8 @@ import Synchronization
     var isDeferredSaveRunning: Bool { deferredSave != nil }
     private(set) var stagingCleanup: Task<Void, Never>?
     private var reservationInFlight = false
+    /// presentedItemDidMove が通知し、まだ session が追従していない移動先。保存・予約の最中に届いた通知も捨てず、終了時に追従する。
+    private var reportedMoveURL: URL?
     private var externalChangeAlert: NSAlert?
     private var waitingToClose = false
     var pendingChanges: ArchivePendingChanges { pendingEditor?.changes ?? .init() }
@@ -67,6 +69,8 @@ import Synchronization
     #if DEBUG
     nonisolated static let preparationFailureForTesting = TaskLocal<(any Error)?>(wrappedValue: nil)
     var presentedErrorObserverForTesting: ((any Error) -> Void)?
+    /// synchronizeDeferredLocation が session を移動先へ追従させる直前に呼ぶ。
+    var willFollowDeferredMoveForTesting: (@MainActor () async -> Void)?
 
     func waitForDeferredPreparationForTesting() async {
         while let task = loadingTask {
@@ -521,8 +525,7 @@ import Synchronization
         guard mutationTask == nil, undoTask == nil, !switchingBackingFile else {
             throw ExtractionFailure.refused(String(localized: "アーカイブを変更しています。"))
         }
-        try await synchronizeDeferredLocation()
-        guard !closed else { throw CancellationError() }
+        // 検査から mutationTask の設定と取り消しの停止までは中断しない。移動への追従は task の中で行う。
         let isSplit = session.volumeLayout != nil
         let previousGeneration = session.generation
         let stack = archiveUndoStack
@@ -532,6 +535,9 @@ import Synchronization
         let task = Task {
             try await ArchiveSavePublication.current.withValue(publication) {
                 do {
+                    // Finder などでの移動には、ほかの変更と取り消しを締め出した後で追従する。
+                    try await self.synchronizeDeferredLocation()
+                    guard !self.closed, self.session === session else { throw CancellationError() }
                     let encryption = await session.encryptionSettings()
                     let result = try await operation(session, {
                         // updater が書き換えるのは作業コピー。退避するのは公開直前の原本だけ。
@@ -778,6 +784,7 @@ import Synchronization
         // 確認も同意もこの書庫と場所に対するもの。別名保存は同意の範囲を新しく始める。
         splitSave.resetForNewArchive()
         contentsStorage.withLock { $0 = .open(opened) }
+        reportedMoveURL = nil
         fileURL = url
         fileModificationDate = newModificationDate
         fileType = ArchiveSavePanelController.contentType(for: format).identifier
@@ -1098,13 +1105,41 @@ import Synchronization
     nonisolated override func presentedItemDidMove(to newURL: URL) {
         guard !splitPublicationActive.withLock({ $0 }) else { return }
         super.presentedItemDidMove(to: newURL)
-        Task { @MainActor [weak self] in
-            guard let self, !closed, !isDeferredSaveRunning, !reservationInFlight else { return }
-            updateLockedLocation(to: newURL)
-            // super.presentedItemDidMove は fileURL を非同期に更新するため、通知された移動先を直接渡す。
-            do { try await synchronizeDeferredLocation(to: newURL) }
-            catch { checkDeferredIdentityWhenKey() }
+        Task { @MainActor [weak self] in await self?.noteReportedMove(to: newURL) }
+    }
+
+    /// presentedItemDidMove が通知した移動先を記録して追従する。保存・予約の最中は捨てず、終了時に追従する。
+    func noteReportedMove(to url: URL) async {
+        guard !closed else { return }
+        updateLockedLocation(to: url)
+        reportedMoveURL = url
+        await followReportedMove()
+    }
+
+    /// 通知された移動先へ session を追従させる。保存・予約の最中は、それぞれの終了時に呼び直す。
+    /// 追従先は followDeferredMove が同じ volume・inode・size・mtime の書庫に限り、別のファイルには差し替えない。
+    private func followReportedMove() async {
+        guard let target = reportedMoveURL, !closed, !isDeferredSaveRunning, !reservationInFlight else { return }
+        // super.presentedItemDidMove は fileURL を非同期に更新するため、通知された移動先を直接渡す。
+        do {
+            try await synchronizeDeferredLocation(to: target)
+            if reportedMoveURL == target { reportedMoveURL = nil }
+        } catch {
+            // 後から別の移動先が届いていれば、その追従に任せる。
+            guard reportedMoveURL == target else { return }
+            checkDeferredIdentityWhenKey()
         }
+    }
+
+    private func retryReportedMove() {
+        guard reportedMoveURL != nil, !closed else { return }
+        Task { [weak self] in await self?.followReportedMove() }
+    }
+
+    /// ウインドウが key になったとき、追従していない移動をやり直し、保存前モードでは外部の変更を確かめる。
+    func archiveWindowDidBecomeKey() {
+        if reportedMoveURL != nil { retryReportedMove() }
+        else { checkDeferredIdentityWhenKey() }
     }
 
     private func updateLockedLocation(to url: URL) {
@@ -1185,6 +1220,7 @@ extension ArchiveDocument {
         defer {
             reservationInFlight = false
             (undoManager as? ArchiveUndoManager)?.isSuspended = closed || isDeferredSaveRunning
+            retryReportedMove()
         }
         try await verifyReservationIdentity()
         guard !closed, self.session === session else { throw CancellationError() }
@@ -1559,6 +1595,7 @@ extension ArchiveDocument {
         deferredSave?.publication?.finish()
         deferredSave = nil
         (undoManager as? ArchiveUndoManager)?.isSuspended = closed || session?.requiresSplitRecovery == true
+        retryReportedMove()
     }
 
     private func publishSplitChanges(_ pending: ArchivePendingChanges, base: [ArchiveEntry], generation baseGeneration: UInt64,
@@ -1680,7 +1717,16 @@ extension ArchiveDocument {
     func synchronizeDeferredLocation(to targetURL: URL? = nil) async throws {
         guard let session, let url = targetURL ?? fileURL,
               url.standardizedFileURL.resolvingSymlinksInPath() != session.sourceURL.standardizedFileURL.resolvingSymlinksInPath() else { return }
-        try await session.followDeferredMove(to: url)
+        #if DEBUG
+        await willFollowDeferredMoveForTesting?()
+        #endif
+        do { try await session.followDeferredMove(to: url) }
+        catch {
+            // NSDocument は fileURL を非同期に更新する。通知で移動先へ追従した後に古い fileURL が残る間は、
+            // 記録した場所の書庫が同じ内容のままなら、元の場所へ戻さずにそのまま使う。
+            guard targetURL == nil, await session.isUnchangedAtSource() else { throw error }
+            return
+        }
         disposeMaterialization()
         let controllers = windowControllers.compactMap { $0 as? ArchiveWindowController }
         guard !controllers.isEmpty else { return }

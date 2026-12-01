@@ -582,6 +582,14 @@ actor ArchiveSession {
         refreshCapabilities()
     }
 
+    /// 記録した場所の書庫が、記録した内容（volume・inode・size・mtime）のまま残っているか。
+    /// 文書の fileURL が古い場所を指す間に、移動先へ追従済みの session を元の場所へ戻さないために使う。
+    func isUnchangedAtSource() -> Bool {
+        guard !invalidated, !requiresSplitRecovery,
+              let current = try? Self.currentIdentity(url: sourceURL, layout: volumeLayout) else { return false }
+        return current.contentEquals(sourceIdentity)
+    }
+
     /// 証明済みの rollback もフォルダの移動も、entry と予約の世代は変えない。
     private func reanchorSplitReader(at url: URL, layout: ArchiveVolumeLayout, identity: ArchiveSetIdentity) throws {
         // 証明済みの rollback を、呼び出し Task の取消しだけで回復待ちに変えない。
