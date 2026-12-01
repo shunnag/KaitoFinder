@@ -839,6 +839,43 @@ nonisolated final class CompressionCapabilityTests: XCTestCase {
         XCTAssertFalse(capability.canOpen)
     }
 
+    @MainActor func testAppleArchiveEntryWithoutDataIsListedButCannotBeRead() async throws {
+        let directory = try ArchiveTestDirectory()
+        let source = directory.url.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        try Data("hello".utf8).write(to: source.appendingPathComponent("a.txt"))
+        // aa manifest は SIZ と SH2 だけを持ち、DAT のない項目を書く。
+        let manifest = directory.url.appendingPathComponent("manifest.aar")
+        try directory.run(ExternalTool.appleArchive, ["manifest", "-d", source.path, "-o", manifest.path])
+        let session = try ArchiveSession(url: manifest)
+        XCTAssertEqual(session.format, .appleArchive)
+        let entries = await session.entries()
+        let entry = try XCTUnwrap(entries.first { $0.name == "a.txt" })
+        XCTAssertNotNil(entry.formatSpecific["unsupported"])
+        let capability = EntryReadCapability(entry: entry, isDirectory: false, format: session.format)
+        XCTAssertEqual(capability.refusal, .unsupportedMethod(entry.methodDescription))
+        XCTAssertFalse(capability.canPreview)
+        XCTAssertFalse(capability.canOpen)
+        await session.close()
+        withExtendedLifetime(directory) {}
+    }
+
+    func testUnsupportedMarkerRefusesReadingForEveryFormatThatPublishesIt() {
+        func entry(_ specific: [String: String]) -> ArchiveEntry {
+            ArchiveEntry(index: 0, rawName: RawName(bytes: Array("item.bin".utf8)),
+                name: "item.bin", pathComponents: ["item.bin"], kind: .file,
+                uncompressedSize: 4, compressedSize: 4, modificationDate: nil, posixPermissions: nil,
+                isEncrypted: false, solidGroup: -1, crc32: nil, methodDescription: "stored",
+                formatSpecific: specific)
+        }
+        // reader が一覧に公開した読めない理由を、形式ごとの判定でも同じく断る。
+        for format: KaitoKit.ArchiveFormat in [.appleArchive, .asar, .iso, .udf, .wim, .dmg] {
+            let refused = EntryReadCapability(entry: entry(["unsupported": "not readable"]), isDirectory: false, format: format)
+            XCTAssertEqual(refused.refusal, .unsupportedMethod("stored"), format.rawValue)
+            XCTAssertNil(EntryReadCapability(entry: entry([:]), isDirectory: false, format: format).refusal, format.rawValue)
+        }
+    }
+
     @MainActor func testCompressedCpioAndBinCueCanBePreviewedAndOpened() async throws {
         let directory = try ArchiveTestDirectory()
         // 1. Compressed cpio (.cpgz / .cpio.gz)
