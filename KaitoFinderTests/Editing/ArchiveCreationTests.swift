@@ -147,7 +147,7 @@ nonisolated final class ArchiveCreationTests: XCTestCase {
         case .sevenZip:
             let listing = try fixture.directory.run(ExternalTool.sevenZip, ["l", result.path])
             for name in names { XCTAssertTrue(listing.contains(name), listing, file: file, line: line) }
-        case .zip, .lha, .tarZstd, .tarLzip, .tarLZMA, .tarLZ4, .tarBrotli, .tarCompress: break
+        case .zip, .lha, .appleArchive, .tarZstd, .tarLzip, .tarLZMA, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress: break
         }
         try assertNoWorkDirectory(fixture.directory.url, file: file, line: line)
     }
@@ -159,10 +159,12 @@ nonisolated final class ArchiveCreationTests: XCTestCase {
     func testCreateTarXZRoundTripsAndBSDTarLists() throws { try assertCreation(.tarXZ) }
     func testCreateSevenZipRoundTripsAndSevenZipLists() throws { try assertCreation(.sevenZip) }
     func testCreateNewTarFormatsRoundTripEveryEntryAndContent() throws {
-        for format in [GyoshukuKit.ArchiveFormat.tarZstd, .tarLzip, .tarLZMA, .tarLZ4, .tarBrotli, .tarCompress] {
+        for format in [GyoshukuKit.ArchiveFormat.tarZstd, .tarLzip, .tarLZMA, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress] {
             try assertCreation(format)
         }
     }
+
+    func testCreateAppleArchiveRoundTripsEveryEntryAndContent() throws { try assertCreation(.appleArchive) }
 
     func testCreateLHARoundTripsEveryEntryAndContent() throws { try assertCreation(.lha) }
 
@@ -235,7 +237,7 @@ nonisolated final class ArchiveCreationTests: XCTestCase {
 
     func testDefaultNamesPreserveFolderAndFileNamesForEveryFormat() {
         let folder = URL(fileURLWithPath: "/tmp/Docs", isDirectory: true), photo = URL(fileURLWithPath: "/tmp/a.jpg")
-        let formats: [(GyoshukuKit.ArchiveFormat, String)] = [(.zip, "zip"), (.tar, "tar"), (.tarGzip, "tar.gz"), (.tarBzip2, "tar.bz2"), (.tarXZ, "tar.xz"), (.tarZstd, "tar.zst"), (.tarLzip, "tar.lz"), (.tarLZMA, "tar.lzma"), (.tarLZ4, "tar.lz4"), (.tarBrotli, "tar.br"), (.tarCompress, "tar.Z"), (.sevenZip, "7z"), (.lha, "lzh")]
+        let formats: [(GyoshukuKit.ArchiveFormat, String)] = [(.zip, "zip"), (.tar, "tar"), (.tarGzip, "tar.gz"), (.tarBzip2, "tar.bz2"), (.tarXZ, "tar.xz"), (.tarZstd, "tar.zst"), (.tarLzip, "tar.lz"), (.tarLZMA, "tar.lzma"), (.tarLZ4, "tar.lz4"), (.tarBrotli, "tar.br"), (.tarLZFSE, "tar.lzfse"), (.tarCompress, "tar.Z"), (.appleArchive, "aar"), (.sevenZip, "7z"), (.lha, "lzh")]
         for (format, suffix) in formats {
             XCTAssertEqual(ArchiveCreationPlan.defaultName(for: [folder], format: format), "Docs." + suffix)
             XCTAssertEqual(ArchiveCreationPlan.defaultName(for: [photo], format: format), "a.jpg." + suffix)
@@ -244,7 +246,7 @@ nonisolated final class ArchiveCreationTests: XCTestCase {
     }
 
     func testConversionNamesRemoveTheWholeArchiveExtension() {
-        for suffix in ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tgz", "tar.lz", "tar.lzma", "tar.lz4", "tar.br", "tar.Z", "7z", "lzh"] {
+        for suffix in ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tgz", "tar.lz", "tar.lzma", "tar.lz4", "tar.br", "tar.lzfse", "tar.sz", "tar.lzo", "tar.Z", "aar", "yaa", "7z", "lzh"] {
             let source = URL(fileURLWithPath: "/tmp/original.photos." + suffix)
             XCTAssertEqual(ArchiveCreationPlan.conversionName(for: source, format: .sevenZip), "original.photos.7z")
         }
@@ -255,7 +257,8 @@ nonisolated final class ArchiveCreationTests: XCTestCase {
             (.zip, ["zip"]), (.tar, ["tar"]), (.tarGzip, ["tar.gz", "tgz"]),
             (.tarBzip2, ["tar.bz2", "tbz2", "tbz"]), (.tarXZ, ["tar.xz", "txz"]), (.tarZstd, ["tar.zst", "tzst"]),
             (.tarLzip, ["tar.lz"]), (.tarLZMA, ["tar.lzma"]), (.tarLZ4, ["tar.lz4"]),
-            (.tarBrotli, ["tar.br", "tbr"]), (.tarCompress, ["tar.z", "taz"]),
+            (.tarBrotli, ["tar.br", "tbr"]), (.tarLZFSE, ["tar.lzfse"]), (.tarCompress, ["tar.z", "taz"]),
+            (.appleArchive, ["aar", "yaa"]),
             (.sevenZip, ["7z"]), (.lha, ["lzh", "lha"])
         ]
         for (format, accepted) in formats {

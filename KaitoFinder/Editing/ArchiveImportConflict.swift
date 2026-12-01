@@ -53,7 +53,7 @@ nonisolated struct ArchiveConflictItem: Sendable {
     }
 
     static func normalized(_ entry: ArchiveEntry) -> String {
-        entry.pathComponents.drop(while: { $0 == "." }).joined(separator: "/").precomposedStringWithCanonicalMapping
+        ArchivePath.precomposed(entry.pathComponents.drop(while: { $0 == "." }).joined(separator: "/"))
     }
 
     static func totalSize(_ sizes: [UInt64?]) -> UInt64? {
@@ -162,7 +162,7 @@ nonisolated enum ArchiveConflictResolution {
             let parts = Array(entry.pathComponents.drop(while: { $0 == "." }))
             guard parts.count > parent.count, parts.prefix(parent.count).elementsEqual(parent) else { continue }
             if let leaves, !leaves.contains(parts[parent.count]) { continue }
-            let path = parts.prefix(parent.count + 1).joined(separator: "/").precomposedStringWithCanonicalMapping
+            let path = ArchivePath.precomposed(parts.prefix(parent.count + 1).joined(separator: "/"))
             groups[path, default: []].append(entry)
         }
         return groups

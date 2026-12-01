@@ -1,5 +1,5 @@
 import Foundation
-@testable public import KaitoFinder
+@testable import KaitoFinder
 
 extension ArchiveWriteProgress {
     /// テストの計画にも本番と同じ進捗の台帳を使う。

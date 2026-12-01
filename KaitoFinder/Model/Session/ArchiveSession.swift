@@ -154,9 +154,9 @@ actor ArchiveSession {
         return try reader.reopenForFinder()
     }
 
-    func extractionSnapshot(progress: Progress? = nil) async throws -> sending (reader: ArchiveReader, quarantine: Data?) {
-        let entries = try requireCurrentReader().entries
-        try await prepareEncryptedEntries(entries, generation: generation, progress: progress)
+    func extractionSnapshot(entries: [ArchiveEntry]? = nil, progress: Progress? = nil) async throws -> sending (reader: ArchiveReader, quarantine: Data?) {
+        let targetEntries = try entries ?? requireCurrentReader().entries
+        try await prepareEncryptedEntries(targetEntries, generation: generation, progress: progress)
         return (try requireCurrentReader().reopenForFinder(), quarantine)
     }
 
@@ -562,7 +562,7 @@ actor ArchiveSession {
 
     func followDeferredMove(to url: URL) throws {
         guard url != sourceURL else { return }
-        guard (usesPendingReading || allowsImmediateSplitSave), !invalidated, !requiresSplitRecovery else { throw ArchiveEditError.archiveChanged }
+        guard !invalidated, !requiresSplitRecovery else { throw ArchiveEditError.archiveChanged }
         if let layout = volumeLayout {
             guard url.lastPathComponent == sourceURL.lastPathComponent else { throw ArchiveEditError.archiveChanged }
             var moved = ArchiveVolumeLayout(scheme: layout.scheme, volumes: layout.volumes.map {
@@ -579,6 +579,7 @@ actor ArchiveSession {
         guard current.contentEqualsAfterMove(sourceIdentity) else { throw ArchiveEditError.archiveChanged }
         sourceURLStorage.withLock { $0 = url }
         sourceIdentity = current
+        refreshCapabilities()
     }
 
     /// 証明済みの rollback もフォルダの移動も、entry と予約の世代は変えない。

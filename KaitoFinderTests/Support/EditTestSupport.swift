@@ -1,7 +1,7 @@
 import AppKit
 import KaitoKit
 import XCTest
-@testable public import KaitoFinder
+@testable import KaitoFinder
 
 /// 編集テストでレコードの保存と文書の undo・redo を照合する。
 nonisolated protocol EditTestSupport: XCTestCase {}

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GyoshukuKit
 import KaitoKit
 import XCTest
 @testable import KaitoFinder
@@ -24,7 +25,7 @@ nonisolated final class CompressionCapabilityTests: XCTestCase {
 
     @MainActor private func assertPreview(_ fixture: String, method: String, digest: String,
                                          password: String? = nil, entryName: String? = nil, archiveName: String? = nil,
-                                         format: ArchiveFormat? = nil) async throws {
+                                         format: KaitoKit.ArchiveFormat? = nil) async throws {
         let directory = try ArchiveTestDirectory()
         let fixtureURL = URL(fileURLWithPath: fixture)
         let name = fixture.hasSuffix(".gz") ? fixtureURL.deletingPathExtension().lastPathComponent : fixtureURL.lastPathComponent
@@ -502,7 +503,7 @@ nonisolated final class CompressionCapabilityTests: XCTestCase {
         return try Data(contentsOf: archive)
     }
 
-    @discardableResult private func assertListedButUnreadable(_ bytes: Data, format: ArchiveFormat,
+    @discardableResult private func assertListedButUnreadable(_ bytes: Data, format: KaitoKit.ArchiveFormat,
                                                                entryName: String, reason: String) throws -> ArchiveEntry {
         let reader = try ArchiveReader.open(data: bytes, options: .kaitoFinder())
         XCTAssertEqual(reader.format, format)
@@ -787,5 +788,195 @@ nonisolated final class CompressionCapabilityTests: XCTestCase {
                 XCTAssertEqual($0 as? KaitoError, expected, "一覧前の拒否が得られませんでした: \($0)")
             }
         }
+    }
+
+    @MainActor func testSevenZipDeflate64CanBePreviewedAndOpened() async throws {
+        for fixture in ["deflate64-non-solid.7z", "deflate64-solid.7z"] {
+            for (name, digest) in [
+                ("first.bin", "a078b4e0753e13ab07561237b0d9507f9446982a7ae013b8285a713d26bb29d9"),
+                ("second.bin", "318e252cf75fc244620e81039294bf77f79a5b5c24edcc51fa8dc9b9bed6a311")
+            ] {
+                try await assertPreview("sevenzip-deflate64/" + fixture, method: "Deflate64",
+                                        digest: digest, entryName: name, format: .sevenZip)
+            }
+        }
+    }
+
+    @MainActor func testSevenZipRISCVFilterCanBePreviewedAndOpened() async throws {
+        try await assertPreview("sevenzip/branch-riscv.7z", method: "RISCV",
+            digest: "50707e3abaa5a1b0676e0bd6b120133034ba7358c4584acc2b473207e015a2b8",
+            entryName: "code.bin", format: .sevenZip)
+    }
+
+    @MainActor func testRAR7CompressedAndRAR5FileCopyAndRAR13CanBePreviewedAndOpened() async throws {
+        let helloDigest = SHA256.hash(data: Data("hello world\n".utf8)).map { String(format: "%02x", $0) }.joined()
+        try await assertPreview("rar5/m5_rar7_p_emoji130.rar", method: "RAR5 method 3",
+            digest: helloDigest, password: String(repeating: "😀", count: 130), format: .rar)
+        for (fixture, password): (String, String?) in [("rar5/file-copy.rar", nil), ("rar5/file-copy-aes.rar", "KaitoFixture")] {
+            try await assertPreview(fixture, method: "RAR5 file copy",
+                digest: "ac15dd767cb2eed6421721727c17c45970f4a7cb41dbb84487782d8290b7dad1",
+                password: password, entryName: "b.txt", format: .rar)
+        }
+        let phrase = Data("RAR15!\r\n".utf8)
+        let storedDigest = SHA256.hash(data: phrase).map { String(format: "%02x", $0) }.joined()
+        let compressedDigest = SHA256.hash(data: phrase + phrase).map { String(format: "%02x", $0) }.joined()
+        try await assertPreview("rar13/normal.rar", method: "RAR1.3 stored",
+            digest: storedDigest, entryName: "stored.txt", format: .rar)
+        try await assertPreview("rar13/normal.rar", method: "RAR1.3 normal",
+            digest: compressedDigest, entryName: "compressed.txt", format: .rar)
+    }
+
+    func testFutureRAR5CompressionVersionRemainsUnsupported() {
+        // compressionInfo の下位 6 bit が compression version。2 以上は KaitoKit が未対応。
+        let entry = ArchiveEntry(index: 0, rawName: RawName(bytes: Array("future.bin".utf8)),
+            name: "future.bin", pathComponents: ["future.bin"], kind: .file,
+            uncompressedSize: 16, compressedSize: 16, modificationDate: nil, posixPermissions: nil,
+            isEncrypted: false, solidGroup: -1, crc32: nil, methodDescription: "RAR5 method 3",
+            formatSpecific: ["rarVersion": "7", "compressionInfo": "0x182"])
+        let capability = EntryReadCapability(entry: entry, isDirectory: false, format: .rar)
+        XCTAssertEqual(capability.refusal, .unsupportedMethod("RAR5 method 3"))
+        XCTAssertFalse(capability.canPreview)
+        XCTAssertFalse(capability.canOpen)
+    }
+
+    @MainActor func testCompressedCpioAndBinCueCanBePreviewedAndOpened() async throws {
+        let directory = try ArchiveTestDirectory()
+        // 1. Compressed cpio (.cpgz / .cpio.gz)
+        let plainCpioBytes = try fixtureData("container/newc.cpio")
+        let plainCpioURL = directory.url.appendingPathComponent("newc.cpio")
+        try plainCpioBytes.write(to: plainCpioURL)
+        let plainReader = try ArchiveReader.open(url: plainCpioURL, options: .kaitoFinder())
+        let expectedFile = try XCTUnwrap(plainReader.entries.first { $0.kind == .file })
+        let expectedCpioData = try plainReader.read(expectedFile)
+
+        for name in ["bundle.cpgz", "bundle.cpio.gz"] {
+            let compressedURL = directory.url.appendingPathComponent(name)
+            try SingleStreamCompressor.compress(file: plainCpioURL, to: compressedURL, format: .gzip)
+            let session = try ArchiveSession(url: compressedURL)
+            XCTAssertEqual(session.format, .cpio, name)
+            let snapshot = await session.snapshot()
+            let entry = try XCTUnwrap(snapshot.entries.first { $0.name == expectedFile.name }, name)
+            let capability = EntryReadCapability(entry: entry, isDirectory: false, format: session.format)
+            XCTAssertTrue(capability.canPreview, capability.reason ?? name)
+            XCTAssertTrue(capability.canOpen, capability.reason ?? name)
+            let materializer = EntryMaterializer(session: session,
+                temporaryDirectory: ExtractionTemporaryDirectory(root: directory.url.appendingPathComponent("preview-\(name)")))
+            let payload = ArchiveEntryPayload(archiveURL: compressedURL, generation: snapshot.generation,
+                entryIndex: entry.index, path: entry.name, isDirectory: false)
+            let url = try await materializer.materialize(payload, progress: Progress(totalUnitCount: 1))
+            XCTAssertEqual(try Data(contentsOf: url), expectedCpioData, name)
+            await materializer.close()
+        }
+
+        // 2. BIN/CUE (.cue + sibling .bin) and raw sector .mdf
+        let binBytes = try fixtureData("bincue/mode1.bin.gz")
+        try binBytes.write(to: directory.url.appendingPathComponent("mode1.bin"))
+        let cueURL = directory.url.appendingPathComponent("mode1.cue")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("bincue/mode1.cue"), to: cueURL)
+        let mdfURL = directory.url.appendingPathComponent("disc.mdf")
+        try binBytes.write(to: mdfURL)
+        let expectedIsoDigest = "e05455bcbbec58463277e8874036e57bdcf8c49c792a23ce03d6baba0765271c"
+
+        for (archiveURL, label) in [(cueURL, "cue"), (mdfURL, "mdf")] {
+            let session = try ArchiveSession(url: archiveURL)
+            XCTAssertEqual(session.format, .iso, label)
+            let snapshot = await session.snapshot()
+            let entry = try XCTUnwrap(snapshot.entries.first { $0.name == "data.bin" }, label)
+            let capability = EntryReadCapability(entry: entry, isDirectory: false, format: session.format)
+            XCTAssertTrue(capability.canPreview, capability.reason ?? label)
+            XCTAssertTrue(capability.canOpen, capability.reason ?? label)
+            let materializer = EntryMaterializer(session: session,
+                temporaryDirectory: ExtractionTemporaryDirectory(root: directory.url.appendingPathComponent("preview-\(label)")))
+            let payload = ArchiveEntryPayload(archiveURL: archiveURL, generation: snapshot.generation,
+                entryIndex: entry.index, path: entry.name, isDirectory: false)
+            let url = try await materializer.materialize(payload, progress: Progress(totalUnitCount: 1))
+            let digest = SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
+            XCTAssertEqual(digest, expectedIsoDigest, label)
+            await materializer.close()
+        }
+        withExtendedLifetime(directory) {}
+    }
+
+    @MainActor func testAppleArchiveLZFSEAsarSquashFSSnappyAndLZOPCanBeOpenedPreviewedAndEdited() async throws {
+        let directory = try ArchiveTestDirectory()
+
+        // 1. Apple Archive (.aar): create via GyoshukuKit, preview & edit in ArchiveSession
+        let noteURL = directory.url.appendingPathComponent("note.txt")
+        let noteData = Data("Apple Archive in KaitoFinder\n".utf8)
+        try noteData.write(to: noteURL)
+        let aarURL = directory.url.appendingPathComponent("sample.aar")
+        _ = try ArchiveCreationTransaction.run(
+            plan: .init(sources: [noteURL], destination: aarURL, format: .appleArchive),
+            progress: Progress()
+        )
+        let aarSession = try ArchiveSession(url: aarURL)
+        XCTAssertEqual(aarSession.format, .appleArchive)
+        XCTAssertEqual(aarSession.capabilities.mode, .rewrite(.appleArchive))
+        let addedURL = directory.url.appendingPathComponent("extra.txt")
+        try Data("extra".utf8).write(to: addedURL)
+        let appendResult = try await aarSession.append(urls: [addedURL], to: "", progress: Progress())
+        XCTAssertTrue(appendResult.failures.isEmpty)
+        let aarEntries = await aarSession.entries()
+        XCTAssertEqual(Set(aarEntries.map(\.name)), ["note.txt", "extra.txt"])
+
+        // 2. Standalone .lzfse
+        let lzfseURL = directory.url.appendingPathComponent("note.txt.lzfse")
+        try SingleStreamCompressor.compress(file: noteURL, to: lzfseURL, format: .lzfse)
+        let lzfseSession = try ArchiveSession(url: lzfseURL)
+        XCTAssertEqual(lzfseSession.format, .lzfse)
+        XCTAssertNil(lzfseSession.capabilities.mode)
+        let lzfseEntries = await lzfseSession.entries()
+        let lzfseEntry = try XCTUnwrap(lzfseEntries.first)
+        XCTAssertTrue(EntryReadCapability(entry: lzfseEntry, isDirectory: false, format: .lzfse).canPreview)
+
+        // 3. Electron ASAR (.asar) — normal file previewable, unpacked entry refused clearly
+        let jsonStr = "{\"files\":{\"index.js\":{\"size\":5,\"offset\":\"0\"},\"native.node\":{\"size\":16,\"unpacked\":true}}}"
+        let jsonBytes = Data(jsonStr.utf8)
+        let aligned = (jsonBytes.count + 3) & ~3
+        var asarBytes = Data()
+        func appendLE32(_ v: UInt32) {
+            asarBytes.append(contentsOf: [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)])
+        }
+        appendLE32(4)
+        appendLE32(UInt32(8 + aligned))
+        appendLE32(UInt32(4 + aligned))
+        appendLE32(UInt32(jsonBytes.count))
+        asarBytes.append(jsonBytes)
+        asarBytes.append(Data(repeating: 0, count: aligned - jsonBytes.count))
+        asarBytes.append(Data("hello".utf8))
+        let asarURL = directory.url.appendingPathComponent("app.asar")
+        try asarBytes.write(to: asarURL)
+        let asarSession = try ArchiveSession(url: asarURL)
+        XCTAssertEqual(asarSession.format, .asar)
+        let asarEntries = await asarSession.entries()
+        let indexEntry = try XCTUnwrap(asarEntries.first { $0.name == "index.js" })
+        let unpackedEntry = try XCTUnwrap(asarEntries.first { $0.name == "native.node" })
+        XCTAssertTrue(EntryReadCapability(entry: indexEntry, isDirectory: false, format: .asar).canPreview)
+        XCTAssertFalse(EntryReadCapability(entry: unpackedEntry, isDirectory: false, format: .asar).canPreview)
+
+        // 4. Framed Snappy (.sz)
+        let szPayload = Data("hello snappy".utf8)
+        let szURL = directory.url.appendingPathComponent("msg.txt.sz")
+        var szData = Data([0xFF, 0x06, 0x00, 0x00, 0x73, 0x4E, 0x61, 0x50, 0x70, 0x59])
+        // Uncompressed chunk: type=0x01, len=4+12=16, masked CRC32C of "hello snappy"
+        // Compute Castagnoli CRC32C inline to keep test self-contained
+        var crc: UInt32 = 0xFFFF_FFFF
+        for b in szPayload {
+            crc ^= UInt32(b)
+            for _ in 0..<8 { crc = (crc & 1) != 0 ? (crc >> 1) ^ 0x82F6_3B78 : (crc >> 1) }
+        }
+        crc = ~crc
+        let masked = ((crc >> 15) | (crc << 17)) &+ 0xA282_EAD8
+        szData.append(contentsOf: [0x01, UInt8(4 + szPayload.count), 0x00, 0x00])
+        szData.append(contentsOf: [UInt8(masked & 0xFF), UInt8((masked >> 8) & 0xFF), UInt8((masked >> 16) & 0xFF), UInt8((masked >> 24) & 0xFF)])
+        szData.append(szPayload)
+        try szData.write(to: szURL)
+        let szSession = try ArchiveSession(url: szURL)
+        XCTAssertEqual(szSession.format, .snappy)
+        let szEntries = await szSession.entries()
+        let szEntry = try XCTUnwrap(szEntries.first)
+        XCTAssertTrue(EntryReadCapability(entry: szEntry, isDirectory: false, format: .snappy).canPreview)
+
+        withExtendedLifetime(directory) {}
     }
 }

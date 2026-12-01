@@ -83,12 +83,10 @@ nonisolated final class ParallelExtraction: Sendable {
     static func orderedFiles(_ entries: [ArchiveEntry], mapping: ExtractionService.OutputMapping) -> Set<Int> {
         // 衝突する葉と file-as-parent は、失敗時の削除も含めて書庫順で確定する。
         let paths = entries.map { entry in
-            (try? mapping.components(entry.name))?.map {
-                $0.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
-                    .precomposedStringWithCanonicalMapping
-            } ?? []
+            (try? mapping.components(entry.name))?.map(ArchivePath.posixFoldedPrecomposed) ?? []
         }
         var leaves: [String: [Int]] = [:]
+        leaves.reserveCapacity(entries.count)
         for (entry, path) in zip(entries, paths) where entry.kind == .file && !path.isEmpty {
             leaves[path.joined(separator: "/"), default: []].append(entry.index)
         }
@@ -105,9 +103,12 @@ nonisolated final class ParallelExtraction: Sendable {
         }
         var ordered = Set<Int>()
         for path in orderedPaths { ordered.formUnion(leaves[path] ?? []) }
+        guard !ordered.isEmpty else { return ordered }
         // 衝突のある group も分断しない。
         let groups = Set(entries.filter { ordered.contains($0.index) && $0.solidGroup >= 0 }.map(\.solidGroup))
-        ordered.formUnion(entries.filter { groups.contains($0.solidGroup) }.map(\.index))
+        if !groups.isEmpty {
+            ordered.formUnion(entries.filter { groups.contains($0.solidGroup) }.map(\.index))
+        }
         return ordered
     }
 
@@ -148,11 +149,11 @@ nonisolated final class ParallelExtraction: Sendable {
                                 do {
                                     try checkCancellation()
                                     worker.position.value.withLock { $0 = file.position }
-                                    try resources.output.file(file.components, entry: file.entry,
+                                    let identity = try resources.output.file(file.components, entry: file.entry,
                                         stream: resources.reader.stream(file.entry), buffer: &buffer,
                                         createParents: false, checkCancellation: checkCancellation)
-                                    let item = try ExtractionService.written(file.entry, components: file.components,
-                                                                             output: resources.output)
+                                    let item = ExtractionResult.WrittenItem(entryIndex: file.entry.index,
+                                        url: resources.output.url(file.components), identity: identity)
                                     results.withLock { $0.written.append(item) }
                                 } catch is CancellationError {
                                     stopped.withLock { $0 = true }

@@ -72,7 +72,7 @@ nonisolated final class BatchImportExportProbeTests: XCTestCase {
         let reader = try ArchiveReader.open(url: url)
         let rows: [[String: Any]] = try reader.entries.map { entry in
             let bytes = entry.kind == .directory ? Data() : try reader.read(entry)
-            return ["name": entry.name, "kind": String(describing: entry.kind), "size": entry.uncompressedSize,
+            return ["name": entry.name, "kind": String(describing: entry.kind), "size": entry.uncompressedSize ?? NSNull(),
                     "sha256": SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()]
         }
         try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys, .prettyPrinted])

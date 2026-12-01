@@ -4,7 +4,7 @@ import GyoshukuKit
 import KaitoKit
 import Synchronization
 import XCTest
-@testable public import KaitoFinder
+@testable import KaitoFinder
 
 /// 新規フォルダの公開と取り消し・やり直しを確かめる（8 テスト）。
 nonisolated final class ArchiveNewFolderEditTests: XCTestCase, EditTestSupport {

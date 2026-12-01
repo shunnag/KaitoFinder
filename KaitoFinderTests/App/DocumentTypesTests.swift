@@ -24,9 +24,9 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             .stuffIt: ["com.stuffit.archive.sit"],
             .stuffItX: ["com.stuffit.archive.sitx"],
             .tar: ["public.tar-archive", "org.gnu.gnu-zip-tar-archive"],
-            .cpio: ["public.cpio-archive"],
+            .cpio: ["public.cpio-archive", "com.apple.bom-compressed-cpio"],
             .ar: ["com.shunnag.KaitoFinder.ar-archive", "org.debian.deb-archive"],
-            .iso: ["public.iso-image"],
+            .iso: ["public.iso-image", "com.shunnag.KaitoFinder.cue-sheet", "com.alcohol-soft.mdf-image"],
             .cab: ["com.microsoft.cab"],
             .rpm: ["com.redhat.rpm-archive"],
             .xar: ["com.apple.xar-archive", "com.apple.installer-package-archive"],
@@ -48,7 +48,13 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             .binHex: ["com.apple.binhex-archive"],
             .lzip: ["com.shunnag.KaitoFinder.lzip-archive"],
             .brotli: ["com.shunnag.KaitoFinder.brotli-archive"],
-            .pbzx: ["com.shunnag.KaitoFinder.pbzx-archive"]
+            .pbzx: ["com.shunnag.KaitoFinder.pbzx-archive"],
+            .appleArchive: ["com.apple.archive"],
+            .lzfse: ["com.shunnag.KaitoFinder.lzfse-archive"],
+            .asar: ["com.shunnag.KaitoFinder.asar-archive"],
+            .squashfs: ["com.shunnag.KaitoFinder.squashfs-archive"],
+            .snappy: ["com.shunnag.KaitoFinder.snappy-archive"],
+            .lzop: ["com.shunnag.KaitoFinder.lzop-archive"]
         ]
         XCTAssertEqual(Set(expected.keys), Set(KaitoKit.ArchiveFormat.allCases))
         let documents = try XCTUnwrap(declaration()["CFBundleDocumentTypes"] as? [[String: Any]])
@@ -61,6 +67,7 @@ nonisolated final class DocumentTypesTests: XCTestCase {
         XCTAssertEqual(declared, Set(expected.values.flatMap { $0 }).union([ArchiveDocumentController.splitVolumeType]))
         for (name, identifiers) in [
             "ZIP": expected[.zip], "XZ": expected[.xz], "ar": expected[.ar],
+            "ISO 9660": expected[.iso], "cpio": expected[.cpio],
             "Compound File": expected[.compoundFile], "ARJ": expected[.arj]
         ] {
             let document = try XCTUnwrap(documents.first { $0["CFBundleTypeName"] as? String == name })
@@ -93,7 +100,16 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             "cx.c3.arj-archive": ["arj"],
             "com.shunnag.KaitoFinder.lzip-archive": ["lz"],
             "com.shunnag.KaitoFinder.brotli-archive": ["br", "tbr"],
-            "com.shunnag.KaitoFinder.pbzx-archive": ["pbzx"]
+            "com.shunnag.KaitoFinder.pbzx-archive": ["pbzx"],
+            "com.apple.bom-compressed-cpio": ["cpgz"],
+            "com.shunnag.KaitoFinder.cue-sheet": ["cue"],
+            "com.alcohol-soft.mdf-image": ["mdf"],
+            "com.apple.archive": ["aar", "yaa"],
+            "com.shunnag.KaitoFinder.lzfse-archive": ["lzfse", "lzvn"],
+            "com.shunnag.KaitoFinder.asar-archive": ["asar"],
+            "com.shunnag.KaitoFinder.squashfs-archive": ["squashfs", "sfs"],
+            "com.shunnag.KaitoFinder.snappy-archive": ["sz"],
+            "com.shunnag.KaitoFinder.lzop-archive": ["lzo", "tzo"]
         ]
         for (identifier, extensions) in expected {
             let matches = imports.filter { $0["UTTypeIdentifier"] as? String == identifier }
@@ -135,6 +151,12 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             "lzip": "Default",
             "Brotli": "Default",
             "pbzx": "Default",
+            "Apple Archive": "Alternate",
+            "LZFSE": "Default",
+            "ASAR": "Default",
+            "SquashFS": "Default",
+            "Snappy": "Default",
+            "LZOP": "Default",
             ArchiveDocumentController.splitVolumeType: "None"
         ]
         let documents = try XCTUnwrap(declaration()["CFBundleDocumentTypes"] as? [[String: Any]])
@@ -194,11 +216,17 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             .binHex: "BinHex",
             .lzip: "lzip",
             .brotli: "Brotli",
-            .pbzx: "pbzx"
+            .pbzx: "pbzx",
+            .appleArchive: "Apple Archive",
+            .lzfse: "LZFSE",
+            .asar: "ASAR",
+            .squashfs: "SquashFS",
+            .snappy: "Snappy",
+            .lzop: "LZOP"
         ]
         XCTAssertEqual(Set(expected.keys), Set(KaitoKit.ArchiveFormat.allCases))
         // 指定表記の LZMA も rawValue の大文字化と一致する。
-        let uppercaseNames: Set<KaitoKit.ArchiveFormat> = [.zip, .rar, .lha, .cab, .rpm, .lzma, .lz4, .udf, .wim, .chm, .arj]
+        let uppercaseNames: Set<KaitoKit.ArchiveFormat> = [.zip, .rar, .lha, .cab, .rpm, .lzma, .lz4, .udf, .wim, .chm, .arj, .lzfse, .asar, .lzop]
         for format in KaitoKit.ArchiveFormat.allCases {
             XCTAssertEqual(format.displayName, try XCTUnwrap(expected[format]), format.rawValue)
             XCTAssertFalse(format.displayName.isEmpty, format.rawValue)
@@ -257,6 +285,7 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             ("com.shunnag.KaitoFinder.save-tar-lzma", ["tar.lzma"], "org.tukaani.lzma-archive"),
             ("com.shunnag.KaitoFinder.save-tar-lz4", ["tar.lz4"], "com.shunnag.KaitoFinder.lz4-archive"),
             ("com.shunnag.KaitoFinder.save-tar-brotli", ["tar.br", "tbr"], "com.shunnag.KaitoFinder.brotli-archive"),
+            ("com.shunnag.KaitoFinder.save-tar-lzfse", ["tar.lzfse"], "com.shunnag.KaitoFinder.lzfse-archive"),
             ("com.shunnag.KaitoFinder.save-tar-compress", ["tar.Z", "taz"], "public.z-archive"),
             ("com.shunnag.KaitoFinder.save-tbz", ["tbz2", "tbz"], "public.bzip2-archive"),
             ("com.shunnag.KaitoFinder.lzh-archive", ["lzh", "lha"], "public.lha-archive")

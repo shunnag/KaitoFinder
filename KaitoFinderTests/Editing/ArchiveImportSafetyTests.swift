@@ -60,14 +60,16 @@ nonisolated final class ArchiveImportSafetyTests: XCTestCase {
             guard !Thread.isMainThread else { XCTFail("追加は worker で実行する"); return }
             let cancellationHandled = DispatchSemaphore(value: 0)
             DispatchQueue.main.sync {
-                guard let sheet = controller.editProgressSheet else { XCTFail("進捗シートがありません"); return }
-                XCTAssertEqual(sheet.progress.completedUnitCount, 0)
-                let handler = sheet.progress.cancellationHandler
-                sheet.progress.cancellationHandler = {
-                    handler?()
-                    cancellationHandled.signal()
+                MainActor.assumeIsolated {
+                    guard let sheet = controller.editProgressSheet else { XCTFail("進捗シートがありません"); return }
+                    XCTAssertEqual(sheet.progress.completedUnitCount, 0)
+                    let handler = sheet.progress.cancellationHandler
+                    sheet.progress.cancellationHandler = {
+                        handler?()
+                        cancellationHandled.signal()
+                    }
+                    sheet.cancelExtraction(nil)
                 }
-                sheet.cancelExtraction(nil)
             }
             // Progress の取消しハンドラは非同期に呼ばれる場合がある。
             XCTAssertEqual(cancellationHandled.wait(timeout: .now() + 5), .success)

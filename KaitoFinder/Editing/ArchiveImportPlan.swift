@@ -38,7 +38,7 @@ nonisolated struct ArchiveImportPlan: Sendable {
               format.allowsColonsAndBackslashes || (!raw.utf8.contains(92) && !raw.utf8.contains(58)) else {
             throw ExtractionFailure.refused(String(localized: "安全でない追加先パスです: \(raw)。"))
         }
-        return raw.precomposedStringWithCanonicalMapping
+        return ArchivePath.precomposed(raw)
     }
 
     static func build(urls: [URL], folder: String, existing: [ArchiveEntry], progress: Progress,

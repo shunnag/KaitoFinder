@@ -90,8 +90,8 @@ nonisolated final class ArchiveVerifiedOutput {
         }
         if archive.pathExtension.lowercased() == "cue" { return false }
         switch format {
-        case .zip, .sevenZip: return true
-        case .tar, .tarGzip, .tarBzip2, .tarXZ, .tarZstd, .tarLZMA, .tarLzip, .tarLZ4, .tarBrotli, .tarCompress, .lha:
+        case .zip, .sevenZip, .appleArchive: return true
+        case .tar, .tarGzip, .tarBzip2, .tarXZ, .tarZstd, .tarLZMA, .tarLzip, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .lha:
             return ArchiveCreationPlan.hasAcceptedExtension(archive, for: format)
         }
     }

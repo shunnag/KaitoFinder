@@ -71,7 +71,7 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
         }
     }
 
-    static let formats: [GyoshukuKit.ArchiveFormat] = [.zip, .tar, .tarGzip, .tarBzip2, .tarXZ, .tarZstd, .tarLzip, .tarLZMA, .tarLZ4, .tarBrotli, .tarCompress, .sevenZip, .lha]
+    static let formats: [GyoshukuKit.ArchiveFormat] = [.zip, .tar, .tarGzip, .tarBzip2, .tarXZ, .tarZstd, .tarLzip, .tarLZMA, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive, .sevenZip, .lha]
     static let compressionThreadRange = WriterOptions.compressionThreadsRange
     static let listTextSizeRange = 10...16
     static let dictionaryLimitChoices = [1, 8]
@@ -187,7 +187,7 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
             }
             if lhaLevel == -1 { options.lhaMethod = .stored }
             options.lhaLevel = Self.clampedLevel(lhaLevel)
-        case .tar, .tarLZ4, .tarBrotli, .tarCompress: break
+        case .tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive: break
         }
         if compressionThreads != 0 { options.compressionThreads = compressionThreads }
         return options

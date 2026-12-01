@@ -521,6 +521,8 @@ import Synchronization
         guard mutationTask == nil, undoTask == nil, !switchingBackingFile else {
             throw ExtractionFailure.refused(String(localized: "アーカイブを変更しています。"))
         }
+        try await synchronizeDeferredLocation()
+        guard !closed else { throw CancellationError() }
         let isSplit = session.volumeLayout != nil
         let previousGeneration = session.generation
         let stack = archiveUndoStack
@@ -1092,8 +1094,16 @@ import Synchronization
         super.presentedItemDidMove(to: newURL)
         Task { @MainActor [weak self] in
             guard let self, !closed, !isDeferredSaveRunning, !reservationInFlight else { return }
-            do { try await synchronizeDeferredLocation() }
+            updateLockedLocation(to: newURL)
+            // super.presentedItemDidMove は fileURL を非同期に更新するため、通知された移動先を直接渡す。
+            do { try await synchronizeDeferredLocation(to: newURL) }
             catch { checkDeferredIdentityWhenKey() }
+        }
+    }
+
+    private func updateLockedLocation(to url: URL) {
+        contentsStorage.withLock { state in
+            if case .locked = state { state = .locked(url) }
         }
     }
 
@@ -1661,11 +1671,17 @@ extension ArchiveDocument {
         return task
     }
 
-    func synchronizeDeferredLocation() async throws {
-        guard let session, let url = fileURL,
+    func synchronizeDeferredLocation(to targetURL: URL? = nil) async throws {
+        guard let session, let url = targetURL ?? fileURL,
               url.standardizedFileURL.resolvingSymlinksInPath() != session.sourceURL.standardizedFileURL.resolvingSymlinksInPath() else { return }
         try await session.followDeferredMove(to: url)
         disposeMaterialization()
+        let controllers = windowControllers.compactMap { $0 as? ArchiveWindowController }
+        guard !controllers.isEmpty else { return }
+        let freshMaterialization = materializationController()
+        for controller in controllers {
+            controller.refreshAfterDocumentMove(session: session, materializationController: freshMaterialization)
+        }
     }
 
     private func performDeferredRevert(token: Any) async throws {

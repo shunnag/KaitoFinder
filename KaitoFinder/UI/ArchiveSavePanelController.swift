@@ -60,7 +60,7 @@ final class ArchiveSavePanelController {
             case .tarGzip: options.deflateLevel = level
             case .tarBzip2: options.bzip2Level = level
             case .tarXZ, .tarLZMA, .tarLzip: options.lzmaLevel = ArchivePreferences.lzmaOption(level, apple: format == .tarXZ)
-            case .tar, .tarLZ4, .tarBrotli, .tarCompress: break
+            case .tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive: break
             }
             return options
         }
@@ -162,7 +162,7 @@ final class ArchiveSavePanelController {
     }
     var selectedMethodIndex: Int { methods.firstIndex(of: method) ?? 0 }
     var showsZipCompatibilityNote: Bool { singleStreamFormat == nil && format == .zip && method != .deflate && level != .none }
-    var isLevelEnabled: Bool { ![.tar, .tarLZ4, .tarBrotli, .tarCompress].contains(format) }
+    var isLevelEnabled: Bool { ![.tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive].contains(format) }
     var startsAtZero: Bool {
         [.tarXZ, .tarLZMA, .tarLzip].contains(format)
             || format == .zip && [.lzma, .xz].contains(method)
@@ -266,7 +266,9 @@ final class ArchiveSavePanelController {
         case .tarLZMA: String(localized: "tar.lzma", bundle: bundle)
         case .tarLZ4: String(localized: "tar.lz4", bundle: bundle)
         case .tarBrotli: String(localized: "tar.br", bundle: bundle)
+        case .tarLZFSE: String(localized: "tar.lzfse", bundle: bundle)
         case .tarCompress: String(localized: "tar.Z", bundle: bundle)
+        case .appleArchive: String(localized: "Apple Archive", bundle: bundle)
         case .sevenZip: String(localized: "7z", bundle: bundle)
         case .lha: String(localized: "LHA", bundle: bundle)
         }
@@ -285,7 +287,9 @@ final class ArchiveSavePanelController {
         case .tarLZMA: identifier = "com.shunnag.KaitoFinder.save-tar-lzma"
         case .tarLZ4: identifier = "com.shunnag.KaitoFinder.save-tar-lz4"
         case .tarBrotli: identifier = "com.shunnag.KaitoFinder.save-tar-brotli"
+        case .tarLZFSE: identifier = "com.shunnag.KaitoFinder.save-tar-lzfse"
         case .tarCompress: identifier = "com.shunnag.KaitoFinder.save-tar-compress"
+        case .appleArchive: identifier = "com.apple.archive"
         case .sevenZip: identifier = "org.7-zip.7-zip-archive"
         case .lha: identifier = "com.shunnag.KaitoFinder.lzh-archive"
         }
@@ -302,6 +306,7 @@ final class ArchiveSavePanelController {
         case .lzip: "com.shunnag.KaitoFinder.lzip-archive"
         case .lz4: "com.shunnag.KaitoFinder.lz4-archive"
         case .brotli: "com.shunnag.KaitoFinder.brotli-archive"
+        case .lzfse: "com.shunnag.KaitoFinder.lzfse-archive"
         case .compress: "public.z-archive"
         }
         return UTType(identifier) ?? UTType(filenameExtension: ArchiveCreationPlan.filenameExtension(for: format)) ?? .data
@@ -317,6 +322,7 @@ final class ArchiveSavePanelController {
         case .tarLZMA: contentType(for: SingleStreamFormat.lzma)
         case .tarLZ4: contentType(for: SingleStreamFormat.lz4)
         case .tarBrotli: contentType(for: SingleStreamFormat.brotli)
+        case .tarLZFSE: contentType(for: SingleStreamFormat.lzfse)
         case .tarCompress: contentType(for: SingleStreamFormat.compress)
         default: contentType(for: format)
         }

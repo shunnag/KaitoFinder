@@ -72,12 +72,13 @@ nonisolated enum ExtractionService {
         from session: ArchiveSession,
         to destination: URL,
         progress: Progress = Progress(totalUnitCount: 0),
+        didWrite: (@Sendable (Int) -> Void)? = nil,
         didProcess: (@Sendable (Int) -> Void)? = nil
     ) async throws -> ExtractionResult {
         if session.usesPendingReading {
             guard let snapshot = session.pendingReadSnapshot else { throw ArchiveEntryPayload.staleSelection }
             return try await extract(selection.entries.map { snapshot.payload(for: $0, archive: session.sourceURL) },
-                                     from: session, to: destination, progress: progress, didProcess: didProcess)
+                                     from: session, to: destination, progress: progress, didWrite: didWrite, didProcess: didProcess)
         }
         progress.beginFileCopy(to: destination)
         // snapshot の取得（パスワード準備を含む）を待つ間も件数を確定表示する。run の ExtractionProgress が上書きする。
@@ -85,11 +86,12 @@ nonisolated enum ExtractionService {
         progress.completedUnitCount = 0
         progress.setUserInfoObject(selection.entries.count, forKey: .fileTotalCountKey)
         progress.setUserInfoObject(0, forKey: .fileCompletedCountKey)
-        let snapshot = try await session.extractionSnapshot(progress: progress)
+        let snapshot = try await session.extractionSnapshot(entries: selection.entries, progress: progress)
         // この同期呼出しの中で reader と全 stream の寿命が閉じる。
         return try run(selection.entries, reader: snapshot.reader, destination: destination,
                        quarantine: snapshot.quarantine, progress: progress,
-                       mapping: .init(scope: .archive, syntax: .init(snapshot.reader.format)), didProcess: didProcess,
+                       mapping: .init(scope: .archive, syntax: .init(snapshot.reader.format)),
+                       didWrite: didWrite, didProcess: didProcess,
                        powerPolicy: session.writerOptions(session.passwordFormat ?? .zip).powerPolicy,
             dictionarySize: session.dictionarySizeLimit)
     }
@@ -274,7 +276,7 @@ nonisolated enum ExtractionService {
                     }
                 }
                 let components = try mapping.components(entry.name)
-                let key = components.joined(separator: "/").precomposedStringWithCanonicalMapping
+                let key = ArchivePath.precomposed(components.joined(separator: "/"))
                 // 最初の名前を予約し、失敗しても後続の同名 entry へ差し替えない。
                 // Unicode 正規化で同じ名前も含む。大文字小文字の衝突は O_EXCL で防ぐ。
                 guard claimed.insert(key).inserted else {
@@ -284,10 +286,12 @@ nonisolated enum ExtractionService {
                 if components.isEmpty {
                     guard entry.kind == .directory else { throw ExtractionFailure.refused(String(localized: "rootがフォルダではありません。")) }
                 } else { try output.validate(components) }
+                let writtenIdentity: ExtractionResult.WrittenItem.Identity?
                 switch entry.kind {
                 case .directory:
                     if entry.pendingID == nil { try drain(reader.stream(original), buffer: &buffer, checkCancellation: checkCancellation) }
-                    if !components.isEmpty { try output.directory(components, explicit: true) }
+                    if !components.isEmpty { writtenIdentity = try output.directory(components, explicit: true) }
+                    else { writtenIdentity = nil }
                     directories.append((entry, components))
                 case .file:
                     if parallel != nil, !orderedFiles.contains(entry.index) {
@@ -296,24 +300,28 @@ nonisolated enum ExtractionService {
                         continue
                     }
                     if let staged {
-                        try output.stagedFile(components, entry: entry, addition: staged, buffer: &buffer, checkCancellation: checkCancellation)
+                        writtenIdentity = try output.stagedFile(components, entry: entry, addition: staged, buffer: &buffer, checkCancellation: checkCancellation)
                     } else {
-                        try output.file(components, entry: entry, stream: reader.stream(original), buffer: &buffer,
-                                        checkCancellation: checkCancellation)
+                        writtenIdentity = try output.file(components, entry: entry, stream: reader.stream(original), buffer: &buffer,
+                                                          checkCancellation: checkCancellation)
                     }
                     materialized[entry.index] = components
                 case .symlink:
                     let target = try symlinkTarget(entry, original: original, staged: staged, reader: reader,
                                                    buffer: &buffer, checkCancellation: checkCancellation)
-                    try output.symlink(components, target: target, staged: staged)
+                    writtenIdentity = try output.symlink(components, target: target, staged: staged)
                 case .hardlink:
-                    try extractHardlink(entry, original: original, components: components, output: output, reader: reader,
-                                        mapping: mapping, hasSources: sources != nil, materialized: &materialized,
-                                        buffer: &buffer, checkCancellation: checkCancellation)
+                    writtenIdentity = try extractHardlink(entry, original: original, components: components, output: output, reader: reader,
+                                                          mapping: mapping, hasSources: sources != nil, materialized: &materialized,
+                                                          buffer: &buffer, checkCancellation: checkCancellation)
                 case .other:
                     throw ExtractionFailure.refused(String(localized: "このentryの種類は展開できません。"))
                 }
-                result.written.append(try written(entry, components: components, output: output))
+                if let writtenIdentity {
+                    result.written.append(.init(entryIndex: entry.index, url: output.url(components), identity: writtenIdentity))
+                } else {
+                    result.written.append(try written(entry, components: components, output: output))
+                }
             } catch is CancellationError {
                 result.cancelled = true
                 break
@@ -401,7 +409,7 @@ nonisolated enum ExtractionService {
     private static func extractHardlink(_ entry: ArchiveEntry, original: ArchiveEntry, components: [String],
                                         output: ExtractionDestination, reader: ArchiveReader, mapping: OutputMapping,
                                         hasSources: Bool, materialized: inout [Int: [String]],
-                                        buffer: inout [UInt8], checkCancellation: () throws -> Void) throws {
+                                        buffer: inout [UInt8], checkCancellation: () throws -> Void) throws -> ExtractionResult.WrittenItem.Identity {
         if hasSources {
             // 改名・削除済みの target も基底 index で辿る。Save の rewriter と同じ本文を独立して運ぶ。
             var target = original
@@ -412,15 +420,16 @@ nonisolated enum ExtractionService {
                 }
                 target = reader.entries[index]
             }
-            try output.file(components, entry: entry, stream: reader.stream(target), buffer: &buffer,
-                            checkCancellation: checkCancellation)
+            let identity = try output.file(components, entry: entry, stream: reader.stream(target), buffer: &buffer,
+                                           checkCancellation: checkCancellation)
             materialized[entry.index] = components
-            return
+            return identity
         }
         // 本体付き hard link は既存 inode の内容を書き換えず、独立ファイルにする。
+        let identity: ExtractionResult.WrittenItem.Identity
         if (entry.compressedSize ?? entry.uncompressedSize ?? 0) > 0 {
-            try output.file(components, entry: entry, stream: reader.stream(entry), buffer: &buffer,
-                            checkCancellation: checkCancellation)
+            identity = try output.file(components, entry: entry, stream: reader.stream(entry), buffer: &buffer,
+                                       checkCancellation: checkCancellation)
         } else {
             guard let index = entry.formatSpecific["hardLinkTargetIndex"].flatMap(Int.init),
                   let target = materialized[index], index < entry.index,
@@ -429,9 +438,10 @@ nonisolated enum ExtractionService {
                 throw ExtractionFailure.refused(String(localized: "同じreaderとrootで先に展開したhard link targetがありません。"))
             }
             try drain(reader.stream(entry), buffer: &buffer, checkCancellation: checkCancellation)
-            try output.hardlink(components, target: target)
+            identity = try output.hardlink(components, target: target)
         }
         materialized[entry.index] = components
+        return identity
     }
 
     static func written(_ entry: ArchiveEntry, components: [String], output: ExtractionDestination) throws

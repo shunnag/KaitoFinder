@@ -56,7 +56,7 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
         for (index, format) in ArchiveSavePanelController.formats.enumerated() {
             save.formatPopup.selectItem(at: index)
             XCTAssertTrue(save.formatPopup.sendAction(save.formatPopup.action, to: save.formatPopup.target))
-            XCTAssertEqual(save.levelPopup.isEnabled, ![.tar, .tarLZ4, .tarBrotli, .tarCompress].contains(format))
+            XCTAssertEqual(save.levelPopup.isEnabled, ![.tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive].contains(format))
             XCTAssertEqual(save.levelPopup.numberOfItems, save.controller.levels.count)
             XCTAssertEqual(save.levelPopup.indexOfSelectedItem, save.controller.selectedLevelIndex)
             switch format {
@@ -70,7 +70,7 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
             case .tarZstd:
                 XCTAssertEqual(save.controller.level, .three)
                 XCTAssertFalse(save.controller.levels.contains(.none))
-            case .tar, .tarLZ4, .tarBrotli, .tarCompress: XCTAssertEqual(save.controller.level, .normal)
+            case .tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive: XCTAssertEqual(save.controller.level, .normal)
             case .tarXZ, .tarLzip, .tarLZMA, .sevenZip, .lha:
                 XCTAssertEqual(save.controller.level, .normal)
                 save.controller.selectLevel(at: 0)
@@ -137,7 +137,9 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
             (.tarLZMA, "tar.lzma", "com.shunnag.KaitoFinder.save-tar-lzma"),
             (.tarLZ4, "tar.lz4", "com.shunnag.KaitoFinder.save-tar-lz4"),
             (.tarBrotli, "tar.br", "com.shunnag.KaitoFinder.save-tar-brotli"),
+            (.tarLZFSE, "tar.lzfse", "com.shunnag.KaitoFinder.save-tar-lzfse"),
             (.tarCompress, "tar.Z", "com.shunnag.KaitoFinder.save-tar-compress"),
+            (.appleArchive, "aar", "com.apple.archive"),
             (.sevenZip, "7z", "org.7-zip.7-zip-archive"), (.lha, "lzh", "com.shunnag.KaitoFinder.lzh-archive")
         ]
         XCTAssertTrue(save.formatPopup.target === save)
@@ -153,7 +155,7 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
             XCTAssertEqual(save.panel.allowedContentTypes,
                            ArchiveSavePanelController.panelContentTypes)
         }
-        XCTAssertEqual(save.formatPopup.itemTitles, ["ZIP", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz", "tar.lzma", "tar.lz4", "tar.br", "tar.Z", "7z", "LHA"])
+        XCTAssertEqual(save.formatPopup.itemTitles, ["ZIP", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz", "tar.lzma", "tar.lz4", "tar.br", "tar.lzfse", "tar.Z", "Apple Archive", "7z", "LHA"])
     }
 
     @MainActor func testSavePanelValidatesTarGzipFilenameExtensions() throws {

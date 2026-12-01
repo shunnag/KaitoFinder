@@ -11,6 +11,69 @@ import QuickLookThumbnailing
         var task: Task<Void, Never>?
     }
 
+    private struct ThumbnailCache {
+        private struct Entry {
+            var image: NSImage
+            var older: ObjectIdentifier?
+            var newer: ObjectIdentifier?
+        }
+
+        let limit: Int
+        private var entries: [ObjectIdentifier: Entry] = [:]
+        private var oldest: ObjectIdentifier?
+        private var newest: ObjectIdentifier?
+
+        init(limit: Int) { self.limit = max(1, limit) }
+
+        func peek(_ key: ObjectIdentifier) -> NSImage? { entries[key]?.image }
+
+        mutating func value(for key: ObjectIdentifier) -> NSImage? {
+            guard let entry = entries[key] else { return nil }
+            touch(key)
+            return entry.image
+        }
+
+        @discardableResult mutating func set(_ image: NSImage, for key: ObjectIdentifier) -> ObjectIdentifier? {
+            if entries[key] != nil {
+                entries[key]?.image = image
+                touch(key)
+                return nil
+            }
+            let previousNewest = newest
+            entries[key] = Entry(image: image, older: previousNewest, newer: nil)
+            if let previousNewest { entries[previousNewest]?.newer = key }
+            else { oldest = key }
+            newest = key
+            guard entries.count > limit, let evicted = oldest else { return nil }
+            let nextOldest = entries[evicted]?.newer
+            entries.removeValue(forKey: evicted)
+            oldest = nextOldest
+            if let nextOldest { entries[nextOldest]?.older = nil }
+            else { newest = nil }
+            return evicted
+        }
+
+        mutating func removeAll() {
+            entries.removeAll()
+            oldest = nil
+            newest = nil
+        }
+
+        private mutating func touch(_ key: ObjectIdentifier) {
+            guard newest != key, let entry = entries[key] else { return }
+            if let older = entry.older { entries[older]?.newer = entry.newer }
+            else { oldest = entry.newer }
+            if let newer = entry.newer { entries[newer]?.older = entry.older }
+            let previousNewest = newest
+            entries[key]?.older = previousNewest
+            entries[key]?.newer = nil
+            if let previousNewest { entries[previousNewest]?.newer = key }
+            newest = key
+        }
+    }
+
+    static let defaultCacheLimit = 512
+
     private let kindResolver: ArchiveKindResolver
     private let materializer: EntryMaterializer
     private let session: ArchiveSession
@@ -21,7 +84,7 @@ import QuickLookThumbnailing
     private let generate: Generate
     // テストだけが名前で画像を判定する。通常は種類の判定（パッケージや実行権を含む）に従う。
     private let isImage: ((String) -> Bool)?
-    private var cache: [ObjectIdentifier: NSImage] = [:]
+    private var cache: ThumbnailCache
     private var requested: Set<ObjectIdentifier> = []
     private var queue: [EntryNode?] = []
     private var queueHead = 0
@@ -34,9 +97,10 @@ import QuickLookThumbnailing
     var isIdle: Bool { queueHead == queue.count && inFlight.isEmpty }
 
     convenience init(materializer: EntryMaterializer, session: ArchiveSession, generation: UInt64,
-                     kindResolver: ArchiveKindResolver? = nil, pointSize: CGFloat = 16, scale: CGFloat = 2) {
+                     kindResolver: ArchiveKindResolver? = nil, pointSize: CGFloat = 16, scale: CGFloat = 2,
+                     cacheLimit: Int = defaultCacheLimit) {
         self.init(materializer: materializer, session: session, generation: generation,
-                  kindResolver: kindResolver, pointSize: pointSize, scale: scale) { _, request in
+                  kindResolver: kindResolver, pointSize: pointSize, scale: scale, cacheLimit: cacheLimit) { _, request in
             let representation = try await QLThumbnailGenerator.shared.generateBestRepresentation(for: request)
             return representation.nsImage
         }
@@ -45,6 +109,7 @@ import QuickLookThumbnailing
     // 実際の抽出を通したまま、生成の完了順序と取消しをテストで固定できる。
     init(materializer: EntryMaterializer, session: ArchiveSession, generation: UInt64,
          kindResolver: ArchiveKindResolver? = nil, pointSize: CGFloat = 16, scale: CGFloat = 2,
+         cacheLimit: Int = defaultCacheLimit,
          isImage: ((String) -> Bool)? = nil, generate: @escaping Generate) {
         self.kindResolver = kindResolver ?? ArchiveKindResolver()
         self.materializer = materializer
@@ -53,6 +118,7 @@ import QuickLookThumbnailing
         pendingRevision = session.pendingReadSnapshot?.revision
         self.pointSize = pointSize
         self.scale = scale
+        self.cache = ThumbnailCache(limit: cacheLimit)
         self.generate = generate
         self.isImage = isImage
     }
@@ -61,12 +127,12 @@ import QuickLookThumbnailing
     private var isCurrent: Bool {
         !session.usesPendingReading || (session.generation == generation && session.pendingReadSnapshot?.revision == pendingRevision)
     }
-    func cachedThumbnail(for node: EntryNode) -> NSImage? { isCurrent ? cache[ObjectIdentifier(node)] : nil }
+    func cachedThumbnail(for node: EntryNode) -> NSImage? { isCurrent ? cache.peek(ObjectIdentifier(node)) : nil }
 
     func thumbnail(for node: EntryNode) -> NSImage? {
         guard !cancelled, isCurrent, canRead?(node) != false else { return nil }
         let id = ObjectIdentifier(node)
-        if let image = cache[id] { return image }
+        if let image = cache.value(for: id) { return image }
         // 暗号化の除外は await より前に行い、session の password prompt に到達させない。
         guard !node.isDirectory, let entry = node.entry, entry.kind == .file,
               !entry.isEncrypted, !entry.isIncomplete, entry.solidGroup < 0,
@@ -133,7 +199,9 @@ import QuickLookThumbnailing
                 let ratio = pointSize / longestSide
                 image.size = NSSize(width: image.size.width * ratio, height: image.size.height * ratio)
             }
-            cache[id] = image
+            if let evicted = cache.set(image, for: id) {
+                requested.remove(evicted)
+            }
             didProduce?(node)
         } catch {
             // 失敗も requested に残し、この表示世代では再試行しない。通知やシートは出さない。

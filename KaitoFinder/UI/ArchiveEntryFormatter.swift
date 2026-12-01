@@ -36,7 +36,7 @@ final class ArchiveEntryFormatter {
         case .date: node.entry?.modificationDate.map { dateFormatter.string(from: $0) } ?? "—"
         case .kind: kindResolver.kind(for: node).description
         case .ratio: ArchiveEntryDisplay.ratio(node).flatMap { ratioFormatter.string(from: NSNumber(value: $0)) } ?? "—"
-        case .crc32: node.entry?.crc32.map { String(format: "%08X", $0) } ?? "—"
+        case .crc32: node.entry?.crc32.map(Self.formatCRC32) ?? "—"
         case .permissions: ArchiveEntryDisplay.permissions(node)
         case .archiveOrder: ArchiveEntryDisplay.archiveOrder(node).map(String.init) ?? "—"
         case .method: node.entry?.methodDescription ?? "—"
@@ -44,6 +44,19 @@ final class ArchiveEntryFormatter {
             if let entry = node.entry {
                 entry.isEncrypted ? String(localized: "はい", bundle: bundle) : String(localized: "いいえ", bundle: bundle)
             } else { "—" }
+        }
+    }
+
+    private static let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+
+    private static func formatCRC32(_ value: UInt32) -> String {
+        String(unsafeUninitializedCapacity: 8) { buffer in
+            var remaining = value
+            for index in stride(from: 7, through: 0, by: -1) {
+                buffer[index] = hexDigits[Int(remaining & 0xF)]
+                remaining >>= 4
+            }
+            return 8
         }
     }
 

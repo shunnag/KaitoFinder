@@ -17,7 +17,8 @@ nonisolated final class ExtractionDestination {
     private(set) var createdDirectories: [URL] = []
     private var createdDirectoryPaths = Set<String>()
     private var identities: [String: (dev_t, ino_t)] = [:]
-    private var cachedParent: (components: [String], descriptor: Int32)?
+    private var cachedParents: [(components: [String], descriptor: Int32)] = []
+    private static let maxCachedParents = 12
     private var cachedValidatedParent: [String]?
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
 
@@ -42,7 +43,7 @@ nonisolated final class ExtractionDestination {
     }
 
     deinit {
-        if let cachedParent { Darwin.close(cachedParent.descriptor) }
+        for cached in cachedParents { Darwin.close(cached.descriptor) }
         Darwin.close(descriptor)
     }
 
@@ -147,11 +148,21 @@ nonisolated final class ExtractionDestination {
     }
 
     private func parentDescriptor(for components: [String], create: Bool = true) throws -> Int32 {
-        if let cachedParent, cachedParent.components == components { return cachedParent.descriptor }
-        if let cachedParent { close(cachedParent.descriptor) }
-        cachedParent = nil
+        if components.isEmpty { return descriptor }
+        if let index = cachedParents.lastIndex(where: { $0.components == components }) {
+            let hit = cachedParents[index]
+            if index != cachedParents.count - 1 {
+                cachedParents.remove(at: index)
+                cachedParents.append(hit)
+            }
+            return hit.descriptor
+        }
         let parent = try openDirectory(components, create: create)
-        cachedParent = (components, parent)
+        if cachedParents.count >= Self.maxCachedParents {
+            let evicted = cachedParents.removeFirst()
+            Darwin.close(evicted.descriptor)
+        }
+        cachedParents.append((components, parent))
         return parent
     }
 
@@ -166,11 +177,22 @@ nonisolated final class ExtractionDestination {
     }
 
     private func openDirectory(_ components: [String], create: Bool) throws -> Int32 {
-        var current = dup(descriptor)
+        var prefixLength = 0
+        var baseDescriptor = descriptor
+        if !components.isEmpty {
+            for cached in cachedParents.reversed() where cached.components.count <= components.count && cached.components.count > prefixLength {
+                if components.starts(with: cached.components) {
+                    prefixLength = cached.components.count
+                    baseDescriptor = cached.descriptor
+                    if prefixLength == components.count { break }
+                }
+            }
+        }
+        var current = dup(baseDescriptor)
         guard current >= 0 else { throw ExtractionFailure.system(errno) }
-        var traversed: [String] = []
+        var traversed = Array(components.prefix(prefixLength))
         do {
-            for component in components {
+            for component in components.dropFirst(prefixLength) {
                 traversed.append(component)
                 var created = false
                 if create {
@@ -199,11 +221,11 @@ nonisolated final class ExtractionDestination {
         }
     }
 
-    func directory(_ components: [String], explicit: Bool) throws {
+    @discardableResult
+    func directory(_ components: [String], explicit: Bool) throws -> ExtractionResult.WrittenItem.Identity {
         // 今回合成した directory だけを明示 entry に昇格できる。既存の属性は奪わない。
         if explicit, !createdDirectoryPaths.contains(components.joined(separator: "/")) {
-            let parent = try openDirectory(Array(components.dropLast()), create: true)
-            defer { close(parent) }
+            let parent = try parentDescriptor(for: Array(components.dropLast()), create: true)
             var info = stat()
             if fstatat(parent, components.last!, &info, AT_SYMLINK_NOFOLLOW) == 0 {
                 throw ExtractionFailure.refused(String(localized: "出力先に既存の項目があります。"))
@@ -211,12 +233,16 @@ nonisolated final class ExtractionDestination {
             guard errno == ENOENT else { throw ExtractionFailure.system(errno) }
         }
         let directory = try openDirectory(components, create: true)
-        close(directory)
+        defer { close(directory) }
+        var info = stat()
+        guard fstat(directory, &info) == 0 else { throw ExtractionFailure.system(errno) }
+        return ExtractionResult.WrittenItem.Identity(info)
     }
 
+    @discardableResult
     func file(_ components: [String], entry: ArchiveEntry, stream: EntryStream, buffer: inout [UInt8],
               createParents: Bool = true,
-              checkCancellation: () throws -> Void) throws {
+              checkCancellation: () throws -> Void) throws -> ExtractionResult.WrittenItem.Identity {
         try createExclusiveFile(components, entry: entry, createParents: createParents, checkCancellation: checkCancellation) { file, allowance in
             try ExtractionService.consume(stream, buffer: &buffer, checkCancellation: checkCancellation) { bytes in
                 try budget.writing(bytes.count, on: file, file: &allowance) {
@@ -233,7 +259,7 @@ nonisolated final class ExtractionDestination {
     private func createExclusiveFile(_ components: [String], entry: ArchiveEntry, createParents: Bool = true,
                                      isStaged: Bool = false, checkCancellation: () throws -> Void,
                                      fill: (Int32, inout ExtractionOutputBudget.File) throws -> Void,
-                                     beforeRecordingIdentity: () throws -> Void = {}) throws {
+                                     beforeRecordingIdentity: () throws -> Void = {}) throws -> ExtractionResult.WrittenItem.Identity {
         let parent = try parentDescriptor(for: Array(components.dropLast()), create: createParents)
         let leaf = components.last!
         // 同名の既存ファイル、symlink、別 entry は絶対に上書きしない。
@@ -261,6 +287,7 @@ nonisolated final class ExtractionDestination {
         guard fstat(file, &info) == 0 else { throw ExtractionFailure.system(errno) }
         identities[components.joined(separator: "/")] = (info.st_dev, info.st_ino)
         complete = true
+        return ExtractionResult.WrittenItem.Identity(info)
     }
 
     /// EINTR は再試行し、部分書き込みは続きから書く。0 byte の write は EIO として扱う。
@@ -275,7 +302,8 @@ nonisolated final class ExtractionDestination {
         }
     }
 
-    func symlink(_ components: [String], target: String, staged: ArchivePendingChanges.PendingAddition? = nil) throws {
+    @discardableResult
+    func symlink(_ components: [String], target: String, staged: ArchivePendingChanges.PendingAddition? = nil) throws -> ExtractionResult.WrittenItem.Identity {
         guard !target.isEmpty, !target.utf8.contains(0) else {
             throw ExtractionFailure.refused(String(localized: "シンボリックリンクのtargetが空またはNULを含みます。"))
         }
@@ -305,18 +333,20 @@ nonisolated final class ExtractionDestination {
             // symlink の mode/mtime は既存の reader 展開と同じ扱い。staging の生属性を付け足さない。
             if let staged { try staged.stagedStamp.verify() }
             try ExtractionQuarantine.apply(quarantine, to: url(components))
+            return ExtractionResult.WrittenItem.Identity(linkInfo)
         }
         catch { unlinkat(parent, leaf, 0); throw error }
     }
 
     /// 退避物も descriptor 相対の O_EXCL 出力を使う。属性と読み取り専用化は公開前に適用する。
+    @discardableResult
     func stagedFile(_ components: [String], entry: ArchiveEntry, addition: ArchivePendingChanges.PendingAddition,
-                    buffer: inout [UInt8], checkCancellation: () throws -> Void) throws {
+                    buffer: inout [UInt8], checkCancellation: () throws -> Void) throws -> ExtractionResult.WrittenItem.Identity {
         let input = open(addition.stagedURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard input >= 0 else { throw ExtractionFailure.system(errno) }
         defer { close(input) }
         try addition.stagedStamp.verify(descriptor: input)
-        try createExclusiveFile(components, entry: entry, isStaged: true, checkCancellation: checkCancellation, fill: { file, allowance in
+        return try createExclusiveFile(components, entry: entry, isStaged: true, checkCancellation: checkCancellation, fill: { file, allowance in
             while true {
                 try checkCancellation()
                 let count = buffer.withUnsafeMutableBytes { read(input, $0.baseAddress, $0.count) }
@@ -333,7 +363,8 @@ nonisolated final class ExtractionDestination {
         }, beforeRecordingIdentity: { try addition.stagedStamp.verify(descriptor: input) })
     }
 
-    func hardlink(_ components: [String], target: [String]) throws {
+    @discardableResult
+    func hardlink(_ components: [String], target: [String]) throws -> ExtractionResult.WrittenItem.Identity {
         let source = try openDirectory(Array(target.dropLast()), create: false)
         defer { close(source) }
         var info = stat()
@@ -350,6 +381,7 @@ nonisolated final class ExtractionDestination {
             throw ExtractionFailure.system(errno)
         }
         identities[components.joined(separator: "/")] = identity
+        return ExtractionResult.WrittenItem.Identity(info)
     }
 
     func finishDirectory(_ components: [String], entry: ArchiveEntry,

@@ -110,7 +110,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     func setDraggedNodesForTesting(_ nodes: [EntryNode]) { draggedNodes = nodes }
     #endif
     private var unfilteredViewState: ArchiveViewState?
-    private var materialization: ArchiveMaterializationController?
+    private(set) var materialization: ArchiveMaterializationController?
     let previewSidebar: ArchivePreviewSidebar
     private let previewSplitController = NSSplitViewController()
     private let previewSplitItem: NSSplitViewItem
@@ -673,6 +673,30 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         if indexingRenames, let session { prepareRenameIndex(for: root, session: session, generation: generation) }
     }
 
+    /// Finder で開いているアーカイブが改名・移動された後、閉じた materialization を新しいものへ差し替える。
+    func refreshAfterDocumentMove(session: ArchiveSession, materializationController: ArchiveMaterializationController?) {
+        guard archiveSession === session, !isLocked else { return }
+        closePreview()
+        previewSidebar.reset()
+        if materialization !== materializationController {
+            previewSidebar.configure(materialization: materializationController?.makeIndependentController())
+            materialization?.close()
+        }
+        if let materializationController {
+            installSessionCallbacks(session, controller: materializationController)
+            materialization = materializationController
+            rebuildThumbnailProvider()
+        } else {
+            thumbnailProvider?.cancelAll()
+            thumbnailProvider = nil
+            materialization = nil
+        }
+        refreshCapabilityNotice(session: session)
+        updatePathControl()
+        updatePreviewSidebar()
+        window?.toolbar?.validateVisibleItems()
+    }
+
     /// 表示するセッションと、その取り出しを受け持つ controller の通知を、このウインドウにつなぐ。
     private func installSessionCallbacks(_ session: ArchiveSession, controller: ArchiveMaterializationController) {
         session.setCapabilitiesObserver { [weak self, weak session] in
@@ -931,7 +955,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private func updatePathControl() {
         updateStatusBar()
         let archive = NSPathControlItem()
-        if let url = (document as? ArchiveDocument)?.fileURL ?? archiveSession?.sourceURL {
+        if let url = archiveSession?.sourceURL ?? (document as? ArchiveDocument)?.fileURL {
             archive.title = url.lastPathComponent
             archive.image = NSWorkspace.shared.icon(forFile: url.path)
         } else {
@@ -2119,12 +2143,14 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private func chooseDestination(for nodes: [EntryNode]) {
         guard !operationInFlight, let session = archiveSession, let window, !nodes.isEmpty, canReadEntries else { return }
         if let extractionDestinationHandler { extractionDestinationHandler(nodes); return }
-        let items = payloads(for: nodes, session: session)
+        let expectedGeneration = generation
         let entryCount = ExtractionSelection(nodes: nodes).entries.count
         let panel = ArchiveBatchExtractionController.makeDestinationPanel(bundle: bundle)
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let destination = panel.url else { return }
-            self?.startExtraction(items, session: session, destination: destination, showProgress: true, entryCount: entryCount)
+            guard response == .OK, let destination = panel.url, let self,
+                  self.archiveSession === session, self.generation == expectedGeneration else { return }
+            let items = self.payloads(for: nodes, session: session)
+            self.startExtraction(items, session: session, destination: destination, showProgress: true, entryCount: entryCount)
         }
     }
 
@@ -2146,12 +2172,26 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 self?.clearOperation()
             }
             do {
+                var resolvedItems = items
+                if let document = self?.document as? ArchiveDocument {
+                    let previousURL = session.sourceURL
+                    try await document.synchronizeDeferredLocation()
+                    if session.sourceURL != previousURL {
+                        resolvedItems = items.map { item in
+                            item.archiveURL == previousURL
+                                ? ArchiveEntryPayload(archiveURL: session.sourceURL, generation: item.generation,
+                                                      entryIndex: item.entryIndex, path: item.path, isDirectory: item.isDirectory,
+                                                      revision: item.revision, origin: item.origin)
+                                : item
+                        }
+                    }
+                }
                 if let destination {
-                    let result = try await ExtractionService.extract(items, from: session, to: destination,
+                    let result = try await ExtractionService.extract(resolvedItems, from: session, to: destination,
                                                                      progress: progress, didWrite: didWrite)
                     try ArchiveCopyOut.check(result)
                 } else {
-                    _ = try await ArchiveCopyOut.copy(items, from: session, to: .general, progress: progress)
+                    _ = try await ArchiveCopyOut.copy(resolvedItems, from: session, to: .general, progress: progress)
                 }
                 sheet?.finish()
             } catch {
@@ -2345,25 +2385,41 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard menu === openWithMenu else { return }
         menu.removeAllItems()
         guard let items = readableSelection(), let item = items.first, let materialization else { return }
-        // URL による handler 照会には実体が必要。サブメニューを要求した時だけ一項目を作る。
+        // 既知のファイル種別（UTType）は一時展開せず LaunchServices へ直接照会し、大容量・ソリッド項目の不要な展開を避ける。
+        if let node = selectedNodes.first, !node.isDirectory {
+            let type = kindResolver.kind(for: node).type
+            if !type.isDynamic && type != .data {
+                let applications = NSWorkspace.shared.urlsForApplications(toOpen: type)
+                if !applications.isEmpty {
+                    populateOpenWithMenu(menu, applications: applications)
+                    return
+                }
+            }
+        }
+        // 未知・動的種別だけ実体を作って URL ベースで handler を照会する。
         let loading = menu.addItem(withTitle: String(localized: "アプリケーションを調べています…", bundle: bundle), action: nil, keyEquivalent: "")
         loading.isEnabled = false
         closePreview()
         materialization.setSelection([item])
         materialization.display(index: 0) { [weak self, weak menu] item in
             guard let self, let menu, let url = item.previewItemURL else { return }
-            menu.removeAllItems()
-            let applications = NSWorkspace.shared.urlsForApplications(toOpen: url)
-                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            for application in applications {
-                let action = menu.addItem(withTitle: FileManager.default.displayName(atPath: application.path),
-                    action: #selector(self.openWithEntry(_:)), keyEquivalent: "")
-                action.target = self
-                action.representedObject = application
-            }
-            if applications.isEmpty {
-                menu.addItem(withTitle: String(localized: "対応するアプリケーションが見つかりません", bundle: self.bundle), action: nil, keyEquivalent: "")
-            }
+            self.populateOpenWithMenu(menu, applications: NSWorkspace.shared.urlsForApplications(toOpen: url))
+        }
+    }
+
+    private func populateOpenWithMenu(_ menu: NSMenu, applications: [URL]) {
+        menu.removeAllItems()
+        let sorted = applications.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+        for application in sorted {
+            let action = menu.addItem(withTitle: FileManager.default.displayName(atPath: application.path),
+                action: #selector(openWithEntry(_:)), keyEquivalent: "")
+            action.target = self
+            action.representedObject = application
+        }
+        if sorted.isEmpty {
+            menu.addItem(withTitle: String(localized: "対応するアプリケーションが見つかりません", bundle: bundle), action: nil, keyEquivalent: "")
         }
     }
 

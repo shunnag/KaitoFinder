@@ -1,17 +1,18 @@
 # KaitoFinder の対応形式
 
-対象: KaitoFinder 0.10.12 / KaitoKit 0.22.1 / GyoshukuKit 0.18.0。
+対象: KaitoFinder 0.11.0 / KaitoKit 0.23.0 / GyoshukuKit 0.19.0。
 [README](../README.md)、[利用ガイド](user-guide.md)、[制限](limitations.md)へ戻れます。
 
 ## 開ける形式
 
 - ZIP / ZIP64、7z、RAR 1.3 / 1.4 / RAR4 / RAR5、LHA / LZH
 - StuffIt (`.sit` / `.sea`)、StuffIt X (`.sitx`)
-- tar、cpio、ar (`.deb`)、ISO 9660、xar (`.pkg`)、CAB、RPM
+- tar、cpio（`.cpgz` / 圧縮 `.cpio.*` を含む）、ar (`.deb`)、ISO 9660（BIN/CUE `.cue`、`.mdf` を含む）、xar (`.pkg`)、CAB、RPM
+- Apple Archive (`.aar` / `.yaa`)、Electron ASAR (`.asar`)、SquashFS 4.0 (`.squashfs` / `.sfs`)
 - Apple Disk Image (`.dmg`)、UDF (`.udf`)、WIM (`.wim` / `.swm`)、Compound File（`.msi` など）、CHM (`.chm`)、ARJ (`.arj`)
 - MacBinary (`.bin`)、AppleSingle (`.as`)、BinHex (`.hqx`)
-- gzip、bzip2、xz、Zstandard (`.zst`)、LZ4 (`.lz4`)、LZMA (`.lzma`)、UNIX compress (`.Z`)、lzip (`.lz`)、Brotli (`.br`)、pbzx (`.pbzx`)
-- 圧縮 tar: tar.gz / tgz、tar.bz2 / tbz / tbz2、tar.xz / txz、tar.zst / tzst、tar.lz4、tar.lzma / tlz、tar.lz、tar.br / tbr、tar.Z
+- gzip、bzip2、xz、Zstandard (`.zst`)、LZ4 (`.lz4`)、LZMA (`.lzma`)、UNIX compress (`.Z`)、lzip (`.lz`)、Brotli (`.br`)、LZFSE (`.lzfse` / `.lzvn`)、Snappy (`.sz`)、LZOP (`.lzo`)、pbzx (`.pbzx`)
+- 圧縮 tar: tar.gz / tgz、tar.bz2 / tbz / tbz2、tar.xz / txz、tar.zst / tzst、tar.lz4、tar.lzma / tlz、tar.lz、tar.br / tbr、tar.lzfse、tar.sz、tar.lzo / tzo、tar.Z
 
 ### 分割・自己展開・特殊な形式
 
@@ -21,7 +22,7 @@ ZIP / 7z / RAR の分割巻、対応する SFX（自己展開形式）、暗号�
 `.exe` は書庫として検出できた場合だけ開き、実行ファイルとしては起動しない。
 
 ZIP 内の XZ と旧 Zstandard、旧方式 Shrink / Reduce 1〜4 / Implode、
-7z の Zstandard coder の展開・プレビューにも対応する。
+7z の Zstandard / Deflate64 coder・RISC-V フィルタ、RAR 1.3 / RAR5 compression version 1 (RAR 7) / RAR5 file copy の展開・プレビューにも対応する。
 未対応の亜種や圧縮方式もある。作成・編集できる形式は以下の一覧を参照。
 Finder 製 ZIP は `__MACOSX` の付随ファイルを保った一覧で表示・編集する。
 Office / Outlook の文書拡張子と拡張子のない pbzx Payload は関連付けず、「ファイル > 開く…」から開く。
@@ -35,8 +36,8 @@ Office / Outlook の文書拡張子と拡張子のない pbzx Payload は関連�
 | --- | --- | --- |
 | ZIP / ZIP64、7z、LHA | ○ | ○（アーカイブの構造・暗号化などの対応範囲内） |
 | tar、tar.gz、tar.bz2、tar.xz | ○ | ○ |
-| tar.zst、tar.lz、tar.lzma、tar.lz4、tar.br、tar.Z | ○ | ○（全体を書き直す） |
-| 単独 .gz / .bz2 / .xz / .zst / .lz / .lzma / .lz4 / .br / .Z | 通常ファイル1個のみ | 読み取り専用 |
+| tar.zst、tar.lz、tar.lzma、tar.lz4、tar.br、tar.lzfse、tar.Z、Apple Archive (`.aar`) | ○ | ○（全体を書き直す） |
+| 単独 .gz / .bz2 / .xz / .zst / .lz / .lzma / .lz4 / .br / .lzfse / .Z | 通常ファイル1個のみ | 読み取り専用 |
 | その他の読み取り対応形式 | 変換元として開ける | 読み取り専用 |
 
 操作の入口は[作成と変換](user-guide.md#作成と変換)。ZIP 本来の分割（`.z01…/.zip`）は読み取り専用。
@@ -57,9 +58,9 @@ Office / Outlook の文書拡張子と拡張子のない pbzx Payload は関連�
 | tar.gz / .gz、tar.bz2 / .bz2 | Deflate、BZip2 | 1〜9 | なし |
 | tar.xz / .xz、tar.lz / .lz、tar.lzma / .lzma | LZMA 系 | 0〜9 | なし |
 | tar.zst / .zst | Zstandard | 1〜19（標準 3） | なし |
-| tar、tar.lz4 / .lz4、tar.br / .br、tar.Z / .Z | 各形式の方式 | 選択なし | レベル選択なし |
+| tar、tar.lz4 / .lz4、tar.br / .br、tar.lzfse / .lzfse、tar.Z / .Z、Apple Archive | 各形式の方式 | 選択なし | レベル選択なし |
 
-tar・tar.lz4・tar.br・tar.Z はレベルを選べない。
+tar・tar.lz4・tar.br・tar.lzfse・tar.Z・Apple Archive はレベルを選べない。
 
 ### 7z のソリッド圧縮とフィルタ
 
@@ -67,7 +68,7 @@ tar・tar.lz4・tar.br・tar.Z はレベルを選べない。
 
 ## 1ファイルの圧縮
 
-通常ファイル 1 個を選んだときだけ「1 ファイルの圧縮」に .gz / .bz2 / .xz / .zst / .lz / .lzma / .lz4 / .br / .Z が現れる。
+通常ファイル 1 個を選んだときだけ「1 ファイルの圧縮」に .gz / .bz2 / .xz / .zst / .lz / .lzma / .lz4 / .br / .lzfse / .Z が現れる。
 元の拡張子を残して report.pdf.gz のように保存する。フォルダ・symlink・パッケージ・複数項目では tar 系を使う。
 単独の圧縮ファイルは新規作成だけで、開いた後の編集には対応しない。この選択は次回の既定形式として記憶しません。
 
@@ -85,7 +86,7 @@ macOS のアーカイブユーティリティでは AES-256 の ZIP を開けな
 ## 編集時の書き込み
 
 単一ファイルの通常の編集では、ZIP・tar・LHA・7z は対応する書庫の変更していないデータを保ち、書き直す量を減らす。
-tar.zst・tar.lz・tar.lzma・tar.lz4・tar.br・tar.Z は追加・削除・改名・置換のたびに全体を書き直す。tar.zst の別名 .tzst も保存時に受理する。
+tar.zst・tar.lz・tar.lzma・tar.lz4・tar.br・tar.lzfse・tar.Z・Apple Archive は追加・削除・改名・置換のたびに全体を書き直す。tar.zst の別名 .tzst も保存時に受理する。
 
 tar.gz・tar.bz2・tar.xz は対応する区切りごとに編集する。ほかのツールの圧縮 tar の初回編集や、
 アーカイブの構造・設定によっては全体を書き直す。分割セットは全巻を書き直す。
@@ -98,17 +99,18 @@ tar.gz・tar.bz2・tar.xz は対応する区切りごとに編集する。ほか
 
 - ZIP / ZIP64, 7z, RAR 1.3 / 1.4 / RAR4 / RAR5, LHA / LZH
 - StuffIt (`.sit` / `.sea`), StuffIt X (`.sitx`)
-- tar, cpio, ar (`.deb`), ISO 9660, xar (`.pkg`), CAB, RPM
+- tar, cpio (including `.cpgz` and compressed `.cpio.*`), ar (`.deb`), ISO 9660 (including BIN/CUE `.cue` and `.mdf`), xar (`.pkg`), CAB, RPM
+- Apple Archive (`.aar` / `.yaa`), Electron ASAR (`.asar`), SquashFS 4.0 (`.squashfs` / `.sfs`)
 - Apple Disk Image (`.dmg`), UDF (`.udf`), WIM (`.wim` / `.swm`), Compound File (`.msi` and others), CHM (`.chm`), ARJ (`.arj`)
 - MacBinary (`.bin`), AppleSingle (`.as`), BinHex (`.hqx`)
-- gzip, bzip2, xz, Zstandard (`.zst`), LZ4 (`.lz4`), LZMA (`.lzma`), UNIX compress (`.Z`), lzip (`.lz`), Brotli (`.br`), pbzx (`.pbzx`)
-- Compressed tar: tar.gz / tgz, tar.bz2 / tbz / tbz2, tar.xz / txz, tar.zst / tzst, tar.lz4, tar.lzma / tlz, tar.lz, tar.br / tbr, tar.Z
+- gzip, bzip2, xz, Zstandard (`.zst`), LZ4 (`.lz4`), LZMA (`.lzma`), UNIX compress (`.Z`), lzip (`.lz`), Brotli (`.br`), LZFSE (`.lzfse` / `.lzvn`), Snappy (`.sz`), LZOP (`.lzo`), pbzx (`.pbzx`)
+- Compressed tar: tar.gz / tgz, tar.bz2 / tbz / tbz2, tar.xz / txz, tar.zst / tzst, tar.lz4, tar.lzma / tlz, tar.lz, tar.br / tbr, tar.lzfse, tar.sz, tar.lzo / tzo, tar.Z
 
 #### Split, self-extracting, and special formats
 
 `.msi` / `.arj` associations also work when another app registers the type. Split ZIP / 7z / RAR volumes, supported SFX (self-extracting archives), and encrypted archives can be read.
 An `.exe` is opened only when its contents are recognized as an archive; it is never launched as an executable.
-ZIP XZ, legacy Zstandard, Shrink / Reduce 1–4 / Implode, and 7z Zstandard support extraction and previews.
+ZIP XZ, legacy Zstandard, Shrink / Reduce 1–4 / Implode, 7z Zstandard / Deflate64 / RISC-V filter, and RAR 1.3 / RAR5 compression version 1 (RAR 7) / RAR5 file copy support extraction and previews.
 Some variants and compression methods are unsupported. Finder-created ZIPs preserve `__MACOSX` companion files when listing and editing.
 Office / Outlook document extensions and extensionless pbzx Payload files have no associations; use File > Open….
 See [KaitoKit's full support matrix](https://github.com/shunnag/KaitoKit/blob/main/Documentation/formats.md#対応状況) for compression, encryption, and volume layouts.
@@ -116,17 +118,17 @@ Opening split volumes and password handling are described in the [user guide](us
 
 ### Creation, methods, and levels
 
-ZIP / 7z / LHA, tar, and all compressed tar formats listed above support creation, conversion, addition, deletion, renaming, and replacement within their supported ranges.
+ZIP / 7z / LHA, Apple Archive (`.aar`), tar, and all writable compressed tar formats (excluding read-only tar.sz / tar.lzo) support creation, conversion, addition, deletion, renaming, and replacement within their supported ranges.
 Native split ZIP (`.z01…/.zip`) remains read-only. Numbered byte-split (`.001…`) editing has [separate conditions](user-guide.md#add-and-edit). Other readable formats are read-only but can be conversion sources.
 ZIP offers Deflate (default), BZip2, LZMA, XZ, Zstandard, and PPMd; 7z offers LZMA2 (default), LZMA, Deflate, BZip2, and PPMd; LHA offers lh5 (default), lh6, and lh7.
 Deflate, BZip2, LHA, and PPMd use levels 1–9 (PPMd default 6); LZMA-based methods use 0–9.
 Zstandard in ZIP, tar.zst, and .zst uses 1–19 (default 3), with no uncompressed option. Other ZIP methods, 7z, and LHA also offer no compression.
-tar, tar.lz4 / .lz4, tar.br / .br, and tar.Z / .Z have no selectable level.
+tar, tar.lz4 / .lz4, tar.br / .br, tar.lzfse / .lzfse, tar.Z / .Z, and Apple Archive have no selectable level.
 7z offers solid compression (off by default) and None (default), Automatic, x86 (BCJ), ARM64, or Delta filters. Delta uses distance 4 for 32-bit samples. Deleting an item inside a solid block recompresses that block.
 
 ### Single-file compression
 
-Selecting one regular file enables Single-file compression for .gz / .bz2 / .xz / .zst / .lz / .lzma / .lz4 / .br / .Z.
+Selecting one regular file enables Single-file compression for .gz / .bz2 / .xz / .zst / .lz / .lzma / .lz4 / .br / .lzfse / .Z.
 The original extension is preserved (report.pdf.gz). Folders, symbolic links, packages, and multiple selections use tar formats instead.
 These streams are create-only and stay read-only after opening. This selection is not remembered as the default format for next time.
 
@@ -140,6 +142,6 @@ See [password operations and encrypted editing](user-guide.md#encryption).
 ### Update behavior
 
 Normal single-file ZIP edits update in place while preserving existing data. Supported tar, 7z, and LHA edits also preserve unchanged data to reduce the amount rewritten.
-tar.zst / tar.lz / tar.lzma / tar.lz4 / tar.br / tar.Z rewrite the whole archive on addition, deletion, renaming, or replacement. Saving tar.zst also accepts .tzst.
+tar.zst / tar.lz / tar.lzma / tar.lz4 / tar.br / tar.lzfse / tar.Z / Apple Archive rewrite the whole archive on addition, deletion, renaming, or replacement. Saving tar.zst also accepts .tzst.
 tar.gz / tar.bz2 / tar.xz update supported segments; a first edit of another tool's compressed tar, or the archive's structure or settings, may require a full rewrite. Split sets rewrite every volume.
 Time depends on the archive size, structure, and settings. See [creation and conversion](user-guide.md#create-and-convert).

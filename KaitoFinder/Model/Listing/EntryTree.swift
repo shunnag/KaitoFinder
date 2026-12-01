@@ -79,7 +79,9 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
         let root = EntryNode(name: "", isDirectory: true)
         root.archiveEntries = entries
         root.entriesAreOrdered = zip(entries, entries.dropFirst()).allSatisfy { $0.index < $1.index }
-        var nodes = [root]
+        var nodes: [EntryNode] = []
+        nodes.reserveCapacity(entries.count + 1)
+        nodes.append(root)
         for entry in entries {
             // tar の先頭の ./ だけを表示上取り除く。.. や途中の . は解決しない。
             let components = entry.pathComponents.drop(while: { $0 == "." })
@@ -111,10 +113,28 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
             node.compressedSize = sum(node.children.lazy.map(\.compressedSize))
         }
         root.editOccupancy = indexingEdits ? renameOccupancy(from: entries, format: format) : nil
-        root.directoryNodes = nodes.filter { $0 !== root && $0.isDirectory }
+        var directoryNodes: [EntryNode] = []
+        var visibleNodeCount = 0
+        var visibleSize: UInt64? = 0
+        for index in 1..<nodes.count {
+            let node = nodes[index]
+            if node.isDirectory { directoryNodes.append(node) }
+            if !node.isHidden {
+                visibleNodeCount += 1
+                if !node.isDirectory, let total = visibleSize {
+                    if let bytes = node.size {
+                        let sum = total.addingReportingOverflow(bytes)
+                        visibleSize = sum.overflow ? nil : sum.partialValue
+                    } else {
+                        visibleSize = nil
+                    }
+                }
+            }
+        }
+        root.directoryNodes = directoryNodes
         root.nodeCount = nodes.count - 1
-        root.visibleNodeCount = nodes.reduce(0) { $0 + ($1 !== root && !$1.isHidden ? 1 : 0) }
-        root.visibleSize = sum(nodes.lazy.filter { !$0.isDirectory && !$0.isHidden }.map(\.size))
+        root.visibleNodeCount = visibleNodeCount
+        root.visibleSize = visibleSize
         var order = 0, pending = [root]
         while let node = pending.popLast() {
             node.treeOrder = order
