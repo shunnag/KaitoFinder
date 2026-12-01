@@ -19,6 +19,13 @@ nonisolated final class ArchiveImportSafetyTests: XCTestCase {
         }
     }
 
+    /// worker の hook から main thread へ同期で戻ったときだけ使う参照。値には MainActor.assumeIsolated の中でだけ触れる。
+    /// コンパイルの単位によって window controller を Sendable と扱わない場合があり、直接の捕捉は警告になる。
+    private nonisolated final class MainThreadReference<Value: AnyObject>: @unchecked Sendable {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
     @concurrent private static func largeFile(in directory: URL) async throws -> URL {
         let url = directory.appendingPathComponent("large.bin")
         var bytes = Data(count: 1024 * 1024)
@@ -53,7 +60,7 @@ nonisolated final class ArchiveImportSafetyTests: XCTestCase {
         document.addWindowController(controller)
         let session = try XCTUnwrap(document.session), snapshot = await session.snapshot()
         controller.display(EntryNode.tree(from: snapshot.entries), session: session, generation: snapshot.generation)
-        let reachedAdd = Mutex(false)
+        let reachedAdd = Mutex(false), mainController = MainThreadReference(controller)
         ArchiveImportTransaction.willAddFileForTesting.withValue({ url in
             reachedAdd.withLock { $0 = true }
             XCTAssertEqual(url, source)
@@ -61,7 +68,7 @@ nonisolated final class ArchiveImportSafetyTests: XCTestCase {
             let cancellationHandled = DispatchSemaphore(value: 0)
             DispatchQueue.main.sync {
                 MainActor.assumeIsolated {
-                    guard let sheet = controller.editProgressSheet else { XCTFail("進捗シートがありません"); return }
+                    guard let sheet = mainController.value.editProgressSheet else { XCTFail("進捗シートがありません"); return }
                     XCTAssertEqual(sheet.progress.completedUnitCount, 0)
                     let handler = sheet.progress.cancellationHandler
                     sheet.progress.cancellationHandler = {
