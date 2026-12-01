@@ -604,7 +604,8 @@ nonisolated final class ArchiveRewriteTests: XCTestCase {
         store.preferences = ArchivePreferences(zipMethod: .stored, zipLevel: 9, zipSkipsCompressedTypes: false,
                                                tarGzipLevel: 1, tarPreservesOwnerIDs: true)
         let preferences = store.preferences
-        for format in ArchivePreferences.formats {
+        // Apple Archive は作成だけに対応し、作成後の書庫は読み取り専用になる。
+        for format in ArchivePreferences.formats where format != .appleArchive {
             let directory = try ArchiveTestDirectory()
             let source = directory.url.appendingPathComponent("input.txt")
             try Data(repeating: 0x61, count: 1024).write(to: source)

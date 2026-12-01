@@ -164,7 +164,6 @@ nonisolated struct ArchiveCapabilities: Sendable {
             case .zip: mode = .inPlace // 連結した ZIP の終端の門番は、作業コピーを作る ArchiveSplitWorkProducer が照合する。
             case .sevenZip: mode = .rewrite(.sevenZip)
             case .lha: mode = .rewrite(.lha)
-            case .appleArchive: mode = .rewrite(.appleArchive)
             case .tar:
                 switch try FormatDetector.detect(url: layout.gateURL) {
                 case .tar: mode = .rewrite(.tar)
@@ -234,9 +233,9 @@ nonisolated struct ArchiveCapabilities: Sendable {
                 case .lzfse: mode = .rewrite(.tarLZFSE)
                 default: return Self(refusal: .format(format.displayName))
                 }
-            case .appleArchive: mode = .rewrite(.appleArchive)
             case .sevenZip: mode = .update(.sevenZip)
             case .lha: mode = .update(.lha)
+            // Apple Archive は読み取りと新規作成だけに対応する。書き直すと FLG・CTM・XAT・HLC などを保てない。
             default: return Self(refusal: .format(format.displayName))
             }
             guard FileManager.default.isWritableFile(atPath: url.path),

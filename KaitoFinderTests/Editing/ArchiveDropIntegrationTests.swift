@@ -133,7 +133,8 @@ nonisolated final class ArchiveDropIntegrationTests: XCTestCase {
         _ = try fixture.folder("inputs/tree/empty")
         urls.append(fixture.root.appendingPathComponent("inputs/tree"))
         expected["tree/deep/nested.txt"] = Data("nested".utf8)
-        for format in ArchivePreferences.formats {
+        // Apple Archive は作成だけに対応し、作成後の書庫は読み取り専用になる。
+        for format in ArchivePreferences.formats where format != .appleArchive {
             let archive = fixture.root.appendingPathComponent("batch." + ArchiveCreationPlan.filenameExtension(for: format))
             let plan = ArchiveCreationPlan(sources: [original], destination: archive, format: format)
             _ = try ArchiveCreationTransaction.run(plan: plan, progress: Progress())

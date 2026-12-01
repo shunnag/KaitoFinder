@@ -911,13 +911,11 @@ nonisolated final class CompressionCapabilityTests: XCTestCase {
         )
         let aarSession = try ArchiveSession(url: aarURL)
         XCTAssertEqual(aarSession.format, .appleArchive)
-        XCTAssertEqual(aarSession.capabilities.mode, .rewrite(.appleArchive))
-        let addedURL = directory.url.appendingPathComponent("extra.txt")
-        try Data("extra".utf8).write(to: addedURL)
-        let appendResult = try await aarSession.append(urls: [addedURL], to: "", progress: Progress())
-        XCTAssertTrue(appendResult.failures.isEmpty)
+        // 既存の Apple Archive は書き直すとメタデータを失うため、読み取り専用で開く。
+        XCTAssertNil(aarSession.capabilities.mode)
+        XCTAssertEqual(aarSession.capabilities.refusal, .format("Apple Archive"))
         let aarEntries = await aarSession.entries()
-        XCTAssertEqual(Set(aarEntries.map(\.name)), ["note.txt", "extra.txt"])
+        XCTAssertEqual(Set(aarEntries.map(\.name)), ["note.txt"])
 
         // 2. Standalone .lzfse
         let lzfseURL = directory.url.appendingPathComponent("note.txt.lzfse")

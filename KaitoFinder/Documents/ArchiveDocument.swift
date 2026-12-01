@@ -751,7 +751,13 @@ import Synchronization
             await opened.close()
             throw CancellationError()
         }
-        guard let format = opened.capabilities.mode?.outputFormat else {
+        let format: GyoshukuKit.ArchiveFormat
+        if let output = opened.capabilities.mode?.outputFormat {
+            format = output
+        } else if opened.format == .appleArchive, case .format? = opened.capabilities.refusal {
+            // Apple Archive は作成と変換だけに対応する。保存した書庫は読み取り専用の文書として開き直す。
+            format = .appleArchive
+        } else {
             await opened.close()
             throw ExtractionFailure.refused(String(localized: "対応していないフォーマットです。"))
         }

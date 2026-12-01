@@ -168,6 +168,41 @@ nonisolated final class ArchiveSaveAsTests: XCTestCase {
         try await assertConversion(gzip: true, format: .zip)
     }
 
+    @MainActor func testSaveAsAppleArchiveOpensSavedArchiveReadOnlyAndKeepsOriginalBytes() async throws {
+        let (directory, document, controller, store) = try await interface()
+        let source = try XCTUnwrap(document.fileURL), original = try Data(contentsOf: source)
+        let expected = try contents(source), oldSession = try XCTUnwrap(document.session)
+        let destination = directory.url.appendingPathComponent("saved.aar")
+        let creator = ArchiveCreationController(store: store)
+        creator.destinationHandler = { save, _ in
+            let index = try XCTUnwrap(ArchiveSavePanelController.formats.firstIndex(of: .appleArchive))
+            save.formatPopup.selectItem(at: index)
+            save.changeFormat(save.formatPopup)
+            return destination
+        }
+        // Apple Archive は作成と変換だけに対応する。保存後は読み取り専用の文書へ切り替え、保存の成功を失敗として扱わない。
+        try await controller.saveArchiveAs(using: creator)
+        XCTAssertEqual(document.fileURL, destination)
+        XCTAssertEqual(document.fileType, ArchiveSavePanelController.contentType(for: GyoshukuKit.ArchiveFormat.appleArchive).identifier)
+        let session = try XCTUnwrap(document.session)
+        XCTAssertFalse(session === oldSession)
+        XCTAssertEqual(session.sourceURL, destination)
+        XCTAssertEqual(session.format, .appleArchive)
+        XCTAssertNil(session.capabilities.mode)
+        XCTAssertEqual(session.capabilities.refusal, .format("Apple Archive"))
+        XCTAssertEqual(try contents(destination), expected)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        let saved = try Data(contentsOf: destination)
+        do {
+            _ = try await document.createFolder(in: "", baseName: "after-save", progress: Progress())
+            XCTFail("保存した Apple Archive は編集できない")
+        } catch ExtractionFailure.refused(let reason) {
+            XCTAssertEqual(reason, session.capabilities.readOnlyReason)
+        }
+        XCTAssertEqual(try Data(contentsOf: destination), saved)
+        XCTAssertNil(controller.creationController)
+    }
+
     @MainActor func testSaveAsKeepsAcceptedPromiseAliveUntilDelayedWriteCompletes() async throws {
         let (directory, document, _, _) = try await interface()
         let oldSession = try XCTUnwrap(document.session)
