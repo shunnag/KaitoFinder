@@ -1,6 +1,6 @@
 # KaitoFinder の対応形式
 
-対象: KaitoFinder 0.11.0 / KaitoKit 0.23.0 / GyoshukuKit 0.19.0。
+対象: KaitoFinder 0.12.0 / KaitoKit 0.24.0 / GyoshukuKit 0.20.0。
 [README](../README.md)、[利用ガイド](user-guide.md)、[制限](limitations.md)へ戻れます。
 
 ## 開ける形式
@@ -8,11 +8,11 @@
 - ZIP / ZIP64、7z、RAR 1.3 / 1.4 / RAR4 / RAR5、LHA / LZH
 - StuffIt (`.sit` / `.sea`)、StuffIt X (`.sitx`)
 - tar、cpio（`.cpgz` / 圧縮 `.cpio.*` を含む）、ar (`.deb`)、ISO 9660（BIN/CUE `.cue`、`.mdf` を含む）、xar (`.pkg`)、CAB、RPM
-- Apple Archive (`.aar` / `.yaa`)、Electron ASAR (`.asar`)、SquashFS 4.0 (`.squashfs` / `.sfs`)
+- Apple Archive (`.aar` / `.yaa`)、Electron ASAR (`.asar`)
 - Apple Disk Image (`.dmg`)、UDF (`.udf`)、WIM (`.wim` / `.swm`)、Compound File（`.msi` など）、CHM (`.chm`)、ARJ (`.arj`)
 - MacBinary (`.bin`)、AppleSingle (`.as`)、BinHex (`.hqx`)
-- gzip、bzip2、xz、Zstandard (`.zst`)、LZ4 (`.lz4`)、LZMA (`.lzma`)、UNIX compress (`.Z`)、lzip (`.lz`)、Brotli (`.br`)、LZFSE (`.lzfse` / `.lzvn`)、Snappy (`.sz`)、LZOP (`.lzo`)、pbzx (`.pbzx`)
-- 圧縮 tar: tar.gz / tgz、tar.bz2 / tbz / tbz2、tar.xz / txz、tar.zst / tzst、tar.lz4、tar.lzma / tlz、tar.lz、tar.br / tbr、tar.lzfse、tar.sz、tar.lzo / tzo、tar.Z
+- gzip、bzip2、xz、Zstandard (`.zst`)、LZ4 (`.lz4`)、LZMA (`.lzma`)、UNIX compress (`.Z`)、lzip (`.lz`)、Brotli (`.br`)、LZFSE (`.lzfse` / `.lzvn`)、framed Snappy (`.sz`)、pbzx (`.pbzx`)
+- 圧縮 tar: tar.gz / tgz、tar.bz2 / tbz / tbz2、tar.xz / txz、tar.zst / tzst、tar.lz4、tar.lzma / tlz、tar.lz、tar.br / tbr、tar.lzfse、tar.sz、tar.Z
 
 ### 分割・自己展開・特殊な形式
 
@@ -36,10 +36,13 @@ Office / Outlook の文書拡張子と拡張子のない pbzx Payload は関連�
 | --- | --- | --- |
 | ZIP / ZIP64、7z、LHA | ○ | ○（アーカイブの構造・暗号化などの対応範囲内） |
 | tar、tar.gz、tar.bz2、tar.xz | ○ | ○ |
-| tar.zst、tar.lz、tar.lzma、tar.lz4、tar.br、tar.lzfse、tar.Z、Apple Archive (`.aar`) | ○ | ○（全体を書き直す） |
+| tar.zst、tar.lz、tar.lzma、tar.lz4、tar.br、tar.lzfse、tar.Z | ○ | ○（全体を書き直す） |
+| Apple Archive (`.aar`) | ○ | 読み取り専用 |
 | 単独 .gz / .bz2 / .xz / .zst / .lz / .lzma / .lz4 / .br / .lzfse / .Z | 通常ファイル1個のみ | 読み取り専用 |
 | その他の読み取り対応形式 | 変換元として開ける | 読み取り専用 |
 
+Apple Archive は新規作成と変換だけに対応する。書き直すと拡張属性・ACL・フラグ・作成日時などを保てないため、既存の .aar は編集しない。
+Electron ASAR の unpacked 項目（書庫の外の `.asar.unpacked` にある本体）は読めない。
 操作の入口は[作成と変換](user-guide.md#作成と変換)。ZIP 本来の分割（`.z01…/.zip`）は読み取り専用。
 番号付きバイト分割（`.001…`）の編集条件は[分割アーカイブの編集と保存](user-guide.md#分割アーカイブの編集と保存)を参照。
 
@@ -86,7 +89,7 @@ macOS のアーカイブユーティリティでは AES-256 の ZIP を開けな
 ## 編集時の書き込み
 
 単一ファイルの通常の編集では、ZIP・tar・LHA・7z は対応する書庫の変更していないデータを保ち、書き直す量を減らす。
-tar.zst・tar.lz・tar.lzma・tar.lz4・tar.br・tar.lzfse・tar.Z・Apple Archive は追加・削除・改名・置換のたびに全体を書き直す。tar.zst の別名 .tzst も保存時に受理する。
+tar.zst・tar.lz・tar.lzma・tar.lz4・tar.br・tar.lzfse・tar.Z は追加・削除・改名・置換のたびに全体を書き直す。tar.zst の別名 .tzst も保存時に受理する。
 
 tar.gz・tar.bz2・tar.xz は対応する区切りごとに編集する。ほかのツールの圧縮 tar の初回編集や、
 アーカイブの構造・設定によっては全体を書き直す。分割セットは全巻を書き直す。
@@ -100,11 +103,11 @@ tar.gz・tar.bz2・tar.xz は対応する区切りごとに編集する。ほか
 - ZIP / ZIP64, 7z, RAR 1.3 / 1.4 / RAR4 / RAR5, LHA / LZH
 - StuffIt (`.sit` / `.sea`), StuffIt X (`.sitx`)
 - tar, cpio (including `.cpgz` and compressed `.cpio.*`), ar (`.deb`), ISO 9660 (including BIN/CUE `.cue` and `.mdf`), xar (`.pkg`), CAB, RPM
-- Apple Archive (`.aar` / `.yaa`), Electron ASAR (`.asar`), SquashFS 4.0 (`.squashfs` / `.sfs`)
+- Apple Archive (`.aar` / `.yaa`), Electron ASAR (`.asar`)
 - Apple Disk Image (`.dmg`), UDF (`.udf`), WIM (`.wim` / `.swm`), Compound File (`.msi` and others), CHM (`.chm`), ARJ (`.arj`)
 - MacBinary (`.bin`), AppleSingle (`.as`), BinHex (`.hqx`)
-- gzip, bzip2, xz, Zstandard (`.zst`), LZ4 (`.lz4`), LZMA (`.lzma`), UNIX compress (`.Z`), lzip (`.lz`), Brotli (`.br`), LZFSE (`.lzfse` / `.lzvn`), Snappy (`.sz`), LZOP (`.lzo`), pbzx (`.pbzx`)
-- Compressed tar: tar.gz / tgz, tar.bz2 / tbz / tbz2, tar.xz / txz, tar.zst / tzst, tar.lz4, tar.lzma / tlz, tar.lz, tar.br / tbr, tar.lzfse, tar.sz, tar.lzo / tzo, tar.Z
+- gzip, bzip2, xz, Zstandard (`.zst`), LZ4 (`.lz4`), LZMA (`.lzma`), UNIX compress (`.Z`), lzip (`.lz`), Brotli (`.br`), LZFSE (`.lzfse` / `.lzvn`), framed Snappy (`.sz`), pbzx (`.pbzx`)
+- Compressed tar: tar.gz / tgz, tar.bz2 / tbz / tbz2, tar.xz / txz, tar.zst / tzst, tar.lz4, tar.lzma / tlz, tar.lz, tar.br / tbr, tar.lzfse, tar.sz, tar.Z
 
 #### Split, self-extracting, and special formats
 
@@ -118,7 +121,9 @@ Opening split volumes and password handling are described in the [user guide](us
 
 ### Creation, methods, and levels
 
-ZIP / 7z / LHA, Apple Archive (`.aar`), tar, and all writable compressed tar formats (excluding read-only tar.sz / tar.lzo) support creation, conversion, addition, deletion, renaming, and replacement within their supported ranges.
+ZIP / 7z / LHA, tar, and the compressed tar formats listed above except read-only tar.sz support creation, conversion, addition, deletion, renaming, and replacement within their supported ranges.
+Apple Archive (`.aar`) supports creation and conversion only. Rewriting would lose extended attributes, ACLs, flags, creation times and similar metadata, so existing Apple Archives open read-only.
+Unpacked Electron ASAR items (stored outside the archive in `.asar.unpacked`) cannot be read.
 Native split ZIP (`.z01…/.zip`) remains read-only. Numbered byte-split (`.001…`) editing has [separate conditions](user-guide.md#add-and-edit). Other readable formats are read-only but can be conversion sources.
 ZIP offers Deflate (default), BZip2, LZMA, XZ, Zstandard, and PPMd; 7z offers LZMA2 (default), LZMA, Deflate, BZip2, and PPMd; LHA offers lh5 (default), lh6, and lh7.
 Deflate, BZip2, LHA, and PPMd use levels 1–9 (PPMd default 6); LZMA-based methods use 0–9.
@@ -142,6 +147,6 @@ See [password operations and encrypted editing](user-guide.md#encryption).
 ### Update behavior
 
 Normal single-file ZIP edits update in place while preserving existing data. Supported tar, 7z, and LHA edits also preserve unchanged data to reduce the amount rewritten.
-tar.zst / tar.lz / tar.lzma / tar.lz4 / tar.br / tar.lzfse / tar.Z / Apple Archive rewrite the whole archive on addition, deletion, renaming, or replacement. Saving tar.zst also accepts .tzst.
+tar.zst / tar.lz / tar.lzma / tar.lz4 / tar.br / tar.lzfse / tar.Z rewrite the whole archive on addition, deletion, renaming, or replacement. Saving tar.zst also accepts .tzst.
 tar.gz / tar.bz2 / tar.xz update supported segments; a first edit of another tool's compressed tar, or the archive's structure or settings, may require a full rewrite. Split sets rewrite every volume.
 Time depends on the archive size, structure, and settings. See [creation and conversion](user-guide.md#create-and-convert).

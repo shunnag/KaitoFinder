@@ -65,12 +65,12 @@ RAR4 の old / new numbering と RAR5 の `.partN.rar` に対応する。実書�
 | RAR | RAR 1.3/1.4、RAR4 unpack 15/20/26/29、RAR5 compression version 0/1・file copy、対応済み標準 filter、暗号化・多巻・分割 SFX | custom VM |
 | LHA | level 0〜3、lh0/1/4〜7/lhx、lz4/lz5/lzs、pm0、SFX | lh2/lh3/pm1/pm2 の展開、resource fork の個別公開 |
 | CAB | None、MSZIP、LZX。手元の cabinet に収まる file | Quantum、cabinet をまたぐ一つの file |
-| tar・単一ストリーム | tar、GNU sparse pax 0.0 / 0.1 / 1.0・旧 GNU `S` 型、gzip、bzip2、XZ、Zstandard、compress、LZMA_Alone、LZ4 modern/legacy、lzip、Brotli、pbzx。tar.lz / tar.br と圧縮 cpio も読み取る | star / Solaris sparse、LZ4 外部辞書、lzop、外部 Zstandard 辞書、未対応 XZ filter、lzip version 0、shared dictionary Brotli |
+| tar・単一ストリーム | tar、GNU sparse pax 0.0 / 0.1 / 1.0・旧 GNU `S` 型、gzip、bzip2、XZ、Zstandard、compress、LZMA_Alone、LZ4 modern/legacy、lzip、Brotli、LZFSE / LZVN、framed Snappy、pbzx。tar.lz / tar.br / tar.lzfse / tar.sz と圧縮 cpio も読み取る | star / Solaris sparse、LZ4 外部辞書、lzop、外部 Zstandard 辞書、未対応 XZ filter、lzip version 0、shared dictionary Brotli |
 | StuffIt / StuffIt X・旧 Mac wrapper | classic/5、主要 codec・暗号・fork、X の JPEG/English/x86 等、MacBinary / AppleSingle / BinHex | classic method 4/7/9〜12、未記述の暗号 profile、X の Root recovery・一部 JPEG sampling/多層処理 |
 | ISO / UDF / DMG | ISO9660/Joliet/Rock Ridge・zisofs、UDF、DMG の HFS+ / HFSX（decmpfs type 1/3/4/7〜12 含む）・ISO / UDF、raw / zlib / bzip2 / lzfse / lzma chunk、BIN/CUE | zisofs2 / multi-extent zisofs、UDF の ext_ad・他 volume、DMG の ADC / APFS / 未対応 decmpfs (type 5/13 等) |
 | WIM / Compound File / CHM / ARJ | WIM stored / XPRESS / LZX、CFB の stream と MSI 名、CHM stored / LZX、ARJ stored / method 1〜3・no data | WIM solid / LZMS・他 part・EFS、CHM の未対応 section、ARJ method 4・garbled・multi-volume の続き |
-| その他の容器 | ar/deb、cpio、xar/pkg、RPM | ACE、ZOO、ARC/PAK、Compact Pro/PackIt、ALZip、Amiga 系、NSIS 等。cpio/RPM の新 profile も別途 |
-| GyoshukuKit 出力 | ZIP stored/Deflate/BZip2/LZMA/XZ/Zstandard 93/PPMd 98、tar、tar.gz、tar.bz2、tar.xz、tar.zst、tar.lz、tar.lzma、tar.lz4、tar.br、tar.Z、7z LZMA2/LZMA/Deflate/BZip2/PPMd/Copy（solid は既定オフ、filter は none/auto/BCJ x86/ARM64/Delta 距離4）、LHA lh5/lh6/lh7/stored。単独 .gz/.bz2/.xz/.zst/.lz/.lzma/.lz4/.br/.Z、ZIP/7z 暗号化、方式別のレベル（Zstandard 1〜19・標準3、PPMd 1〜9・標準6） | .aar/.lzfse、Mac の fork/xattr 保存 |
+| その他の容器 | ar/deb、cpio、xar/pkg、RPM、Apple Archive、Electron ASAR（packed の項目） | ACE、ZOO、ARC/PAK、Compact Pro/PackIt、ALZip、Amiga 系、NSIS、SquashFS 等。ASAR の unpacked 項目。cpio/RPM の新 profile も別途 |
+| GyoshukuKit 出力 | ZIP stored/Deflate/BZip2/LZMA/XZ/Zstandard 93/PPMd 98、tar、tar.gz、tar.bz2、tar.xz、tar.zst、tar.lz、tar.lzma、tar.lz4、tar.br、tar.lzfse、tar.Z、Apple Archive（新規作成と変換のみ）、7z LZMA2/LZMA/Deflate/BZip2/PPMd/Copy（solid は既定オフ、filter は none/auto/BCJ x86/ARM64/Delta 距離4）、LHA lh5/lh6/lh7/stored。単独 .gz/.bz2/.xz/.zst/.lz/.lzma/.lz4/.br/.lzfse/.Z、ZIP/7z 暗号化、方式別のレベル（Zstandard 1〜19・標準3、PPMd 1〜9・標準6） | 既存 Apple Archive の編集（FLG・CTM・XAT・HLC などの保持）、Mac の fork/xattr 保存 |
 
 これは実装の差分表で、各容器に存在する全亜種の一覧ではない。
 ISO/UDF や MSI は「圧縮 codec」ではなく容器・ファイルシステムの追加。
