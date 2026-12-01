@@ -1303,7 +1303,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return archiveSession != nil && !isLocked && !operationInFlight
         case #selector(setArchivePassword(_:)), #selector(changeArchivePassword(_:)), #selector(removeArchivePassword(_:)):
             guard let session = archiveSession, !isLocked else { menuItem.toolTip = nil; return false }
-            menuItem.toolTip = session.passwordFormat == nil
+            // 既存の Apple Archive は変換元にできないため、別名で保存を勧めずに読み取り専用の理由を示す。
+            menuItem.toolTip = session.format == .appleArchive ? session.capabilities.readOnlyReason(bundle: bundle)
+                : session.passwordFormat == nil
                 ? String(localized: "この形式は暗号化できません。別名で保存で ZIP か 7z にしてください。", bundle: bundle)
                 : session.capabilities.readOnlyReason
             guard document is ArchiveDocument, !operationInFlight, session.passwordFormat != nil,

@@ -242,6 +242,13 @@ nonisolated final class ArchiveSaveAsTests: XCTestCase {
         let saveAs = NSMenuItem(title: "", action: #selector(ArchiveWindowController.saveArchiveAs(_:)), keyEquivalent: "")
         XCTAssertFalse(controller.validateMenuItem(saveAs))
         XCTAssertEqual(saveAs.toolTip, reason)
+        // パスワードの項目も、使えない「別名で保存」を勧めずに読み取り専用の理由を示す。
+        for action in [#selector(ArchiveWindowController.setArchivePassword(_:)), #selector(ArchiveWindowController.changeArchivePassword(_:)),
+                       #selector(ArchiveWindowController.removeArchivePassword(_:))] {
+            let item = NSMenuItem(title: "", action: action, keyEquivalent: "")
+            XCTAssertFalse(controller.validateMenuItem(item))
+            XCTAssertEqual(item.toolTip, reason)
+        }
         // 項目を加えようとしても、新しいアーカイブの作成を勧めずに理由だけを示す。
         let incoming = directory.url.appendingPathComponent("incoming.txt")
         try Data("incoming".utf8).write(to: incoming)
