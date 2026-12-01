@@ -11,7 +11,7 @@
 - Apple Archive (`.aar` / `.yaa`)、Electron ASAR (`.asar`)
 - Apple Disk Image (`.dmg`)、UDF (`.udf`)、WIM (`.wim` / `.swm`)、Compound File（`.msi` など）、CHM (`.chm`)、ARJ (`.arj`)
 - MacBinary (`.bin`)、AppleSingle (`.as`)、BinHex (`.hqx`)
-- gzip、bzip2、xz、Zstandard (`.zst`)、LZ4 (`.lz4`)、LZMA (`.lzma`)、UNIX compress (`.Z`)、lzip (`.lz`)、Brotli (`.br`)、LZFSE (`.lzfse` / `.lzvn`)、framed Snappy (`.sz`)、pbzx (`.pbzx`)
+- gzip、bzip2、xz、Zstandard (`.zst`)、LZ4 (`.lz4`)、LZMA (`.lzma`)、UNIX compress (`.Z`)、lzip (`.lz`)、Brotli (`.br`)、LZFSE (`.lzfse`。LZVN の block を含む stream も読める)、framed Snappy (`.sz`)、pbzx (`.pbzx`)
 - 圧縮 tar: tar.gz / tgz、tar.bz2 / tbz / tbz2、tar.xz / txz、tar.zst / tzst、tar.lz4、tar.lzma / tlz、tar.lz、tar.br / tbr、tar.lzfse、tar.sz、tar.Z
 
 ### 分割・自己展開・特殊な形式
@@ -106,7 +106,7 @@ tar.gz・tar.bz2・tar.xz は対応する区切りごとに編集する。ほか
 - Apple Archive (`.aar` / `.yaa`), Electron ASAR (`.asar`)
 - Apple Disk Image (`.dmg`), UDF (`.udf`), WIM (`.wim` / `.swm`), Compound File (`.msi` and others), CHM (`.chm`), ARJ (`.arj`)
 - MacBinary (`.bin`), AppleSingle (`.as`), BinHex (`.hqx`)
-- gzip, bzip2, xz, Zstandard (`.zst`), LZ4 (`.lz4`), LZMA (`.lzma`), UNIX compress (`.Z`), lzip (`.lz`), Brotli (`.br`), LZFSE (`.lzfse` / `.lzvn`), framed Snappy (`.sz`), pbzx (`.pbzx`)
+- gzip, bzip2, xz, Zstandard (`.zst`), LZ4 (`.lz4`), LZMA (`.lzma`), UNIX compress (`.Z`), lzip (`.lz`), Brotli (`.br`), LZFSE (`.lzfse`, including streams with LZVN blocks), framed Snappy (`.sz`), pbzx (`.pbzx`)
 - Compressed tar: tar.gz / tgz, tar.bz2 / tbz / tbz2, tar.xz / txz, tar.zst / tzst, tar.lz4, tar.lzma / tlz, tar.lz, tar.br / tbr, tar.lzfse, tar.sz, tar.Z
 
 #### Split, self-extracting, and special formats

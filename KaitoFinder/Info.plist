@@ -1700,7 +1700,6 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>lzfse</string>
-					<string>lzvn</string>
 				</array>
 			</dict>
 		</dict>

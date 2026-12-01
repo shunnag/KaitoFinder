@@ -104,7 +104,7 @@ nonisolated final class DocumentTypesTests: XCTestCase {
             "com.shunnag.KaitoFinder.cue-sheet": ["cue"],
             "com.shunnag.KaitoFinder.mdf-image": ["mdf"],
             "com.apple.archive": ["aar", "yaa"],
-            "com.shunnag.KaitoFinder.lzfse-archive": ["lzfse", "lzvn"],
+            "com.shunnag.KaitoFinder.lzfse-archive": ["lzfse"],
             "com.shunnag.KaitoFinder.asar-archive": ["asar"],
             "com.shunnag.KaitoFinder.snappy-archive": ["sz"]
         ]

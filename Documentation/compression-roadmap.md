@@ -65,7 +65,7 @@ RAR4 の old / new numbering と RAR5 の `.partN.rar` に対応する。実書�
 | RAR | RAR 1.3/1.4、RAR4 unpack 15/20/26/29、RAR5 compression version 0/1・file copy、対応済み標準 filter、暗号化・多巻・分割 SFX | custom VM |
 | LHA | level 0〜3、lh0/1/4〜7/lhx、lz4/lz5/lzs、pm0、SFX | lh2/lh3/pm1/pm2 の展開、resource fork の個別公開 |
 | CAB | None、MSZIP、LZX。手元の cabinet に収まる file | Quantum、cabinet をまたぐ一つの file |
-| tar・単一ストリーム | tar、GNU sparse pax 0.0 / 0.1 / 1.0・旧 GNU `S` 型、gzip、bzip2、XZ、Zstandard、compress、LZMA_Alone、LZ4 modern/legacy、lzip、Brotli、LZFSE / LZVN、framed Snappy、pbzx。tar.lz / tar.br / tar.lzfse / tar.sz と圧縮 cpio も読み取る | star / Solaris sparse、LZ4 外部辞書、lzop、外部 Zstandard 辞書、未対応 XZ filter、lzip version 0、shared dictionary Brotli |
+| tar・単一ストリーム | tar、GNU sparse pax 0.0 / 0.1 / 1.0・旧 GNU `S` 型、gzip、bzip2、XZ、Zstandard、compress、LZMA_Alone、LZ4 modern/legacy、lzip、Brotli、LZFSE（LZVN の block を含む）、framed Snappy、pbzx。tar.lz / tar.br / tar.lzfse / tar.sz と圧縮 cpio も読み取る | star / Solaris sparse、LZ4 外部辞書、block header のない生の LZVN、lzop、外部 Zstandard 辞書、未対応 XZ filter、lzip version 0、shared dictionary Brotli |
 | StuffIt / StuffIt X・旧 Mac wrapper | classic/5、主要 codec・暗号・fork、X の JPEG/English/x86 等、MacBinary / AppleSingle / BinHex | classic method 4/7/9〜12、未記述の暗号 profile、X の Root recovery・一部 JPEG sampling/多層処理 |
 | ISO / UDF / DMG | ISO9660/Joliet/Rock Ridge・zisofs、UDF、DMG の HFS+ / HFSX（decmpfs type 1/3/4/7〜12 含む）・ISO / UDF、raw / zlib / bzip2 / lzfse / lzma chunk、BIN/CUE | zisofs2 / multi-extent zisofs、UDF の ext_ad・他 volume、DMG の ADC / APFS / 未対応 decmpfs (type 5/13 等) |
 | WIM / Compound File / CHM / ARJ | WIM stored / XPRESS / LZX、CFB の stream と MSI 名、CHM stored / LZX、ARJ stored / method 1〜3・no data | WIM solid / LZMS・他 part・EFS、CHM の未対応 section、ARJ method 4・garbled・multi-volume の続き |
