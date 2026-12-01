@@ -89,6 +89,7 @@
 				<string>public.lha-archive</string>
 				<string>public.iso-image</string>
 				<string>com.shunnag.KaitoFinder.cue-sheet</string>
+				<string>com.shunnag.KaitoFinder.mdf-image</string>
 				<string>com.alcohol-soft.mdf-image</string>
 				<string>public.cpio-archive</string>
 				<string>com.apple.bom-compressed-cpio</string>
@@ -288,7 +289,34 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.iso-image</string>
+			</array>
+			<key>NSDocumentClass</key>
+			<string>$(PRODUCT_MODULE_NAME).ArchiveDocument</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>CUE Sheet</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
 				<string>com.shunnag.KaitoFinder.cue-sheet</string>
+			</array>
+			<key>NSDocumentClass</key>
+			<string>$(PRODUCT_MODULE_NAME).ArchiveDocument</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Alcohol 120% MDF Image</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.shunnag.KaitoFinder.mdf-image</string>
 				<string>com.alcohol-soft.mdf-image</string>
 			</array>
 			<key>NSDocumentClass</key>
@@ -1636,7 +1664,7 @@
 			<key>UTTypeIdentifier</key>
 			<string>com.shunnag.KaitoFinder.cue-sheet</string>
 			<key>UTTypeDescription</key>
-			<string>ISO 9660</string>
+			<string>CUE Sheet</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
@@ -1652,9 +1680,9 @@
 		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.alcohol-soft.mdf-image</string>
+			<string>com.shunnag.KaitoFinder.mdf-image</string>
 			<key>UTTypeDescription</key>
-			<string>ISO 9660</string>
+			<string>Alcohol 120% MDF Image</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
