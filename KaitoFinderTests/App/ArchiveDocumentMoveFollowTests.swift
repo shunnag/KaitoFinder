@@ -111,12 +111,12 @@ nonisolated final class ArchiveDocumentMoveFollowTests: XCTestCase {
         try FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: false)
         let source = incoming.appendingPathComponent("a.txt")
         try Data("incoming".utf8).write(to: source)
-        // 同じ inode の別名を移動先にする。予約の照合を保ったまま、通知だけを予約の最中に届ける。
         let moved = directory.url.appendingPathComponent("renamed.zip")
-        XCTAssertEqual(link(archive.path, moved.path), 0)
         var asked = 0
         let result = try await document.append(urls: [source], to: "", progress: Progress(), resolveConflict: { _ in
             asked += 1
+            // 同じ inode の別名を移動先にする。予約の照合を保ったまま、通知だけを予約の最中に届ける。
+            XCTAssertEqual(link(archive.path, moved.path), 0)
             await document.noteReportedMove(to: moved)
             XCTAssertEqual(session.sourceURL, archive, "予約の最中は追従しない")
             return .init(choice: .skip)
