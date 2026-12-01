@@ -689,7 +689,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         reserveDescription(lhaMethodDescription, texts: viewModel.compressionController(for: .lha).methods.map {
             CompressionOptionHelp.lha($0, bundle: bundle)
         })
-        let tarNote = secondaryNote(String(localized: "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.Zには設定がありません。", bundle: bundle))
+        let tarNote = secondaryNote(String(localized: "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。", bundle: bundle))
         // 内部タブの形式名は、すべての言語で同じ表記を使う。
         let compressionTabs = configureCompressionTabs(panes: [
             ("zip", "ZIP", [group(rows: [
