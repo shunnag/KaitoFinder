@@ -168,6 +168,44 @@ nonisolated final class ArchiveSaveAsTests: XCTestCase {
         try await assertConversion(gzip: true, format: .zip)
     }
 
+    @MainActor func testSaveAsAppleArchiveKeepsSymlinkTargetsInSingleAndSplitOutput() async throws {
+        let directory = try ArchiveTestDirectory()
+        let source = directory.url.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        // 64 KiB の巻に分かれるよう、圧縮の効かない内容にする。
+        var bytes = Data(count: 200_000)
+        bytes.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
+        try bytes.write(to: source.appendingPathComponent("note.bin"))
+        try FileManager.default.createSymbolicLink(atPath: source.appendingPathComponent("link").path, withDestinationPath: "note.bin")
+        let tar = directory.url.appendingPathComponent("source.tar")
+        try directory.run(ExternalTool.bsdtar, ["--no-mac-metadata", "--no-xattrs", "-cf", tar.path, "-C", source.path, "note.bin", "link"])
+        let session = try ArchiveSession(url: tar)
+        let existing = try await ArchiveCreationController.existingArchive(from: session, progress: Progress())
+        XCTAssertEqual(existing.entries.first { $0.name == "link" }?.kind, .symlink)
+        let index = RecoverableWorkIndex(fileURL: directory.url.appendingPathComponent("support/index.json"))
+        let metadata = ArchiveVolumeMetadataStore(fileURL: directory.url.appendingPathComponent("support/metadata.json"))
+        for split in [false, true] {
+            let destination = directory.url.appendingPathComponent(split ? "split.aar" : "single.aar")
+            var plan = ArchiveCreationPlan(sources: [], destination: destination, format: .appleArchive, existing: existing)
+            // 分割の出力は作業ファイルを読み直して照合する。Apple Archive の symlink は参照先を header に持ち、サイズは 0。
+            if split { plan.splitSchedule = .uniform(size: 65536) }
+            let output = try ArchiveCreationTransaction.run(plan: plan, progress: Progress(),
+                                                            volumeIndex: index, metadataStore: metadata)
+            let reopened = try ArchiveSession(url: output)
+            XCTAssertEqual(reopened.format, .appleArchive)
+            XCTAssertNil(reopened.capabilities.mode, "保存した Apple Archive は読み取り専用で開く")
+            if split { XCTAssertGreaterThan(reopened.volumeLayout?.volumes.count ?? 0, 1) }
+            let entries = await reopened.entries()
+            let link = try XCTUnwrap(entries.first { $0.name == "link" })
+            XCTAssertEqual(link.kind, .symlink)
+            XCTAssertEqual(link.formatSpecific["linkPath"], "note.bin")
+            XCTAssertEqual(try ArchiveOracle.contents(output)["note.bin"], bytes)
+            await reopened.close()
+        }
+        XCTAssertTrue(try index.entries().isEmpty)
+        await session.close()
+    }
+
     @MainActor func testSaveAsAppleArchiveOpensSavedArchiveReadOnlyAndKeepsOriginalBytes() async throws {
         let (directory, document, controller, store) = try await interface()
         let source = try XCTUnwrap(document.fileURL), original = try Data(contentsOf: source)
