@@ -32,14 +32,6 @@ on:
       - '!README.md'
       - '!LICENSE'
   pull_request:
-    paths:
-      - '**'
-      - '.github/**'
-      - '!Documentation/**'
-      # VerificationRecordTests が読む検証記録は CI の対象に残す。
-      - 'Documentation/verification/2026-09-23-volume-set-publisher.md'
-      - '!README.md'
-      - '!LICENSE'
   workflow_dispatch:
   # 兄弟 repo の main による破損を毎日検出する。
   schedule:
@@ -59,18 +51,39 @@ defaults:
 jobs:
   gate:
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
       pull-requests: read
     outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
       skip: ${{ steps.lookup.outputs.skip }}
       run-url: ${{ steps.lookup.outputs.run-url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Classify the merged PR changes
+        if: github.event_name == 'pull_request'
+        id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          git diff --no-renames --name-only -z HEAD^1 HEAD -- > "$RUNNER_TEMP/pr-paths"
+          docs=true
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              Documentation/verification/2026-09-23-volume-set-publisher.md) docs=false; break ;;
+              Documentation/*|README.md|LICENSE) ;;
+              *) docs=false; break ;;
+            esac
+          done < "$RUNNER_TEMP/pr-paths"
+          echo "docs_only=$docs" >> "$GITHUB_OUTPUT"
       - name: Look up a verified PR tree
+        if: github.event_name == 'push'
         id: lookup
         continue-on-error: true
         env:
@@ -80,7 +93,7 @@ jobs:
 
   build-and-test:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.skip != 'true' }}
     name: build-and-test (${{ matrix.shard }}/2)
     runs-on: xcode-27
     timeout-minutes: 45
@@ -139,7 +152,7 @@ jobs:
 
   build-for-macos-26:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.skip != 'true' }}
     runs-on: xcode-27
     timeout-minutes: 15
     outputs:
@@ -202,7 +215,7 @@ jobs:
   macos-26-runtime:
     runs-on: macos-26
     needs: [gate, build-for-macos-26]
-    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' && needs.build-for-macos-26.outputs.runtime-ready == 'true' }}
+    if: ${{ !cancelled() && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.skip != 'true' && needs.build-for-macos-26.outputs.runtime-ready == 'true' }}
     name: macos-26-runtime (${{ matrix.shard }}/3)
     timeout-minutes: 35
     strategy:
@@ -333,7 +346,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [gate, build-and-test, build-for-macos-26, macos-26-runtime]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.gate.outputs.docs_only != 'true' }}
     steps:
       - name: Record the already verified tree
         if: needs.gate.outputs.skip == 'true'
@@ -375,3 +388,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+
+  required-pr:
+    name: Required CI
+    if: always() && github.event_name == 'pull_request'
+    needs: [gate, shard-coverage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify the PR outcome
+        env:
+          PLAN_RESULT: ${{ needs.gate.result }}
+          DOCS_ONLY: ${{ needs.gate.outputs.docs_only }}
+          SUITE_RESULT: ${{ needs.shard-coverage.result }}
+        run: |
+          test "$PLAN_RESULT" = success
+          case "$DOCS_ONLY:$SUITE_RESULT" in
+            true:skipped|false:success) exit 0 ;;
+            *) echo "Unexpected PR result ($DOCS_ONLY, $SUITE_RESULT)" >&2; exit 1 ;;
+          esac
