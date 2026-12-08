@@ -8,6 +8,7 @@ nonisolated struct ArchiveEntryPayload: Sendable, Hashable {
         case pending(UUID)
     }
     let archiveURL: URL
+    let sessionID: UUID?
     let generation: UInt64
     let revision: UInt64?
     let origin: Origin?
@@ -15,9 +16,9 @@ nonisolated struct ArchiveEntryPayload: Sendable, Hashable {
     let path: String
     let isDirectory: Bool
 
-    @MainActor init(node: EntryNode, archiveURL: URL, generation: UInt64) {
+    @MainActor init(node: EntryNode, archiveURL: URL, generation: UInt64, sessionID: UUID? = nil) {
         self.init(archiveURL: archiveURL, generation: generation, entryIndex: node.entry?.index,
-                  path: node.entry?.name ?? node.path, isDirectory: node.isDirectory)
+                  path: node.entry?.name ?? node.path, isDirectory: node.isDirectory, sessionID: sessionID)
     }
 
     // 画面の「すべて展開」と一括展開で、仮想フォルダを含む同じ選択を作る。
@@ -31,8 +32,8 @@ nonisolated struct ArchiveEntryPayload: Sendable, Hashable {
             let anchor = node.entry ?? ExtractionSelection(nodes: [node]).entries.first
             self.init(archiveURL: session.sourceURL, generation: generation, entryIndex: node.entry?.index,
                       path: node.entry?.name ?? node.path, isDirectory: node.isDirectory,
-                      revision: snapshot?.revision, origin: anchor.flatMap { snapshot?.origin(for: $0) })
-        } else { self.init(node: node, archiveURL: session.sourceURL, generation: generation) }
+                      revision: snapshot?.revision, origin: anchor.flatMap { snapshot?.origin(for: $0) }, sessionID: session.id)
+        } else { self.init(node: node, archiveURL: session.sourceURL, generation: generation, sessionID: session.id) }
     }
 
     @MainActor static func payloads(for nodes: [EntryNode], session: ArchiveSession, generation: UInt64) -> [Self] {
@@ -40,14 +41,23 @@ nonisolated struct ArchiveEntryPayload: Sendable, Hashable {
     }
 
     init(archiveURL: URL, generation: UInt64, entryIndex: Int?, path: String, isDirectory: Bool,
-         revision: UInt64? = nil, origin: Origin? = nil) {
+         revision: UInt64? = nil, origin: Origin? = nil, sessionID: UUID? = nil) {
         self.archiveURL = archiveURL
+        self.sessionID = sessionID
         self.generation = generation
         self.revision = revision
         self.origin = origin
         self.entryIndex = entryIndex
         self.path = path
         self.isDirectory = isDirectory
+    }
+
+    // 読み出しが移動を発見する前に作った選択も、同じ session の同じ世代なら解決できる。
+    func belongs(to session: ArchiveSession) -> Bool {
+        if let sessionID {
+            return sessionID == session.id && (archiveURL == session.sourceURL || generation == session.generation)
+        }
+        return archiveURL == session.sourceURL
     }
 
     func resolve(in entries: [ArchiveEntry], generation current: UInt64,

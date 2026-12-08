@@ -78,6 +78,8 @@ actor ArchiveSession {
     nonisolated var capabilities: ArchiveCapabilities { capabilitiesStorage.withLock { $0 } }
     nonisolated private let generationStorage = Mutex<UInt64>(0)
     nonisolated var generation: UInt64 { generationStorage.withLock { $0 } }
+    nonisolated let id = UUID()
+    private var singleFileReference: NSURL?
     nonisolated private let sourceURLStorage: Mutex<URL>
     nonisolated var sourceURL: URL { sourceURLStorage.withLock { $0 } }
     nonisolated private let formatStorage: Mutex<KaitoKit.ArchiveFormat>
@@ -136,6 +138,7 @@ actor ArchiveSession {
             throw ArchiveEditError.archiveChanged
         }
         sourceIdentity = identity
+        singleFileReference = Self.fileReference(for: url, layout: layout)
         volumeLayoutStorage = Mutex(layout)
         quarantine = try ExtractionQuarantine.firstValue(from: layout?.volumes.map(\.url) ?? [url]) {} ?? metadata.quarantine
         self.reader = reader
@@ -172,12 +175,29 @@ actor ArchiveSession {
         guard !closed, let reader else { throw CancellationError() }
         guard !invalidated else { throw ExtractionFailure.refused(String(localized: "変更後のアーカイブを読み直せませんでした。")) }
         // reopenは旧inodeを保持する。文書を開いてからの置換・削除を先に検出する。
-        let current = try Self.currentIdentity(url: sourceURL, layout: volumeLayout)
+        let current = try currentReadIdentity()
         guard usesPendingReading ? current.contentEquals(sourceIdentity) : current == sourceIdentity else {
             clearVerification()
             throw ArchiveEditError.archiveChanged
         }
         return reader
+    }
+
+    private static func fileReference(for url: URL, layout: ArchiveVolumeLayout?) -> NSURL? {
+        guard layout == nil else { return nil }
+        // 同じ URL オブジェクトは atomic replace の後も前の file ID をキャッシュしている場合がある。
+        return NSURL(fileURLWithPath: url.path, isDirectory: false).fileReferenceURL() as NSURL?
+    }
+
+    // mv は file presenter に届かないことがある。記録したパスが変わったときだけ、
+    // 開いた単一書庫の file reference から候補を求め、明示的な移動と同じ同一性照合を通す。
+    private func currentReadIdentity() throws -> ArchiveSetIdentity {
+        let result = Result { try Self.currentIdentity(url: sourceURL, layout: volumeLayout) }
+        guard let singleFileReference else { return try result.get() }
+        if let current = try? result.get(), current.contentEquals(sourceIdentity) { return current }
+        if let moved = singleFileReference.filePathURL,
+           (try? followDeferredMove(to: moved)) == true { return sourceIdentity }
+        return try result.get()
     }
 
     private static func currentIdentity(url: URL, layout: ArchiveVolumeLayout?) throws -> ArchiveSetIdentity {
@@ -551,7 +571,7 @@ actor ArchiveSession {
     func verifyDeferredIdentity() throws {
         if let reason = splitRecoveryReason.withLock({ $0 }) { throw ExtractionFailure.refused(reason) }
         guard !invalidated else { throw ExtractionFailure.refused(String(localized: "変更後のアーカイブを読み直せませんでした。")) }
-        let current = try Self.currentIdentity(url: sourceURL, layout: volumeLayout)
+        let current = try currentReadIdentity()
         guard current.contentEquals(sourceIdentity) else {
             throw ArchiveEditError.archiveChanged
         }
@@ -948,8 +968,10 @@ actor ArchiveSession {
             ArchiveCapabilities.inspect(reader: replacement, url: sourceURL, password: password,
                 splitLayout: layout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata.mixed)
         }
+        let reference = Self.fileReference(for: sourceURL, layout: layout)
         guard try Self.currentIdentity(url: sourceURL, layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
         reader = replacement
+        singleFileReference = reference
         quarantine = updatedQuarantine
         sourceIdentity = identity
         volumeLayoutStorage.withLock { $0 = layout }
@@ -1066,7 +1088,7 @@ actor ArchiveSession {
         let syntax = ExtractionPath.NameSyntax(reader.format)
         var selected: [Int: ArchiveEntry] = [:]
         for payload in payloads {
-            guard payload.archiveURL == sourceURL else {
+            guard payload.belongs(to: self) else {
                 throw ExtractionFailure.refused(String(localized: "選択した項目のアーカイブが一致しません。"))
             }
             if payload.isDirectory, subtrees == nil {
@@ -1097,7 +1119,7 @@ actor ArchiveSession {
         guard let snapshot = pendingReadSnapshot, snapshot.generation == generation else { throw ArchiveEntryPayload.staleSelection }
         var selected: [Int: ArchiveEntry] = [:]
         for payload in payloads {
-            guard payload.archiveURL == sourceURL else { throw ArchiveEntryPayload.staleSelection }
+            guard payload.belongs(to: self) else { throw ArchiveEntryPayload.staleSelection }
             for entry in try snapshot.resolve(payload) { selected[entry.index] = entry }
         }
         let entries = selected.values.sorted { $0.index < $1.index }

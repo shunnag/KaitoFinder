@@ -702,6 +702,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         session.setCapabilitiesObserver { [weak self, weak session] in
             guard let self, let session, self.archiveSession === session else { return }
             self.refreshCapabilityNotice(session: session)
+            if self.pathControl.pathItems.first?.title != session.sourceURL.lastPathComponent {
+                self.updatePathControl()
+            }
             self.window?.toolbar?.validateVisibleItems()
         }
         session.setPasswordPrompt { [weak self, weak session] challenge in
@@ -2189,7 +2192,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     try await document.synchronizeDeferredLocation()
                     if session.sourceURL != previousURL {
                         resolvedItems = items.map { item in
-                            item.archiveURL == previousURL
+                            item.sessionID == nil && item.archiveURL == previousURL
                                 ? ArchiveEntryPayload(archiveURL: session.sourceURL, generation: item.generation,
                                                       entryIndex: item.entryIndex, path: item.path, isDirectory: item.isDirectory,
                                                       revision: item.revision, origin: item.origin)
