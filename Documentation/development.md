@@ -75,7 +75,7 @@ GitHub Actions はコミット SHA で固定し、Dependabot で月 1 回、更�
 
 [CI](../.github/workflows/ci.yml) は main への push、pull request、手動、毎日実行する。
 main の push は、同じ tree と兄弟 SHA が PR で通っていれば重い job を省く。
-文書だけの変更では実行しない（VerificationRecordTests が読む検証記録は除く）。
+PR の `Required CI` は文書だけの変更でも結果を返す。対象の文書だけなら macOS のジョブを省き、VerificationRecordTests が読む検証記録を変更した場合は通常の試験を実行する。
 Xcode 27 で Debug のアプリと app-hosted tests をビルドし、macOS 27 で試験する。
 別の job では同じビルド成果物と Xcode 27 の XCTest ランタイムを macOS 26 へ運び、
 再コンパイルせず試験する。Xcode 27 は 2 shard、macOS 26 は 3 shard に分ける。
