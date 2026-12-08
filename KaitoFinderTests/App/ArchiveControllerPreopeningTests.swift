@@ -336,9 +336,18 @@ nonisolated final class ArchiveControllerPreopeningTests: XCTestCase {
         XCTAssertEqual(document.lockedURL, archive)
         XCTAssertNil(document.session)
         let window = try XCTUnwrap(document.windowControllers.first as? ArchiveWindowController)
-        XCTAssertEqual(window.unlockButton.keyEquivalent, "\r")
+        let documentWindow = try XCTUnwrap(window.window)
+        // AppKit can temporarily clear the default button's key equivalent as focus changes.
+        let defaultButton = try XCTUnwrap(documentWindow.defaultButtonCell?.controlView as? NSButton)
+        XCTAssertTrue(defaultButton === window.unlockButton)
         XCTAssertTrue(window.outlineView.enclosingScrollView?.isHidden ?? false)
         XCTAssertEqual(ReaderOptions.kaitoFinderOpenCount.withLock { $0 } - before, 1)
+        defaultButton.performClick(nil)
+        try await waitUntil { window.passwordPrompt?.alert.window.sheetParent === documentWindow }
+        let prompt = try XCTUnwrap(window.passwordPrompt)
+        documentWindow.endSheet(prompt.alert.window, returnCode: .alertSecondButtonReturn)
+        await window.unlockTask?.value
+        XCTAssertTrue(document.isPasswordLocked)
     }
 
     @MainActor func testAdoptedOptionsFollowDocumentsOwnPreferences() async throws {

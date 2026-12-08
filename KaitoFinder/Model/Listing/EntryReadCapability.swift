@@ -59,7 +59,7 @@ nonisolated struct EntryReadCapability: Sendable {
         "-lz4-", "-lz5-", "-lzs-", "-pm0-"
     ]
     private static let supportedCABMethods: Set<String> = [
-        "cab (stored)", "cab (MSZIP)", "cab (LZX)"
+        "cab (stored)", "cab (MSZIP)", "cab (Quantum)", "cab (LZX)"
     ]
     private static let supportedXARMethods: Set<String> = [
         "xar (stored)", "xar (zlib)", "xar (bzip2)", "xar (lzma)", "xar (xz)"
