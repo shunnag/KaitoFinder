@@ -1,13 +1,13 @@
 # KaitoFinder の対応形式
 
-対象: KaitoFinder 0.12.0 / KaitoKit 0.24.0 / GyoshukuKit 0.20.0。
+対象: KaitoFinder 0.13.0 / KaitoKit 0.25.0 / GyoshukuKit 0.20.0。
 [README](../README.md)、[利用ガイド](user-guide.md)、[制限](limitations.md)へ戻れます。
 
 ## 開ける形式
 
 - ZIP / ZIP64、7z、RAR 1.3 / 1.4 / RAR4 / RAR5、LHA / LZH
 - StuffIt (`.sit` / `.sea`)、StuffIt X (`.sitx`)
-- tar、cpio（`.cpgz` / 圧縮 `.cpio.*` を含む）、ar (`.deb`)、ISO 9660（BIN/CUE `.cue`、`.mdf` を含む）、xar (`.pkg`)、CAB、RPM
+- tar、cpio（`.cpgz` / 圧縮 `.cpio.*` を含む）、ar (`.deb`)、ISO 9660（BIN/CUE `.cue`、`.mdf` を含む）、xar (`.pkg`)、CAB（非圧縮・MSZIP・Quantum・LZX）、RPM
 - Apple Archive (`.aar` / `.yaa`)、Electron ASAR (`.asar`)
 - Apple Disk Image (`.dmg`)、UDF (`.udf`)、WIM (`.wim` / `.swm`)、Compound File（`.msi` など）、CHM (`.chm`)、ARJ (`.arj`)
 - MacBinary (`.bin`)、AppleSingle (`.as`)、BinHex (`.hqx`)
@@ -102,7 +102,7 @@ tar.gz・tar.bz2・tar.xz は対応する区切りごとに編集する。ほか
 
 - ZIP / ZIP64, 7z, RAR 1.3 / 1.4 / RAR4 / RAR5, LHA / LZH
 - StuffIt (`.sit` / `.sea`), StuffIt X (`.sitx`)
-- tar, cpio (including `.cpgz` and compressed `.cpio.*`), ar (`.deb`), ISO 9660 (including BIN/CUE `.cue` and `.mdf`), xar (`.pkg`), CAB, RPM
+- tar, cpio (including `.cpgz` and compressed `.cpio.*`), ar (`.deb`), ISO 9660 (including BIN/CUE `.cue` and `.mdf`), xar (`.pkg`), CAB (uncompressed, MSZIP, Quantum, LZX), RPM
 - Apple Archive (`.aar` / `.yaa`), Electron ASAR (`.asar`)
 - Apple Disk Image (`.dmg`), UDF (`.udf`), WIM (`.wim` / `.swm`), Compound File (`.msi` and others), CHM (`.chm`), ARJ (`.arj`)
 - MacBinary (`.bin`), AppleSingle (`.as`), BinHex (`.hqx`)

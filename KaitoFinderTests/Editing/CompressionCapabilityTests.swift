@@ -273,6 +273,13 @@ nonisolated final class CompressionCapabilityTests: XCTestCase {
             digest: "d0dd5cef8544d91daf6d6c95eef8f291822e0b6c91050bedca706e72977d1023")
     }
 
+    @MainActor func testQuantumCabinetCanBePreviewedAndOpened() async throws {
+        // second.txt starts with a match into the preceding Quantum frame.
+        try await assertPreview("container/cab-quantum.cab", method: "cab (Quantum)",
+            digest: "5e01d7a18db038714fcbb6de5708f3f3c36ef61c206c72ce5dd91c149ecc910c",
+            entryName: "second.txt", format: .cab)
+    }
+
     func testZstandardTarWithLeadingSkippableFrameSupportsCompressedRewrite() throws {
         let directory = try ArchiveTestDirectory()
         let archive = directory.url.appendingPathComponent("archive.tar.zst")
