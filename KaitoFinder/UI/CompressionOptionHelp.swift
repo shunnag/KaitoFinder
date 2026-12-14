@@ -73,6 +73,6 @@ enum CompressionOptionHelp {
         String(localized: "自動の並列数を、低電力モードや高温時に減らすかどうかを決めます。圧縮と展開の両方に使います。", bundle: bundle)
     }
     static func speed(bundle: Bundle = .main) -> String {
-        String(localized: "ZIPのXZ・Zstandard、7zのLZMA2、単体の.xz・.lzで、データを細かく分けて並列に圧縮します。サイズはわずかに大きくなります。", bundle: bundle)
+        String(localized: "Deflate、Zstandard、LZFSEなどで、データを細かく分けて並列に圧縮します。繰り返しの多いデータでは、圧縮後のサイズが大幅に増える場合があります。", bundle: bundle)
     }
 }

@@ -14,8 +14,8 @@ KaitoFinder は「一覧のできる圧縮ソフト」ではなく、**名前空
 
 ## バージョン
 
-KaitoFinder 0.13.0（build 29）、KaitoKit 0.25.0、GyoshukuKit 0.20.0、Sparkle 2.10.1。
-同梱版と変更点は[0.13.0 のリリースノート](releases/0.13.0.md)を参照。
+KaitoFinder 0.14.0（build 30）、KaitoKit 0.26.0、GyoshukuKit 0.21.0、Sparkle 2.10.1。
+同梱版と変更点は[0.14.0 のリリースノート](releases/0.14.0.md)を参照。
 
 ## 配布
 
@@ -59,6 +59,7 @@ xcodebuild -project KaitoFinder.xcodeproj -scheme KaitoFinder -destination 'plat
 全件・スキップ・実書庫・性能の結果をまとめ、[圧縮形式の追加計画](compression-roadmap.md)に
 読み取り・書き込みの不足と追加時の検証条件を記す。
 ZIP 20/95 の追加と暗号化入力の効率化は [追加検証](verification/2026-09-18-zip-methods.md)を参照。
+圧縮・展開の比較には [コーデック別の計測手順と実験台帳](verification/codec-speed-20261214/README.md)を使う。
 
 アプリの「ファイル > 開く…」、または実行ファイルへのアーカイブのパス引数で開く。
 テストはアーカイブを実際に生成し、参照実装（`unzip`、`7zz`、`ditto`、`bsdtar`）と
@@ -92,7 +93,7 @@ PR と push は 26 言語の描画検査を 6 言語、7z の凍結行列を代�
 
 ## アーカイブ処理の技術詳細
 
-利用者向け文書から分離した実装上の補足。0.13.0 時点の挙動と設計の前提を保持する。
+利用者向け文書から分離した実装上の補足。0.14.0 時点の挙動と設計の前提を保持する。
 
 ### 読み取りと形式の補足
 

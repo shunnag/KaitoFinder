@@ -5636,163 +5636,163 @@
         }
       }
     },
-    "ZIPのXZ・Zstandard、7zのLZMA2、単体の.xz・.lzで、データを細かく分けて並列に圧縮します。サイズはわずかに大きくなります。" : {
+    "Deflate、Zstandard、LZFSEなどで、データを細かく分けて並列に圧縮します。繰り返しの多いデータでは、圧縮後のサイズが大幅に増える場合があります。" : {
       "extractionState" : "manual",
       "localizations" : {
         "cs" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "U XZ a Zstandard v ZIP, LZMA2 v 7z a samostatných souborů .xz a .lz dělí data na menší části pro paralelní kompresi. Velikost mírně vzroste."
+            "value" : "U metod jako Deflate, Zstandard a LZFSE se data dělí na menší části pro paralelní kompresi. U opakujících se dat může být archiv výrazně větší."
           }
         },
         "da" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Opdeler data i mindre dele til parallel komprimering med XZ og Zstandard i ZIP, LZMA2 i 7z og enkeltstående .xz og .lz. Størrelsen øges lidt."
+            "value" : "Deler data i mindre dele til parallel komprimering med bl.a. Deflate, Zstandard og LZFSE. Mange gentagelser kan give betydeligt større arkiver."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Teilt Daten für parallele Komprimierung in kleinere Teile auf: bei XZ und Zstandard in ZIP, LZMA2 in 7z sowie einzelnen .xz- und .lz-Dateien. Die Dateien werden etwas größer."
+            "value" : "Teilt Daten etwa bei Deflate, Zstandard und LZFSE für die parallele Komprimierung in kleinere Blöcke auf. Bei vielen Wiederholungen können Archive deutlich größer werden."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Splits data into smaller pieces for parallel compression with ZIP XZ and Zstandard, 7z LZMA2, and standalone .xz and .lz. Archives become slightly larger."
+            "value" : "Splits data into smaller pieces for parallel compression with methods such as Deflate, Zstandard, and LZFSE. Highly repetitive data can produce much larger archives."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Divide los datos en partes más pequeñas para comprimir en paralelo con XZ y Zstandard en ZIP, LZMA2 en 7z y archivos .xz y .lz independientes. El tamaño aumenta ligeramente."
+            "value" : "Divide los datos en partes más pequeñas para comprimirlas en paralelo con métodos como Deflate, Zstandard y LZFSE. Si los datos se repiten mucho, el archivo comprimido puede ser mucho más grande."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Jakaa tiedot pienempiin osiin rinnakkaista pakkausta varten ZIPin XZ- ja Zstandard-menetelmissä, 7z:n LZMA2:ssa sekä erillisissä .xz- ja .lz-tiedostoissa. Koko kasvaa hieman."
+            "value" : "Jakaa tiedot pienempiin osiin rinnakkaista pakkausta varten esimerkiksi Deflate-, Zstandard- ja LZFSE-menetelmissä. Jos tiedoissa on paljon toistoa, arkisto voi kasvaa huomattavasti."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Découpe les données en petites parties pour une compression en parallèle avec XZ et Zstandard dans ZIP, LZMA2 dans 7z et les fichiers .xz et .lz seuls. Les archives sont légèrement plus volumineuses."
+            "value" : "Divise les données en blocs plus petits pour les compresser en parallèle avec des méthodes comme Deflate, Zstandard et LZFSE. Les archives peuvent être nettement plus volumineuses si les données sont très répétitives."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ZIP के XZ और Zstandard, 7z के LZMA2 तथा अलग .xz और .lz फ़ाइलों में डेटा को छोटे भागों में बाँटकर समानांतर कंप्रेशन करता है। आकार थोड़ा बढ़ता है।"
+            "value" : "Deflate, Zstandard और LZFSE जैसी विधियों में डेटा को छोटे हिस्सों में बाँटकर समानांतर रूप से संपीड़ित करता है। बार-बार दोहराए जाने वाले डेटा से आर्काइव का आकार काफ़ी बढ़ सकता है।"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Membagi data menjadi bagian lebih kecil untuk kompresi paralel dengan XZ dan Zstandard di ZIP, LZMA2 di 7z, serta .xz dan .lz mandiri. Ukuran sedikit bertambah."
+            "value" : "Membagi data menjadi bagian yang lebih kecil untuk kompresi paralel dengan metode seperti Deflate, Zstandard, dan LZFSE. Data yang sangat berulang dapat menghasilkan arsip yang jauh lebih besar."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Divide i dati in parti più piccole per comprimerli in parallelo con XZ e Zstandard in ZIP, LZMA2 in 7z e file .xz e .lz singoli. Le dimensioni aumentano leggermente."
+            "value" : "Suddivide i dati in parti più piccole per comprimerle in parallelo con metodi come Deflate, Zstandard e LZFSE. Se i dati sono molto ripetitivi, gli archivi possono essere molto più grandi."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ZIPのXZ・Zstandard、7zのLZMA2、単体の.xz・.lzで、データを細かく分けて並列に圧縮します。サイズはわずかに大きくなります。"
+            "value" : "Deflate、Zstandard、LZFSEなどで、データを細かく分けて並列に圧縮します。繰り返しの多いデータでは、圧縮後のサイズが大幅に増える場合があります。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ZIP의 XZ 및 Zstandard, 7z의 LZMA2, 단독 .xz 및 .lz 파일에서 데이터를 잘게 나눠 병렬로 압축합니다. 크기는 약간 커집니다."
+            "value" : "Deflate, Zstandard, LZFSE 등의 방식에서 데이터를 작은 단위로 나누어 병렬로 압축합니다. 반복이 많은 데이터는 압축 후 크기가 크게 늘어날 수 있습니다."
           }
         },
         "ms" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Membahagi data kepada bahagian kecil untuk pemampatan selari dengan XZ dan Zstandard dalam ZIP, LZMA2 dalam 7z, serta .xz dan .lz berasingan. Saiz bertambah sedikit."
+            "value" : "Membahagikan data kepada bahagian yang lebih kecil untuk pemampatan selari dengan kaedah seperti Deflate, Zstandard dan LZFSE. Data yang banyak berulang boleh menghasilkan arkib yang jauh lebih besar."
           }
         },
         "nb" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Deler data i mindre deler for parallell komprimering med XZ og Zstandard i ZIP, LZMA2 i 7z og enkeltstående .xz og .lz. Størrelsen øker litt."
+            "value" : "Deler data i mindre deler for parallell komprimering med metoder som Deflate, Zstandard og LZFSE. Mange gjentakelser i dataene kan gi betydelig større arkiver."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Splitst gegevens in kleinere delen voor parallelle compressie met XZ en Zstandard in ZIP, LZMA2 in 7z en losse .xz- en .lz-bestanden. De grootte neemt iets toe."
+            "value" : "Splitst gegevens in kleinere delen voor parallelle compressie met methoden als Deflate, Zstandard en LZFSE. Bij veel herhalingen kan het archief aanzienlijk groter worden."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "W przypadku XZ i Zstandard w ZIP, LZMA2 w 7z oraz osobnych plików .xz i .lz dzieli dane na mniejsze części do kompresji równoległej. Rozmiar nieznacznie wzrasta."
+            "value" : "Dzieli dane na mniejsze części do równoległej kompresji metodami takimi jak Deflate, Zstandard i LZFSE. W przypadku wielu powtórzeń archiwa mogą być znacznie większe."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Divide os dados em partes menores para compressão paralela com XZ e Zstandard em ZIP, LZMA2 em 7z e arquivos .xz e .lz avulsos. O tamanho aumenta ligeiramente."
+            "value" : "Divide os dados em partes menores para compactá-las em paralelo com métodos como Deflate, Zstandard e LZFSE. Dados muito repetitivos podem gerar arquivos compactados bem maiores."
           }
         },
         "pt-PT" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Divide os dados em partes menores para compressão paralela com XZ e Zstandard em ZIP, LZMA2 em 7z e ficheiros .xz e .lz individuais. O tamanho aumenta ligeiramente."
+            "value" : "Divide os dados em partes mais pequenas para as comprimir em paralelo com métodos como Deflate, Zstandard e LZFSE. Os dados muito repetitivos podem originar ficheiros comprimidos muito maiores."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Разбивает данные на мелкие части для параллельного сжатия: XZ и Zstandard в ZIP, LZMA2 в 7z, отдельные файлы .xz и .lz. Размер немного увеличивается."
+            "value" : "Делит данные на небольшие части для параллельного сжатия такими методами, как Deflate, Zstandard и LZFSE. При большом количестве повторов размер архива может значительно увеличиться."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Delar data i mindre delar för parallell komprimering med XZ och Zstandard i ZIP, LZMA2 i 7z och fristående .xz och .lz. Storleken ökar något."
+            "value" : "Delar upp data i mindre delar för parallell komprimering med metoder som Deflate, Zstandard och LZFSE. Många upprepningar kan ge betydligt större arkiv."
           }
         },
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "แบ่งข้อมูลเป็นส่วนเล็กลงเพื่อบีบอัดแบบขนานด้วย XZ และ Zstandard ใน ZIP, LZMA2 ใน 7z และไฟล์ .xz กับ .lz เดี่ยว ขนาดจะเพิ่มขึ้นเล็กน้อย"
+            "value" : "แบ่งข้อมูลเป็นส่วนย่อยเพื่อบีบอัดแบบขนานด้วยวิธีต่าง ๆ เช่น Deflate, Zstandard และ LZFSE หากข้อมูลซ้ำกันมาก ขนาดไฟล์หลังบีบอัดอาจเพิ่มขึ้นอย่างมาก"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ZIP’in XZ ve Zstandard yöntemlerinde, 7z’nin LZMA2 yönteminde ve tek .xz ile .lz dosyalarında verileri küçük parçalara bölerek paralel sıkıştırır. Boyut biraz artar."
+            "value" : "Deflate, Zstandard ve LZFSE gibi yöntemlerle paralel sıkıştırma için verileri küçük parçalara böler. Çok fazla tekrar içeren verilerde arşiv boyutu önemli ölçüde artabilir."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ділить дані на менші частини для паралельного стиснення: XZ і Zstandard у ZIP, LZMA2 у 7z, окремі файли .xz і .lz. Розмір трохи збільшується."
+            "value" : "Ділить дані на менші частини для паралельного стиснення такими методами, як Deflate, Zstandard і LZFSE. Якщо в даних багато повторів, розмір архіву може значно зрости."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chia dữ liệu thành các phần nhỏ hơn để nén song song với XZ và Zstandard trong ZIP, LZMA2 trong 7z và các tệp .xz, .lz riêng lẻ. Kích thước tăng nhẹ."
+            "value" : "Chia dữ liệu thành các phần nhỏ hơn để nén song song bằng các phương pháp như Deflate, Zstandard và LZFSE. Dữ liệu lặp lại nhiều có thể làm tăng đáng kể kích thước tệp nén."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在ZIP的XZ和Zstandard、7z的LZMA2以及单独的.xz和.lz中，将数据细分后并行压缩。文件大小会略有增加。"
+            "value" : "使用 Deflate、Zstandard、LZFSE 等方式时，将数据分成更小的块并行压缩。对于重复内容较多的数据，压缩后的文件可能会大很多。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在ZIP的XZ和Zstandard、7z的LZMA2以及單獨的.xz和.lz中，將資料細分後平行壓縮。檔案大小會略有增加。"
+            "value" : "使用 Deflate、Zstandard、LZFSE 等方式時，將資料分成更小的區塊並行壓縮。若資料有大量重複內容，壓縮後的檔案可能會大很多。"
           }
         }
       }
@@ -6924,163 +6924,163 @@
         }
       }
     },
-    "速さを優先する（圧縮率がわずかに下がります）" : {
+    "速さを優先する（サイズが増える場合あり）" : {
       "extractionState" : "manual",
       "localizations" : {
         "cs" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Upřednostnit rychlost (mírně větší archivy)"
+            "value" : "Upřednostnit rychlost (archivy mohou být větší)"
           }
         },
         "da" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Prioriter hastighed (lidt lavere komprimeringsgrad)"
+            "value" : "Prioriter hastighed (kan give større arkiver)"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Geschwindigkeit bevorzugen (etwas größere Archive)"
+            "value" : "Geschwindigkeit bevorzugen (evtl. größere Archive)"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Prefer speed (slightly larger archives)"
+            "value" : "Prefer speed (archives may be larger)"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Priorizar la velocidad (archivos comprimidos ligeramente más grandes)"
+            "value" : "Priorizar velocidad (puede aumentar el tamaño)"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Suosi nopeutta (hieman suuremmat arkistot)"
+            "value" : "Suosi nopeutta (arkistot voivat kasvaa)"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Privilégier la vitesse (archives légèrement plus volumineuses)"
+            "value" : "Privilégier la vitesse (archives parfois plus grandes)"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "गति को प्राथमिकता दें (थोड़े बड़े आर्काइव)"
+            "value" : "गति को प्राथमिकता दें (आकार बढ़ सकता है)"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Utamakan kecepatan (arsip sedikit lebih besar)"
+            "value" : "Utamakan kecepatan (arsip bisa lebih besar)"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Preferisci la velocità (archivi leggermente più grandi)"
+            "value" : "Preferisci velocità (archivi talvolta più grandi)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "速さを優先する（圧縮率がわずかに下がります）"
+            "value" : "速さを優先する（サイズが増える場合あり）"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "속도 우선 (아카이브가 약간 커집니다)"
+            "value" : "속도 우선(크기가 커질 수 있음)"
           }
         },
         "ms" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Utamakan kelajuan (arkib sedikit lebih besar)"
+            "value" : "Utamakan kelajuan (saiz arkib mungkin meningkat)"
           }
         },
         "nb" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Prioriter hastighet (litt større arkiver)"
+            "value" : "Prioriter hastighet (kan gi større arkiver)"
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Voorkeur voor snelheid (iets grotere archieven)"
+            "value" : "Geef voorrang aan snelheid (mogelijk grotere archieven)"
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Priorytet szybkości (nieco większe archiwa)"
+            "value" : "Preferuj szybkość (archiwa mogą być większe)"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Priorizar velocidade (arquivos comprimidos um pouco maiores)"
+            "value" : "Priorizar velocidade (o tamanho pode aumentar)"
           }
         },
         "pt-PT" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dar prioridade à velocidade (arquivos ligeiramente maiores)"
+            "value" : "Priorizar a velocidade (o tamanho pode aumentar)"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Предпочитать скорость (архивы немного больше)"
+            "value" : "Приоритет скорости (размер может увеличиться)"
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Prioritera hastighet (något större arkiv)"
+            "value" : "Prioritera hastighet (kan ge större arkiv)"
           }
         },
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ให้ความสำคัญกับความเร็ว (ที่เก็บถาวรใหญ่ขึ้นเล็กน้อย)"
+            "value" : "เน้นความเร็ว (ขนาดอาจเพิ่มขึ้น)"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hıza öncelik ver (biraz daha büyük arşivler)"
+            "value" : "Hıza öncelik ver (boyut artabilir)"
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Надавати перевагу швидкості (трохи більші архіви)"
+            "value" : "Пріоритет швидкості (розмір може зрости)"
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ưu tiên tốc độ (tệp lưu trữ lớn hơn một chút)"
+            "value" : "Ưu tiên tốc độ (kích thước có thể tăng)"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "优先速度（归档略大）"
+            "value" : "优先考虑速度（文件可能更大）"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "優先速度（封存檔稍大）"
+            "value" : "優先考量速度（檔案可能較大）"
           }
         }
       }

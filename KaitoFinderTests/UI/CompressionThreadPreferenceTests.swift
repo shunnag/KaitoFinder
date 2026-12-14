@@ -85,7 +85,7 @@ nonisolated final class CompressionThreadPreferenceTests: XCTestCase {
     func testSpeedCatalogHasSettingsTranslations() throws {
         let catalog = try LocalizationAcceptance.catalog()
         for (key, english) in [
-            ("速さを優先する（圧縮率がわずかに下がります）", "Prefer speed (slightly larger archives)"),
+            ("速さを優先する（サイズが増える場合あり）", "Prefer speed (archives may be larger)"),
             ("コア数の多いMacで、対応する圧縮方式の処理を速めます。", "Speeds up supported compression methods on Macs with many cores.")
         ] {
             let entry = try XCTUnwrap(catalog.strings[key])

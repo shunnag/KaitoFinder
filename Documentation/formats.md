@@ -1,6 +1,6 @@
 # KaitoFinder の対応形式
 
-対象: KaitoFinder 0.13.0 / KaitoKit 0.25.0 / GyoshukuKit 0.20.0。
+対象: KaitoFinder 0.14.0 / KaitoKit 0.26.0 / GyoshukuKit 0.21.0。
 [README](../README.md)、[利用ガイド](user-guide.md)、[制限](limitations.md)へ戻れます。
 
 ## 開ける形式
