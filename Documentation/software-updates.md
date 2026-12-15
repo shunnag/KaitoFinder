@@ -1,6 +1,6 @@
 # 自動更新と配布
 
-Sparkle 2.10.1 を Swift Package Manager で組み込む。解決した版は
+Sparkle 2.11.0 を Swift Package Manager で組み込む。解決した版は
 `KaitoFinder.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` に記録する。
 アプリは従来どおり sandbox なし、Release は hardened runtime を有効にする。
 Sparkle のライセンスはアプリの `Sparkle-LICENSE.txt` に同梱する。
@@ -36,10 +36,19 @@ GitHub の `releases/latest` はリリース対象コミットの `created_at` �
 
 アプリには HTTPS のフィードURLと Ed25519 公開鍵が必要。
 `SURequireSignedFeed` と `SUVerifyUpdateBeforeExtraction` を有効にし、更新情報とダウンロードした書庫を検証する。
+`SURequireFeedBundleIdentifier` も有効にし、署名済みでもアプリの識別子がないフィードや別アプリのフィードは受け付けない。
+Sparkle 2.11.0 の `generate_appcast` は署名付きフィードの `channel` 直下に
+`<sparkle:bundleIdentifier>com.shunnag.KaitoFinder</sparkle:bundleIdentifier>` を生成する。
+
+**0.14.0 からの移行**：0.14.0 のフィードには識別子がなく、新設定のアプリでは更新確認が失敗する。
+0.14.1 以降は識別子を含む署名付き `appcast.xml` を ZIP と一緒に公開してから新ビルドを配布する。署名済み XML を直接編集しない。
+旧版の Sparkle 2.10.1 も新しいフィードを読める。`--previous-appcast` に限り識別子のない旧形式を許可し、
+識別子がある場合は前回分も一致を確認する。
 
 Sparkle ライブラリを更新するときは、公式タグが指すコミットと `Package.resolved` を照合し、
 配布元のタグ・コミットの署名と SPM 用 ZIP に付属する署名の有無を確認する。署名があれば検証し、
 確認結果をリリースの検証記録に残す。公式 ZIP の SHA-256 も、そのタグの `Package.swift` の checksum と照合する。
+[2.11.0 の検証記録](verification/2026-12-15-sparkle-2.11.0.md)を参照。
 
 この Mac では、Sparkle の `generate_keys --account com.shunnag.KaitoFinder` で専用の鍵を作成済み。
 秘密鍵はログインキーチェーンにあり、リポジトリや更新ファイルには含めない。
@@ -67,7 +76,7 @@ python3 Tools/prepare_update.py \
 
 バージョンとパスは例。`--notes` と `--previous-appcast` は省略可能。初回リリースでは前回フィードの指定を省く。`--sparkle-bin` は実際に依存解決した DerivedData の場所に合わせる。
 このツールはコード署名・Gatekeeper・staple・公開鍵の一致を検査し、Sparkle 公式の `generate_appcast` で
-署名付きZIPとフィードを生成する。最後に双方の署名、URL、サイズ、ビルド番号を再検証する。
+署名付きZIPとフィードを生成する。最後に双方の署名、フィードの識別子、URL、サイズ、ビルド番号を再検証する。
 生成と検証は出力先と同じ親ディレクトリの一時フォルダで行い、成功した一式だけを出力先へ確定する。
 途中のエラーや通常の中断では一時フォルダを削除するため、同じ出力先で再実行できる。
 既存の出力先は、シンボリックリンクや作成中に別の処理が作った空フォルダを含めて上書きしない。
@@ -160,7 +169,9 @@ python3 Tools/verify_software_updates.py \
 ```
 
 `--test-only` の生成物は配布しない。検証は一時 bundle と loopback HTTP サーバーだけを使い、
-実 Sparkle の `checkForUpdateInformation` で新しい版・同じ版・改変フィードを調べる。
+実 Sparkle の `checkForUpdateInformation` で新しい版・同じ版・改変フィード・識別子の不一致を調べる。
+不一致の検証では署名済みフィードを変えず、検証用ホストの識別子を変える。
+`SUDefaultsDomain` は毎回 UUID を含む検証専用の値にし、製品の設定とは分離する。
 インストールは行わない。製品のURL要件は HTTPS のままで、HTTP は一時テスト bundle にだけ設定する。
 Developer ID・notarization を含む実配布環境での最終インストール検証は、上記の配布手順で別途行う。
 
@@ -176,6 +187,7 @@ python3 Tools/verify_update_installation.py \
 `--identity` は使用する既存のDeveloper ID証明書に置き換える。
 入力のReleaseは読み取り専用とし、UUID付きの検証コピーを作って署名する。
 コピーはファイル関連付け・Servicesを登録せず、専用の設定ドメインを使う。
+生成したフィードの識別子は製品ではなく検証コピーの識別子と照合する。
 署名付きloopbackフィードで、手動更新と再起動、自動取得後の終了時インストール、
 改変ZIPの署名エラーと旧アプリの保持を確認する。
 置き換え後は全ファイル・シンボリックリンク・パーミッションとコード署名を照合し、

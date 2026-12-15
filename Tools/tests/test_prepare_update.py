@@ -26,7 +26,9 @@ class PreparationTests(unittest.TestCase):
             plistlib.dump({'CFBundleIdentifier': 'com.shunnag.KaitoFinder', 'CFBundleShortVersionString': '1.2.3',
                           'CFBundleVersion': '42', 'SUFeedURL': prepare_update.FEED,
                           'SURequireSignedFeed': True, 'SUVerifyUpdateBeforeExtraction': True,
+                          'SURequireFeedBundleIdentifier': True,
                           'SUPublicEDKey': 'test-public-key'}, target)
+        self.feed_identifiers = ['com.shunnag.KaitoFinder']
         self.tools = self.root / 'tools'
         self.tools.mkdir()
         self.output = self.root / 'updates'
@@ -56,7 +58,10 @@ class PreparationTests(unittest.TestCase):
             archive, = directory.glob('*.zip')
             prefix = command[command.index('--download-url-prefix') + 1]
             rss = ET.Element('rss')
-            item = ET.SubElement(ET.SubElement(rss, 'channel'), 'item')
+            channel = ET.SubElement(rss, 'channel')
+            for identifier in self.feed_identifiers:
+                ET.SubElement(channel, prepare_update.SPARKLE + 'bundleIdentifier').text = identifier
+            item = ET.SubElement(channel, 'item')
             ET.SubElement(item, prepare_update.SPARKLE + 'version').text = '42'
             ET.SubElement(item, 'enclosure', {'url': prefix + archive.name, 'length': str(archive.stat().st_size),
                                             prepare_update.SPARKLE + 'edSignature': 'mock-signature'})
@@ -95,7 +100,56 @@ class PreparationTests(unittest.TestCase):
         ET.ElementTree(rss).write(feed)
         return feed
 
-    def test_previous_appcast_accepts_increased_build_and_same_marketing_version(self):
+    def test_requires_all_verification_settings_before_any_tool(self):
+        path = self.app / 'Contents/Info.plist'
+        valid = plistlib.loads(path.read_bytes())
+        for setting in ['SURequireSignedFeed', 'SUVerifyUpdateBeforeExtraction', 'SURequireFeedBundleIdentifier']:
+            for value in [None, False, 'true']:
+                with self.subTest(setting=setting, value=value):
+                    info = valid.copy()
+                    if value is None:
+                        del info[setting]
+                    else:
+                        info[setting] = value
+                    path.write_bytes(plistlib.dumps(info))
+                    with self.assertRaisesRegex(ValueError, setting):
+                        self.prepare()
+                    self.assertEqual(self.visibility, [])
+                    self.assertFalse(self.output.exists())
+
+    def test_generated_appcast_requires_one_matching_channel_identifier(self):
+        expected = 'com.shunnag.KaitoFinder'
+        for identifiers in [[], [''], ['com.example.Other'], [expected, expected], [expected, 'com.example.Other']]:
+            with self.subTest(identifiers=identifiers):
+                self.feed_identifiers = identifiers
+                with self.assertRaisesRegex(ValueError, 'sparkle:bundleIdentifier'):
+                    self.prepare()
+                self.assertFalse(self.output.exists())
+                self.assert_no_staging()
+
+    def test_channel_identifier_must_be_namespaced_and_not_item_metadata(self):
+        path = self.previous_feed([('41', '1.2.3')])
+        tree = ET.parse(path)
+        expected = 'com.shunnag.KaitoFinder'
+        ET.SubElement(tree.find('channel'), 'bundleIdentifier').text = expected
+        ET.SubElement(tree.find('channel/item'), prepare_update.SPARKLE + 'bundleIdentifier').text = expected
+        tree.write(path)
+        with self.assertRaisesRegex(ValueError, 'sparkle:bundleIdentifier'):
+            prepare_update.appcast_channel(path, expected)
+
+    def test_previous_appcast_checks_identifier_when_present(self):
+        path = self.previous_feed([('41', '1.2.3')])
+        tree = ET.parse(path)
+        identifier = ET.SubElement(tree.find('channel'), prepare_update.SPARKLE + 'bundleIdentifier')
+        identifier.text = 'com.example.Other'
+        tree.write(path)
+        with self.assertRaisesRegex(ValueError, 'sparkle:bundleIdentifier'):
+            prepare_update.check_previous_appcast(path, '42', '1.2.3')
+        identifier.text = 'com.shunnag.KaitoFinder'
+        tree.write(path)
+        prepare_update.check_previous_appcast(path, '42', '1.2.3')
+
+    def test_previous_legacy_appcast_accepts_increased_build_and_same_marketing_version(self):
         previous = self.previous_feed([('9', '1.2.2'), ('41.0', '1.2.3')])
         archive, feed = prepare_update.prepare(self.app, self.tools, self.output, None, 'test-account',
                                                test_only=True, previous_appcast=previous)

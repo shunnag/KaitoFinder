@@ -14,8 +14,7 @@ KaitoFinder は「一覧のできる圧縮ソフト」ではなく、**名前空
 
 ## バージョン
 
-KaitoFinder 0.14.0（build 30）、KaitoKit 0.26.0、GyoshukuKit 0.21.0、Sparkle 2.10.1。
-同梱版と変更点は[0.14.0 のリリースノート](releases/0.14.0.md)を参照。
+[KaitoFinder 0.14.1（build 31）](releases/0.14.1.md) には KaitoKit 0.26.0、GyoshukuKit 0.21.0、[Sparkle 2.11.0](verification/2026-12-15-sparkle-2.11.0.md) を同梱。
 
 ## 配布
 
@@ -85,7 +84,7 @@ Xcode 27 で Debug のアプリと app-hosted tests をビルドし、macOS 27 �
 PR と push は 26 言語の描画検査を 6 言語、7z の凍結行列を代表の組だけで実行し、
 毎日の実行と手動実行では全件を実行する。
 兄弟 repo は main を取得し、転送先ではビルド時の SHA と
-ソース・DerivedData の絶対パスを照合する。Sparkle は `Package.resolved` の 2.10.1 を使う。
+ソース・DerivedData の絶対パスを照合する。Sparkle は `Package.resolved` の 2.11.0 を使う。
 
 実ドラッグの 3 class、`Tools/` の実 HID GUI driver、性能 probe、実際の自動更新、
 署名・notarization は Mac mini で検証する。CI との分担・ログの判定は
@@ -93,7 +92,7 @@ PR と push は 26 言語の描画検査を 6 言語、7z の凍結行列を代�
 
 ## アーカイブ処理の技術詳細
 
-利用者向け文書から分離した実装上の補足。0.14.0 時点の挙動と設計の前提を保持する。
+利用者向け文書から分離した実装上の補足。0.14.1 時点の挙動と設計の前提を保持する。
 
 ### 読み取りと形式の補足
 

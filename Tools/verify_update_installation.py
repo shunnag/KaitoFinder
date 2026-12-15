@@ -15,11 +15,11 @@ import threading
 import time
 import urllib.parse
 import uuid
-import xml.etree.ElementTree as ET
+
+from prepare_update import SPARKLE, appcast_channel, check_update_configuration
 
 
 PREFIX = 'com.shunnag.KaitoFinder.UpdateInstallVerification.'
-SPARKLE = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
 
 
 def run(*command, timeout=120):
@@ -80,10 +80,10 @@ def main():
         parser.error('Use a positive timeout and distinct cases')
     app = args.app.resolve(strict=True)
     app_info = info(app)
-    if app.name != 'KaitoFinder.app' or app_info.get('CFBundleIdentifier') != 'com.shunnag.KaitoFinder':
-        parser.error('Expected the real Release bundle as a read-only source')
-    if not app_info.get('SURequireSignedFeed') or not app_info.get('SUVerifyUpdateBeforeExtraction'):
-        parser.error('The source app must require signed feeds and pre-extraction verification')
+    try:
+        check_update_configuration(app, app_info)
+    except ValueError as error:
+        parser.error(str(error))
     sparkle = args.sparkle_bin.resolve(strict=True)
     sdk = (args.sparkle_framework or app.parent / 'Sparkle.framework').resolve(strict=True)
     if run(sparkle / 'generate_keys', '--account', args.account, '-p') != app_info.get('SUPublicEDKey'):
@@ -189,7 +189,7 @@ def main():
                 '--download-url-prefix', prefix, distribution)
             feed = distribution / 'appcast.xml'
             run(sparkle / 'sign_update', '--account', args.account, '--verify', feed)
-            item = ET.parse(feed).find('./channel/item')
+            item = appcast_channel(feed, identifier).find('item')
             check(item is not None and item.findtext(SPARKLE + 'version') == app_info['CFBundleVersion'], 'Wrong generated version')
             enclosure = item.find('enclosure')
             check(enclosure is not None and enclosure.get('url') == prefix + archive.name, 'Wrong download URL')

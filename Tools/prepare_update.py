@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 REPOSITORY = "https://github.com/shunnag/KaitoFinder"
 FEED = REPOSITORY + "/releases/latest/download/appcast.xml"
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+BUNDLE_IDENTIFIER = "com.shunnag.KaitoFinder"
 
 
 def run(*command):
@@ -44,9 +45,34 @@ def numeric_version(value):
     return parts + (0,) * (3 - len(parts))
 
 
+def check_update_configuration(app, info):
+    if info.get("CFBundleIdentifier") != BUNDLE_IDENTIFIER or app.name != "KaitoFinder.app":
+        raise ValueError("Expected the distribution KaitoFinder.app bundle.")
+    if info.get("SUFeedURL") != FEED:
+        raise ValueError("The app must use the configured HTTPS feed.")
+    for setting in ("SUVerifyUpdateBeforeExtraction", "SURequireSignedFeed", "SURequireFeedBundleIdentifier"):
+        if info.get(setting) is not True:
+            raise ValueError(f"The app must enable {setting}.")
+
+
+def appcast_channel(path, identifier, *, allow_legacy=False):
+    root = ET.parse(path).getroot()
+    channels = root.findall('channel')
+    if root.tag != 'rss' or len(channels) != 1:
+        raise ValueError("Expected one RSS appcast channel.")
+    channel = channels[0]
+    identifiers = channel.findall(SPARKLE + 'bundleIdentifier')
+    if not identifiers and allow_legacy:
+        return channel
+    if len(identifiers) != 1 or len(identifiers[0]) or (identifiers[0].text or '').strip() != identifier:
+        raise ValueError(f"Expected exactly one sparkle:bundleIdentifier matching {identifier} in the appcast channel.")
+    return channel
+
+
 def check_previous_appcast(path, build, version):
     items = []
-    for item in ET.parse(path).findall('./channel/item'):
+    channel = appcast_channel(path, BUNDLE_IDENTIFIER, allow_legacy=True)
+    for item in channel.findall('item'):
         enclosure = item.find('enclosure')
         def field(name):
             return item.findtext(SPARKLE + name) or (enclosure.get(SPARKLE + name) if enclosure is not None else None)
@@ -82,10 +108,7 @@ def prepare(app, tools, output, notes, account, test_only=False, previous_appcas
     version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
     if not re.fullmatch(r"\d+(?:\.\d+){1,2}", version) or not re.fullmatch(r"\d+(?:\.\d+){0,2}", build):
         raise ValueError("Use numeric marketing and build versions before preparing a release.")
-    if info.get("CFBundleIdentifier") != "com.shunnag.KaitoFinder" or app.name != "KaitoFinder.app":
-        raise ValueError("Expected the distribution KaitoFinder.app bundle.")
-    if info.get("SUFeedURL") != FEED or not info.get("SURequireSignedFeed") or not info.get("SUVerifyUpdateBeforeExtraction"):
-        raise ValueError("The app must use the configured HTTPS feed and require Sparkle signatures.")
+    check_update_configuration(app, info)
     if previous_appcast is not None:
         check_previous_appcast(previous_appcast, build, version)
     public_key = run(tools / "generate_keys", "--account", account, "-p")
@@ -112,7 +135,7 @@ def prepare(app, tools, output, notes, account, test_only=False, previous_appcas
             "--link", REPOSITORY, staging)
         feed = staging / "appcast.xml"
         run(tools / "sign_update", "--account", account, "--verify", feed)
-        item = ET.parse(feed).find("./channel/item")
+        item = appcast_channel(feed, info["CFBundleIdentifier"]).find("item")
         if item is None or item.findtext(SPARKLE + "version") != build:
             raise ValueError("The generated feed does not match the app's build version.")
         enclosure = item.find("enclosure")
@@ -133,7 +156,7 @@ def main():
     parser.add_argument("--notes", type=pathlib.Path, help="Release notes to embed in the signed feed")
     parser.add_argument("--previous-appcast", type=pathlib.Path,
                         help="Local previous feed; require a higher build and a nondecreasing marketing version")
-    parser.add_argument("--account", default="com.shunnag.KaitoFinder")
+    parser.add_argument("--account", default=BUNDLE_IDENTIFIER)
     parser.add_argument("--test-only", action="store_true", help="Allow a local ad-hoc build; never publish this output")
     args = parser.parse_args()
     try:
