@@ -141,6 +141,7 @@ gui-run "$work_dir" "$PWD/build/drive_standard_update_dialog" \
 0.12.0 (build 28) は 2026-12-02 に公開済み。[レビュー・署名・公開更新の検証記録](verification/2026-12-02-release-0.12.0.md)を参照。
 0.13.0 (build 29) は 2026-12-08 に公開済み。[CAB Quantum・署名・公開更新の検証記録](verification/2026-12-08-release-0.13.0.md)を参照。
 0.14.0 (build 30) は 2026-12-15 に公開済み。[圧縮・展開の高速化、署名・公開更新の検証記録](verification/2026-12-15-release-0.14.0.md)を参照。
+0.14.1 (build 31) は 2026-12-15 に公開済み。[Sparkle 2.11.0・フィード識別子・公開後の検証記録](verification/2026-12-15-release-0.14.1.md)を参照。
 
 ## ローカルの検証
 
