@@ -1,6 +1,6 @@
 # KaitoFinder 利用ガイド
 
-KaitoFinder 0.13.0 の操作と設定の詳しい説明です。
+KaitoFinder 0.14.0 の操作と設定の詳しい説明です。
 [はじめに・インストール](../README.md)、[対応形式](formats.md)、[制限](limitations.md)も参照してください。
 
 - [開く](#開く)
@@ -162,7 +162,7 @@ Finder の関連付けから書庫を開いた場合も、設定にかかわら�
   「低電力モードや高温時に並列数を減らす」「常にすべてのコアを使う」も選べます。高温時の削減は macOS が深刻または危険な温度状態を報告したときに行います。
   次に始める圧縮・展開・パスワード検証に適用します。圧縮の並列数を明示した場合、その圧縮とパスワード検証では電力設定による削減を行いません。
   展開は処理量や独立した項目の数に応じて並列化し、圧縮の並列数の指定とは別に電力設定を使います。
-- 「パフォーマンス › 速さを優先する（圧縮率がわずかに下がります）」は既定でオフです。オンにすると、ZIPのXZ・Zstandard、7z、単独のXZ・lzipなどで独立した圧縮片を増やし、コア数の多いMacで圧縮を速めます。
+- 「パフォーマンス › 速さを優先する（サイズが増える場合あり）」は既定でオフです。オンにすると、Deflate（ZIPのZipCryptoを除く）・Zstandard・LZFSE、ZIPのXZ、7z、単独のXZ・lzip・LZ4でデータを細かく分け、コア数の多いMacで並列圧縮を速めます。繰り返しの多いデータでは圧縮後のサイズが大幅に増えることがあります。
   一般的なテキストやバイナリでは出力サイズが約1〜7%増え、繰り返しの多いデータではさらに増えることがあります。tar.xz・tar.lzの圧縮片の幅は変わりません。
   次のアーカイブ作成・更新から反映され、開いているアーカイブにも適用します。同じ設定・入力での圧縮結果は、Macのコア構成や並列数に依存しません（暗号化で毎回変わる乱数などを除きます）。
 - 「一般 › 変更の書き込み:」の変更は、次に開くアーカイブから有効です。
@@ -189,7 +189,7 @@ Sparkle による自動更新に対応しています。「アップデート」
 
 ## English
 
-Detailed operations for KaitoFinder 0.13.0. See also [installation](../README.md#install), [formats](formats.md#english), and [limitations](limitations.md#english).
+Detailed operations for KaitoFinder 0.14.0. See also [installation](../README.md#install), [formats](formats.md#english), and [limitations](limitations.md#english).
 
 ### Open
 
@@ -306,7 +306,7 @@ When adding or creating, excluding `.DS_Store` is on by default; excluding all h
   Automatic (N) shows the current count under the selected power policy. Normally it uses all active logical CPUs, subject to physical memory in GiB and compression method memory limits.
 - Performance > Power usage: defaults to Reduce threads in Low Power Mode. You can also choose Reduce threads in Low Power Mode or when hot, or Always use all cores. The temperature option reduces threads when macOS reports serious or critical thermal pressure.
   This applies to the next compression, extraction, or password verification operation. An explicit compression thread count bypasses power-based reductions for compression and password verification. Extraction uses the power policy independently of the compression thread count, and runs in parallel when the workload and independent entries allow it.
-- Performance > Prefer speed (slightly larger archives) is off by default. Turning it on increases independent compression pieces for methods such as ZIP XZ / Zstandard, 7z, and standalone XZ / lzip, helping compression run faster on Macs with many cores.
+- Performance > Prefer speed (archives may be larger) is off by default. Turning it on splits data into smaller pieces for parallel compression on Macs with many cores. This applies to Deflate (except ZIP with ZipCrypto), Zstandard, LZFSE, ZIP XZ, 7z, and standalone XZ, lzip, and LZ4. Highly repetitive data can produce much larger archives.
   Output is typically about 1–7% larger for text and binary data, and can grow more for highly repetitive data. Compression piece sizes for tar.xz / tar.lz stay the same.
   It applies to the next archive creation or update, including writes to open archives. With the same settings and input, compression output is independent of the Mac's core configuration and thread count (apart from randomness such as encryption salts).
 - General > Write Changes: applies to archives opened after the setting changes.

@@ -594,7 +594,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
          softwareUpdater: any SoftwareUpdating = SoftwareUpdateController.shared, hardware: ArchiveHardware = .current) {
         self.bundle = bundle
         prefersSpeedCheckbox = NSButton(
-            checkboxWithTitle: String(localized: "速さを優先する（圧縮率がわずかに下がります）", bundle: bundle), target: nil, action: nil)
+            checkboxWithTitle: String(localized: "速さを優先する（サイズが増える場合あり）", bundle: bundle), target: nil, action: nil)
         prefersSpeedNote = NSTextField(wrappingLabelWithString:
             String(localized: "コア数の多いMacで、対応する圧縮方式の処理を速めます。", bundle: bundle))
         sevenZipSolidCheckbox = NSButton(checkboxWithTitle: String(localized: "ソリッド圧縮", bundle: bundle), target: nil, action: nil)
