@@ -27,6 +27,7 @@ nonisolated final class SoftwareUpdateTests: XCTestCase {
             "CFBundleVersion": "1", "CFBundleShortVersionString": "1.0", "CFBundlePackageType": "APPL",
             "SUFeedURL": "https://updates.example.invalid/appcast.xml",
             "SUPublicEDKey": Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey")!,
+            "SUVerifyUpdateBeforeExtraction": true, "SURequireSignedFeed": true, "SURequireFeedBundleIdentifier": true,
             "SUEnableAutomaticChecks": true, "SUAutomaticallyUpdate": false]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             .write(to: contents.appendingPathComponent("Info.plist"))
@@ -113,9 +114,25 @@ nonisolated final class SoftwareUpdateTests: XCTestCase {
         XCTAssertEqual(controller.automaticallyDownloadsUpdatesCheckbox.state, .off)
     }
 
+    @MainActor func testSignedFeedRequiresBundleIdentifierAndAllVerificationSettings() throws {
+        let valid = try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertTrue(SoftwareUpdateController.isConfigured(valid))
+        for setting in ["SUVerifyUpdateBeforeExtraction", "SURequireSignedFeed", "SURequireFeedBundleIdentifier"] {
+            var info = valid
+            info[setting] = nil
+            XCTAssertFalse(SoftwareUpdateController.isConfigured(info), setting)
+            info[setting] = false
+            XCTAssertFalse(SoftwareUpdateController.isConfigured(info), setting)
+        }
+        var info = valid
+        info["CFBundleIdentifier"] = nil
+        XCTAssertFalse(SoftwareUpdateController.isConfigured(info))
+        info["CFBundleIdentifier"] = ""
+        XCTAssertFalse(SoftwareUpdateController.isConfigured(info))
+    }
+
     @MainActor func testInvalidConfigurationDisablesUpdatingAndRequiresHTTPSAndAnEd25519Key() throws {
-        let valid: [String: Any] = ["SUFeedURL": "https://updates.example.invalid/appcast.xml",
-            "SUPublicEDKey": Data(repeating: 1, count: 32).base64EncodedString()]
+        let valid = try XCTUnwrap(Bundle.main.infoDictionary)
         XCTAssertTrue(SoftwareUpdateController.isConfigured(valid))
         for feed in ["", "http://updates.example.invalid/appcast.xml", "file:///tmp/feed.xml", "$(SPARKLE_FEED_URL)",
                      "https://user:password@updates.example.invalid/feed.xml"] {

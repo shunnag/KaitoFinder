@@ -42,6 +42,8 @@
 	<true/>
 	<key>SURequireSignedFeed</key>
 	<true/>
+	<key>SURequireFeedBundleIdentifier</key>
+	<true/>
 	<key>NSServices</key>
 	<array>
 		<dict>

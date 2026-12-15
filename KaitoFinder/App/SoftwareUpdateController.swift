@@ -37,7 +37,11 @@ final class SoftwareUpdateController: NSObject, SoftwareUpdating {
     }
 
     static func isConfigured(_ info: [String: Any]) -> Bool {
-        guard let feed = info["SUFeedURL"] as? String, let url = URL(string: feed),
+        guard let identifier = info["CFBundleIdentifier"] as? String, !identifier.isEmpty,
+              info["SUVerifyUpdateBeforeExtraction"] as? Bool == true,
+              info["SURequireSignedFeed"] as? Bool == true,
+              info["SURequireFeedBundleIdentifier"] as? Bool == true,
+              let feed = info["SUFeedURL"] as? String, let url = URL(string: feed),
               url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil,
               let key = info["SUPublicEDKey"] as? String, Data(base64Encoded: key)?.count == 32

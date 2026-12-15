@@ -17,12 +17,17 @@ import Sparkle
 
 @main struct ProbeMain {
     @MainActor static func main() throws {
-        guard CommandLine.arguments.count == 2, let bundle = Bundle(path: CommandLine.arguments[1]),
-              bundle.bundleIdentifier?.hasPrefix("com.shunnag.KaitoFinder.UpdateProbe.") == true else { exit(2) }
+        guard let identifier = Bundle.main.bundleIdentifier,
+              identifier.hasPrefix("com.shunnag.KaitoFinder.UpdateProbe."),
+              let hostURL = Bundle.main.url(forResource: "Host", withExtension: "bundle"),
+              let bundle = Bundle(url: hostURL),
+              bundle.object(forInfoDictionaryKey: "SUDefaultsDomain") as? String == identifier + ".Settings",
+              bundle.object(forInfoDictionaryKey: "SURequireFeedBundleIdentifier") as? Bool == true
+        else { exit(2) }
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         let probe = UpdateProbe()
-        let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle,
+        let updater = SPUUpdater(hostBundle: bundle, applicationBundle: .main,
             userDriver: SPUStandardUserDriver(hostBundle: bundle, delegate: nil), delegate: probe)
         try updater.start()
         updater.checkForUpdateInformation()
