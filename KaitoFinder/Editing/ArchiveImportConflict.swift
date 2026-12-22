@@ -102,9 +102,14 @@ nonisolated struct ArchiveImportSourceStamp: Sendable, Equatable {
     let hardLinkIdentity: [Int64]?
 
     init(_ url: URL) throws {
-        self.url = url
         var info = stat()
         guard lstat(url.path, &info) == 0 else { throw ExtractionFailure.system(errno) }
+        self.init(url, info: info)
+    }
+
+    /// 走査で取得済みの lstat の結果から作る。
+    init(_ url: URL, info: stat) {
+        self.url = url
         identity = Self.identity(info)
         switch info.st_mode & S_IFMT {
         case S_IFDIR: kind = .directory
@@ -235,13 +240,12 @@ extension ArchiveImportPlan {
         var batches: [[Item]] = [], stamps: [[ArchiveImportSourceStamp]] = []
         var candidates: [ArchiveConflictResolution.Candidate] = [], failures: [Failure] = []
         for url in urls {
-            let scanned = try build(urls: [url], folder: "", existing: [], progress: progress, options: options, format: format)
+            let scanned = try build(urls: [url], folder: "", existing: [], progress: progress, options: options, format: format,
+                                    recordsSourceStamps: true)
             failures.append(contentsOf: scanned.failures)
             guard let root = scanned.items.first else { continue }
-            let items = scanned.items.map {
-                Item(url: $0.url, path: target.isEmpty ? $0.path : target + "/" + $0.path, isDirectory: $0.isDirectory)
-            }
-            let identities = try items.map { try checkCancellation(progress); return try ArchiveImportSourceStamp($0.url) }
+            let items = scanned.items.map { $0.rebased(under: target) }
+            let identities = scanned.sourceStamps
             let first = identities[0]
             let info = ArchiveConflictItem(name: url.lastPathComponent, location: url.deletingLastPathComponent().path,
                 kind: first.kind, size: ArchiveConflictItem.totalSize(identities.filter { $0.kind != .directory }.map { $0.size }),

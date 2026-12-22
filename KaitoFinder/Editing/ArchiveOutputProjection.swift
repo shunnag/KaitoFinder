@@ -214,6 +214,30 @@ nonisolated struct ArchiveOutputProjection: Sendable {
             }
         }
         if case .update = mode { return orderedValidationFailure(actual) }
+        return matchesInOrder(actual) ? nil : multisetValidationFailure(actual)
+    }
+
+    /// 名前の byte 列・種類・サイズ・暗号化が位置ごとにすべて一致するか。一致すれば多重集合としても一致する。
+    /// 並びの違いや同じ表示名の別の綴りもここでは false とし、合否と失敗の値は多重集合の照合だけが決める。
+    private func matchesInOrder(_ actual: [ArchiveEntry]) -> Bool {
+        entries.count == actual.count && zip(entries, actual).allSatisfy { expected, found in
+            expected.kind == found.kind && (expected.isAddition || expected.size == found.uncompressedSize)
+                && expected.name.utf8.elementsEqual(found.name.utf8) && zipEncryptionFailure(found) == nil
+        }
+    }
+
+    private func zipEncryptionFailure(_ entry: ArchiveEntry) -> ArchiveVerificationFailure? {
+        guard let zipEncryption else { return nil }
+        let expected: ExpectedZipEncryption = entry.kind == .file ? zipEncryption : .none
+        guard entry.isEncrypted == (expected != .none), entry.formatSpecific["encryption"] == expected.rawValue else {
+            return .encryption(index: entry.index, expected: expected.rawValue,
+                actual: entry.formatSpecific["encryption"], isEncrypted: entry.isEncrypted)
+        }
+        return nil
+    }
+
+    /// 並びを問わない照合。`matchesInOrder` を通さずに同じ結果になることをテストが確かめる。
+    func multisetValidationFailure(_ actual: [ArchiveEntry]) -> ArchiveVerificationFailure? {
         var carried: [Sized: Int] = [:], added: [Shape: Int] = [:]
         for entry in entries {
             let shape = Shape(name: entry.name, kind: entry.kind)
@@ -234,13 +258,7 @@ nonisolated struct ArchiveOutputProjection: Sendable {
         }
         // 同名項目も件数を保つ。サイズ既知の項目から消費し、追加だけサイズを問わない。
         for entry in actual {
-            if let zipEncryption {
-                let expected: ExpectedZipEncryption = entry.kind == .file ? zipEncryption : .none
-                guard entry.isEncrypted == (expected != .none), entry.formatSpecific["encryption"] == expected.rawValue else {
-                    return .encryption(index: entry.index, expected: expected.rawValue,
-                        actual: entry.formatSpecific["encryption"], isEncrypted: entry.isEncrypted)
-                }
-            }
+            if let failure = zipEncryptionFailure(entry) { return failure }
             let shape = Shape(name: entry.name, kind: entry.kind)
             let sized = Sized(shape: shape, size: entry.uncompressedSize)
             if let count = carried[sized] {

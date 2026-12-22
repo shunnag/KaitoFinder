@@ -82,6 +82,43 @@ nonisolated final class ByteProgressIntegrationTests: XCTestCase {
         }
     }
 
+    func testAdditionsWithConflictResolverAreWeighedByBytes() async throws {
+        let directory = try ArchiveTestDirectory(), original = try archive(directory.url, format: .zip)
+        let large = try file(directory.url, mib: 16), replacement = try file(directory.url, name: "f0.txt", mib: 1)
+        let resolvers: [ArchiveImportConflict.Resolver?] = [nil, { conflict in
+            XCTFail("衝突のない追加で確認を求めた: \(conflict.path)")
+            return .init(choice: .skip)
+        }]
+        var totals: [Int64] = []
+        for resolver in resolvers {
+            let url = directory.url.appendingPathComponent("added-\(totals.count).zip")
+            try FileManager.default.copyItem(at: original, to: url)
+            let session = try ArchiveSession(url: url, writerOptions: { _ in .init(compressionThreads: 8) })
+            let progress = Progress(), trace = Trace()
+            _ = try await ArchiveWriteProgress.didCreditForTesting.withValue(trace.record) {
+                try await session.append(urls: [large, replacement], to: "", progress: progress, resolveConflict: resolver)
+            }
+            XCTAssertGreaterThan(Set(trace.samples(.addition(0)).map(\.done)).count, 2)
+            XCTAssertEqual(trace.samples(.addition(0)).last?.done, 16 << 20)
+            XCTAssertEqual(trace.samples(.addition(1)).last?.done, 17 << 20)
+            trace.assertComplete(progress, items: 2)
+            totals.append(progress.totalUnitCount)
+            await session.close()
+        }
+        XCTAssertEqual(totals[1], totals[0], "確認の有無で進捗の総量が変わる")
+
+        // 既存項目を置き換えるときは、削除の 1 単位に続けて追加する byte 数を数える。
+        let session = try ArchiveSession(url: original, writerOptions: { _ in .init(compressionThreads: 8) })
+        let progress = Progress(), trace = Trace()
+        _ = try await ArchiveWriteProgress.didCreditForTesting.withValue(trace.record) {
+            try await session.append(urls: [replacement], to: "folder", progress: progress,
+                                     resolveConflict: { _ in .init(choice: .replace) })
+        }
+        XCTAssertEqual(trace.samples(.addition(0)).last?.done, 1 + (1 << 20))
+        trace.assertComplete(progress, items: 1)
+        await session.close()
+    }
+
     func testRewriteBothPlacementsMapsCarryAndDeferredReads() async throws {
         let directory = try ArchiveTestDirectory(), source = try file(directory.url, mib: 16, random: false)
         for beginning in [false, true] {
