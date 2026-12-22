@@ -5,7 +5,7 @@ import Synchronization
 import XCTest
 @testable import KaitoFinder
 
-/// ArchiveDocument・ArchiveWindowController の即時表示と名前索引の準備を確かめる 12 テスト。
+/// ArchiveDocument・ArchiveWindowController の即時表示と名前索引の準備を確かめる 13 テスト。
 /// DeferredSaveFixture・ScenarioGate を使い、表示行・読み込み表示・世代と占有表の整合を観測する。
 nonisolated final class ImmediateOpeningTests: XCTestCase {
     @MainActor private func controller(_ document: ArchiveDocument) throws -> ArchiveWindowController {
@@ -357,6 +357,18 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         XCTAssertTrue(controller.isListLoadingVisible)
         controller.finishListLoading(current)
         XCTAssertFalse(controller.isListLoadingVisible)
+    }
+
+    @MainActor func testListLoadingIndicatorRevealsAfterTheSharedDelayByDefault() async throws {
+        let indicator = ArchiveListLoadingIndicator(bundle: .main), started = ContinuousClock.now
+        let token = indicator.begin()
+        XCTAssertFalse(indicator.isVisible)
+        try await waitUntil { indicator.isVisible }
+        XCTAssertGreaterThanOrEqual(started.duration(to: .now), ArchiveProgressTiming.revealDelay)
+        XCTAssertFalse(indicator.view.isHidden)
+        indicator.finish(token)
+        XCTAssertFalse(indicator.isVisible)
+        XCTAssertTrue(indicator.view.isHidden)
     }
 
     // EntryNode の占有計算（renameOccupancy・editOccupancy・buildRenameOccupancy）と比べる独立の参照実装。
