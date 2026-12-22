@@ -226,6 +226,76 @@ nonisolated final class SubtreeIndexCacheTests: XCTestCase {
         await session.close()
     }
 
+    /// K 個のフォルダの drag は、分類と解決を合わせて索引を一度だけ作る（使い回す前は 2K 回）。
+    @MainActor func testFolderDragBuildsOneIndexPerGeneration() async throws {
+        let count = 24, fixture = try ScenarioFixture.withEntries((0..<count).flatMap { ["d\($0)/a.txt", "d\($0)/deep/b.txt"] })
+        let session = try ArchiveSession(url: fixture.archive), folders = (0..<count).map { "d\($0)" }
+        let built = Self.builds()
+        let first = try await drag(folders, from: session, to: fixture.folder("first"))
+        XCTAssertEqual(first, [:])
+        XCTAssertEqual(Self.builds() - built, 1)
+        let second = try await drag(folders, from: session, to: fixture.folder("second"))
+        XCTAssertEqual(second, [:])
+        XCTAssertEqual(Self.builds() - built, 1, "A later drag in the same generation reuses the index")
+
+        let appended = try await session.append(urls: [fixture.file("added.txt")], to: "d0", progress: Progress())
+        XCTAssertNil(appended.reloadFailure)
+        let edited = Self.builds()
+        let third = try await drag(folders, from: session, to: fixture.folder("third"))
+        XCTAssertEqual(third, [:])
+        XCTAssertEqual(Self.builds() - edited, 1, "A new generation builds its own index")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("third/d0/added.txt").path))
+        await session.close()
+    }
+
+    /// 世代が同じでも、reader を差し替えたら作り直す。ファイルだけの選択と保存前モードは、索引を作らない。
+    func testIndexIsRebuiltAfterReaderReplacementAndSkippedWithoutFolders() async throws {
+        let directory = try ArchiveTestDirectory(), url = directory.url.appendingPathComponent("archive.7z")
+        let writer = try ArchiveWriter.create(url: url, format: .sevenZip, options: .init(password: "secret"))
+        for name in ["folder/a.txt", "other/b.txt"] { try writer.add(data: Data(name.utf8), as: name) }
+        try writer.finish()
+        let session = try ArchiveSession(url: url)
+        session.setPasswordPrompt(PasswordPrompts.fixed("secret"))
+        let folder = payload("folder", session: session), built = Self.builds()
+        _ = try await resolve([payload("folder/a.txt", session: session, index: 0, directory: false)], in: session)
+        XCTAssertEqual(Self.builds() - built, 0, "Files are resolved by index")
+        _ = try await resolve([folder, payload("other", session: session)], in: session)
+        _ = try await resolve([folder], in: session)
+        XCTAssertEqual(Self.builds() - built, 1)
+        let classified = await session.snapshot(classifying: folder)
+        XCTAssertEqual(classified.subtrees?.subtree(for: ["folder"]).map(\.index), [0])
+        XCTAssertEqual(Self.builds() - built, 1)
+        try await session.reloadAfterMutation()
+        _ = try await resolve([payload("folder", session: session)], in: session)
+        XCTAssertEqual(Self.builds() - built, 2)
+        await session.close()
+        let closed = await session.snapshot(classifying: folder)
+        XCTAssertTrue(closed.entries.isEmpty)
+        XCTAssertNil(closed.subtrees)
+        XCTAssertEqual(Self.builds() - built, 2)
+
+        // パスワードを受け取って差し替えた reader では、差し替えの前に作った索引を使わない。
+        let locked = try ArchiveSession(url: url), before = Self.builds()
+        locked.setPasswordPrompt(PasswordPrompts.fixed("secret"))
+        _ = try await resolve([payload("folder", session: locked)], in: locked)
+        _ = try await resolve([payload("folder", session: locked)], in: locked)
+        _ = try await resolve([payload("other", session: locked)], in: locked)
+        XCTAssertEqual(Self.builds() - before, 2)
+
+        let entries = await locked.entries()
+        let snapshot = try ArchivePendingReadSnapshot(base: entries, generation: 0, changes: .init(), staging: nil, nameSyntax: .portable)
+        locked.setPendingReadSnapshot(snapshot)
+        let pending = ArchiveEntryPayload(archiveURL: url, generation: 0, entryIndex: nil, path: "folder", isDirectory: true,
+            revision: snapshot.revision, origin: snapshot.origin(for: entries[0]), sessionID: locked.id)
+        let reserved = Self.builds()
+        let resolved = try await locked.resolvePendingForExtraction([pending]).selection.entries.map(\.index)
+        XCTAssertEqual(resolved, [0])
+        XCTAssertEqual(Self.builds() - reserved, 0, "The pending projection owns its index")
+        await locked.close()
+    }
+
+    private static func builds() -> Int { ArchiveEntryPayload.SubtreeIndex.buildCountForTesting.withLock { $0 } }
+
     /// フォルダを promise の queue へ一度に積み、失敗した行の説明を返す。
     @MainActor private func drag(_ paths: [String], from session: ArchiveSession, to output: URL) async throws -> [String: String] {
         let queue = ArchivePromiseExtractionQueue(), failures = Mutex<[String: String]>([:])

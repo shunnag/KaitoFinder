@@ -22,6 +22,13 @@ actor ArchiveSession {
     // UI の接続（setPasswordPrompt など）も同じく Mutex を介して同期的に据える。
     typealias PasswordPrompt = @MainActor @Sendable (ArchivePasswordChallenge) async throws -> String
     nonisolated private let nameIndexCache = ArchiveNameIndexCache()
+    /// フォルダの選択を解決する索引。作った世代と名前の規則が今と同じ間だけ、promise の分類と解決で使い回す。
+    private var folderIndex: FolderIndex?
+    private struct FolderIndex: Sendable {
+        let generation: UInt64
+        let syntax: ExtractionPath.NameSyntax
+        let subtrees: ArchiveEntryPayload.SubtreeIndex
+    }
     private var reader: ArchiveReader?
     private(set) var password: String?
     private let allowsSplitSave: Bool
@@ -258,6 +265,7 @@ actor ArchiveSession {
                         try checkReadRequest(generation: expectedGeneration)
                         // 間違った候補は保持しない。採用は検証が最後まで成功した時だけ。
                         reader = replacement
+                        clearFolderIndex()
                         dictionarySizeStorage.withLock { $0 = options.limits.maxDictionarySize }
                         password = candidate
                         passwordRevision &+= 1
@@ -306,6 +314,7 @@ actor ArchiveSession {
         closed = true
         password = nil
         reader = nil
+        clearFolderIndex()
         clearVerification()
         promptStorage.withLock { $0 = nil }
         passwordAcceptance.withLock { $0 = nil }
@@ -622,6 +631,7 @@ actor ArchiveSession {
         guard assembled.volumes == identity.volumes,
               try ArchiveSetIdentity.capture(layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
         reader = replacement
+        clearFolderIndex()
         dictionarySizeStorage.withLock { $0 = options.limits.maxDictionarySize }
         sourceURLStorage.withLock { $0 = url }
         sourceIdentity = identity
@@ -931,6 +941,8 @@ actor ArchiveSession {
                              verification: ArchiveEntryVerification? = nil, adopting output: consuming ArchiveVerifiedOutput? = nil,
                              advancing change: ArchiveNameIndexChange? = nil) throws {
         let previousEntries = reader?.entries
+        // 名前索引と違い、次の世代へ進めて引き継ぐことはない。
+        clearFolderIndex()
         var advanced = false
         defer { if !advanced { nameIndexCache.clear() } }
         #if DEBUG
@@ -1066,6 +1078,25 @@ actor ArchiveSession {
         (invalidated ? [] : reader?.entries ?? [], generation)
     }
 
+    /// promise の queue が行を分類するための一覧。フォルダなら、同じ世代の索引を添える。
+    func snapshot(classifying payload: ArchiveEntryPayload)
+        -> (entries: [ArchiveEntry], generation: UInt64, syntax: ExtractionPath.NameSyntax, subtrees: ArchiveEntryPayload.SubtreeIndex?) {
+        let (entries, generation) = snapshot(), syntax = ExtractionPath.NameSyntax(format)
+        return (entries, generation, syntax, payload.isDirectory && !entries.isEmpty ? subtreeIndex(entries: entries, syntax: syntax) : nil)
+    }
+
+    /// entries は今の reader の一覧に限る。
+    private func subtreeIndex(entries: [ArchiveEntry], syntax: ExtractionPath.NameSyntax) -> ArchiveEntryPayload.SubtreeIndex {
+        if let folderIndex, folderIndex.generation == generation, folderIndex.syntax == syntax { return folderIndex.subtrees }
+        let subtrees = ArchiveEntryPayload.SubtreeIndex(entries: entries, syntax: syntax)
+        folderIndex = FolderIndex(generation: generation, syntax: syntax, subtrees: subtrees)
+        return subtrees
+    }
+
+    private func clearFolderIndex() {
+        if folderIndex != nil { ArchiveBackgroundRelease.release(&folderIndex) }
+    }
+
     // 入力待ちの間に変更され得るため、reopen の直前に世代をもう一度確かめる。
     nonisolated struct ReadRevision: Equatable, Sendable {
         let generation: UInt64
@@ -1092,7 +1123,7 @@ actor ArchiveSession {
                 throw ExtractionFailure.refused(String(localized: "選択した項目のアーカイブが一致しません。"))
             }
             if payload.isDirectory, subtrees == nil {
-                subtrees = ArchiveEntryPayload.SubtreeIndex(entries: reader.entries, syntax: syntax)
+                subtrees = subtreeIndex(entries: reader.entries, syntax: syntax)
             }
             for entry in try payload.resolve(in: reader.entries, generation: expectedGeneration, subtrees: subtrees, syntax: syntax) {
                 selected[entry.index] = entry

@@ -1,5 +1,6 @@
 import Foundation
 import KaitoKit
+import Synchronization
 
 /// index は同一世代内の位置だけを表す。仮想フォルダには index がない。
 nonisolated struct ArchiveEntryPayload: Sendable, Hashable {
@@ -94,8 +95,15 @@ nonisolated struct ArchiveEntryPayload: Sendable, Hashable {
 
         private let entries: [ArchiveEntry]
         private var nodes = [Node()]
+        #if DEBUG
+        /// 索引を作った回数。テストが操作の前後の差分で、使い回しを確かめる。
+        static let buildCountForTesting = Mutex<Int>(0)
+        #endif
 
         init(entries: [ArchiveEntry], syntax: ExtractionPath.NameSyntax, components: ((ArchiveEntry) -> [String])? = nil) {
+            #if DEBUG
+            Self.buildCountForTesting.withLock { $0 += 1 }
+            #endif
             self.entries = entries
             for (offset, entry) in entries.enumerated() {
                 // 不正な子パスも選択に含め、展開層で失敗として報告する。黙って除外しない。

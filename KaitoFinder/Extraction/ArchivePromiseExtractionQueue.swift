@@ -71,8 +71,9 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
                     if job.session.usesPendingReading || job.payload.revision != nil {
                         entries = (try? job.session.pendingReadSnapshot?.resolve(job.payload)) ?? []
                     } else {
-                        let snapshot = await job.session.snapshot()
-                        entries = (try? job.payload.resolve(in: snapshot.entries, generation: snapshot.generation, syntax: .init(job.session.format))) ?? []
+                        let snapshot = await job.session.snapshot(classifying: job.payload)
+                        entries = (try? job.payload.resolve(in: snapshot.entries, generation: snapshot.generation,
+                                                            subtrees: snapshot.subtrees, syntax: snapshot.syntax)) ?? []
                     }
                     // 分類後も、実行直前の resolve で世代・暗号・原本の同一性を再検証する。
                     var resources = Set(entries.filter { $0.solidGroup >= 0 }.map {
