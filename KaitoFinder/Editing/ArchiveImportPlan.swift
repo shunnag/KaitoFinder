@@ -20,6 +20,11 @@ nonisolated struct ArchiveImportPlan: Sendable {
         let path: String
         let isDirectory: Bool
         var byteCount: UInt64 = 0
+
+        /// 走査した種類と byte 数を保ったまま、追加先フォルダの下のパスへ付け替える。
+        func rebased(under folder: String) -> Self {
+            folder.isEmpty ? self : Self(url: url, path: folder + "/" + path, isDirectory: isDirectory, byteCount: byteCount)
+        }
     }
     struct Failure: Sendable {
         let name: String

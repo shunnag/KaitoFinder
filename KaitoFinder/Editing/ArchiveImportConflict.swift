@@ -238,9 +238,7 @@ extension ArchiveImportPlan {
             let scanned = try build(urls: [url], folder: "", existing: [], progress: progress, options: options, format: format)
             failures.append(contentsOf: scanned.failures)
             guard let root = scanned.items.first else { continue }
-            let items = scanned.items.map {
-                Item(url: $0.url, path: target.isEmpty ? $0.path : target + "/" + $0.path, isDirectory: $0.isDirectory)
-            }
+            let items = scanned.items.map { $0.rebased(under: target) }
             let identities = try items.map { try checkCancellation(progress); return try ArchiveImportSourceStamp($0.url) }
             let first = identities[0]
             let info = ArchiveConflictItem(name: url.lastPathComponent, location: url.deletingLastPathComponent().path,

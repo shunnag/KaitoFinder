@@ -36,6 +36,42 @@ nonisolated final class ArchiveImportConflictTests: XCTestCase {
         }
     }
 
+    @MainActor func testResolvingWithoutConflictsKeepsScannedByteCounts() async throws {
+        let fixture = try ScenarioFixture(), sources = try importTree(fixture)
+        for folder in ["", "target"] {
+            let existing = folder.isEmpty ? [] : [archiveColumnEntry("target/", kind: .directory)]
+            let built = try ArchiveImportPlan.build(urls: sources, folder: folder, existing: existing, progress: Progress())
+            let resolved = try await resolvingWithoutConflicts(sources, folder: folder, existing: existing, archive: fixture.archive)
+            XCTAssertTrue(built.failures.isEmpty && resolved.failures.isEmpty)
+            XCTAssertEqual(resolved.items.map(\.path), built.items.map(\.path))
+            XCTAssertEqual(resolved.items.map(\.url), built.items.map(\.url))
+            XCTAssertEqual(resolved.items.map(\.isDirectory), built.items.map(\.isDirectory))
+            XCTAssertEqual(built.items.map(\.byteCount), [1234, 0, 77, 0, 5, 0, 77, 0])
+            XCTAssertEqual(resolved.items.map(\.byteCount), built.items.map(\.byteCount), folder)
+        }
+    }
+
+    /// 通常ファイル・空のファイル・フォルダ・hard link・symlink を含む追加元。計画の順は
+    /// single.bin, tree, tree/b.txt, tree/deep, tree/deep/a.txt, tree/empty.txt, tree/hard.txt, tree/link。
+    private func importTree(_ fixture: ScenarioFixture) throws -> [URL] {
+        let single = try fixture.file("in/single.bin", bytes: Data(count: 1234)), tree = try fixture.folder("in/tree")
+        let linked = try fixture.file("in/tree/b.txt", bytes: Data(count: 77))
+        _ = try fixture.file("in/tree/empty.txt", bytes: Data())
+        _ = try fixture.file("in/tree/deep/a.txt", bytes: Data(count: 5))
+        try FileManager.default.linkItem(at: linked, to: tree.appendingPathComponent("hard.txt"))
+        try FileManager.default.createSymbolicLink(atPath: tree.appendingPathComponent("link").path, withDestinationPath: "b.txt")
+        return [single, tree]
+    }
+
+    @MainActor private func resolvingWithoutConflicts(_ urls: [URL], folder: String, existing: [ArchiveEntry],
+                                                      archive: URL) async throws -> ArchiveImportPlan {
+        try await ArchiveImportPlan.resolving(urls: urls, folder: folder, existing: existing, archive: archive, generation: 0,
+            progress: Progress(), options: .init(), resolver: { conflict in
+                XCTFail("衝突のない追加で確認を求めた: \(conflict.path)")
+                return .init(choice: .skip)
+            })
+    }
+
     @MainActor func testEncryptedZIPAndSevenZipKeepProtectionAfterReplacingEveryFile() async throws {
         let fixture = try ScenarioFixture(), old = try fixture.file("old/report.txt")
         let incoming = try fixture.file("new/report.txt", bytes: Data("replacement".utf8))
