@@ -8,11 +8,10 @@ final class ArchiveSavePanelController {
     typealias Level = CompressionCapability.Level
 
     static let formats = ArchivePreferences.formats
-    static var panelContentTypes: [UTType] {
-        formats.map(contentType(for:)) + ArchiveCreationPlan.singleStreamFormats.map(contentType(for:))
-            + ["public.lha-archive", "org.gnu.gnu-zip-tar-archive", "com.shunnag.KaitoFinder.save-tbz", "org.tukaani.tar-xz-archive",
-               "com.shunnag.KaitoFinder.save-taz"].compactMap { UTType($0) }
-    }
+    static let panelContentTypes: [UTType] = formats.map { contentType(for: $0) }
+        + ArchiveCreationPlan.singleStreamFormats.map { contentType(for: $0) }
+        + ["public.lha-archive", "org.gnu.gnu-zip-tar-archive", "com.shunnag.KaitoFinder.save-tbz", "org.tukaani.tar-xz-archive",
+           "com.shunnag.KaitoFinder.save-taz"].compactMap { UTType($0) }
     private let store: ArchivePreferencesStore
     let offersSingleStream: Bool
     private(set) var format: GyoshukuKit.ArchiveFormat
