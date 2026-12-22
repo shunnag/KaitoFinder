@@ -21,7 +21,7 @@ final class PreferencesViewModel {
         }
     }
 
-    static let zipMethods: [ArchivePreferences.ZipMethod] = [.deflate, .stored, .bzip2, .lzma, .xz, .zstd, .ppmd]
+    static let zipMethods = CompressionCapability.zipMethods
     static let extractionDestinations: [ArchivePreferences.ExtractionDestination] = [.sameFolder, .ask]
     static let folderPolicies: [ArchivePreferences.FolderPolicy] = [.always, .whenMultipleTopLevelItems, .never]
     static let saveBehaviors = ArchivePreferences.SaveBehavior.allCases
@@ -111,16 +111,15 @@ final class PreferencesViewModel {
     var extractionDestinationIndex: Int { Self.extractionDestinations.firstIndex(of: preferences.extractionDestination)! }
     var afterExpansionIndex: Int { preferences.trashesArchiveAfterExtraction ? 1 : 0 }
     var folderPolicyIndex: Int { Self.folderPolicies.firstIndex(of: preferences.folderPolicy)! }
-    var zipUsesLZMA: Bool { preferences.zipMethod == .lzma || preferences.zipMethod == .xz }
-    var zipLevel: Int {
-        switch preferences.zipMethod {
-        case .lzma, .xz: preferences.zipLZMALevel
-        case .zstd: preferences.zipZstdLevel
-        case .ppmd: preferences.zipPPMdLevel
-        default: preferences.zipLevel
-        }
-    }
+    // 無圧縮を選んでいる間は、選べないスライダーに既定の方式のレベルを示す。
+    private var zipCapability: CompressionCapability { CompressionCapability.saved(for: .zip, in: preferences).capability! }
+    var zipLevels: ClosedRange<Int> { zipCapability.codec.levels }
+    var zipLevel: Int { zipCapability.savedLevel(in: preferences) }
     var zipLevelLabel: String { String(zipLevel) }
+    var showsZipCompatibilityNote: Bool {
+        let saved = CompressionCapability.saved(for: .zip, in: preferences)
+        return saved.capability?.limitsZIPReaders == true && saved.level != .none
+    }
     static let additionalFormats: [GyoshukuKit.ArchiveFormat] = [.tarXZ, .tarZstd, .tarLzip, .tarLZMA, .sevenZip, .lha]
 
     func compressionController(for format: GyoshukuKit.ArchiveFormat) -> ArchiveSavePanelController {
@@ -220,30 +219,13 @@ final class PreferencesViewModel {
     }
 
     func changeCompressionDefault(_ controller: ArchiveSavePanelController) {
+        guard Self.additionalFormats.contains(controller.format),
+              let capability = CompressionCapability.find(controller.format, controller.method) else { return }
         var value = store.preferences
-        switch controller.format {
-        case .tarZstd: value.tarZstdLevel = controller.level.rawValue
-        case .tarXZ: value.tarXZLevel = controller.level.rawValue
-        case .tarLzip: value.tarLzipLevel = controller.level.rawValue
-        case .tarLZMA: value.tarLZMALevel = controller.level.rawValue
-        case .sevenZip:
-            value.sevenZipMethod = switch controller.method {
-            case .lzma: .lzma
-            case .deflate: .deflate
-            case .bzip2: .bzip2
-            case .ppmd: .ppmd
-            default: .lzma2
-            }
-            if controller.method == .ppmd && controller.level != .none {
-                value.sevenZipPPMdLevel = controller.level.rawValue
-                if value.sevenZipLevel == -1 { value.sevenZipLevel = 6 }
-            } else { value.sevenZipLevel = controller.level.rawValue }
+        capability.save(controller.level, to: &value)
+        if controller.format == .sevenZip {
             value.sevenZipSolid = controller.sevenZipSolid
             value.sevenZipFilter = controller.sevenZipFilter
-        case .lha:
-            value.lhaMethod = controller.method == .lh6 ? .lh6 : controller.method == .lh7 ? .lh7 : .lh5
-            value.lhaLevel = controller.level.rawValue
-        default: return
         }
         store.preferences = value
     }
@@ -278,15 +260,18 @@ final class PreferencesViewModel {
     func changeAdditionPosition(to value: ArchivePreferences.AdditionPosition) { store.preferences.additionPosition = value }
     func changeTarCarriedOwnerIDs(to value: ArchivePreferences.CarriedOwnerIDPolicy) { store.preferences.tarCarriedOwnerIDs = value }
 
-    func changeZipLevel(to level: Int) {
-        if preferences.zipMethod == .zstd { store.preferences.zipZstdLevel = ArchivePreferences.validLevel(level, range: 1...19, fallback: 3) }
-        else if preferences.zipMethod == .ppmd { store.preferences.zipPPMdLevel = ArchivePreferences.validLevel(level, range: 1...9, fallback: 6) }
-        else if zipUsesLZMA { store.preferences.zipLZMALevel = min(9, max(0, level)) }
-        else { store.preferences.zipLevel = ArchivePreferences.clampedLevel(level) }
-    }
+    func changeZipLevel(to level: Int) { changeLevel(to: level, for: .zip) }
     func changeZipSkipsCompressedTypes(to enabled: Bool) { store.preferences.zipSkipsCompressedTypes = enabled }
-    func changeTarGzipLevel(to level: Int) { store.preferences.tarGzipLevel = ArchivePreferences.clampedLevel(level) }
-    func changeTarBzip2Level(to level: Int) { store.preferences.tarBzip2Level = ArchivePreferences.clampedLevel(level) }
+    func changeTarGzipLevel(to level: Int) { changeLevel(to: level, for: .tarGzip) }
+    func changeTarBzip2Level(to level: Int) { changeLevel(to: level, for: .tarBzip2) }
+    // スライダーの値は、選んでいる方式の範囲に収めて保存する。
+    private func changeLevel(to level: Int, for format: GyoshukuKit.ArchiveFormat) {
+        var value = store.preferences
+        guard let capability = CompressionCapability.saved(for: format, in: value).capability else { return }
+        value[keyPath: capability.field.path] = capability.normalized(level)
+        store.preferences = value
+    }
+
     func changeTarPreservesOwnerIDs(to enabled: Bool) { store.preferences.tarPreservesOwnerIDs = enabled }
     func changeKeepsFoldersOnTop(to enabled: Bool) { store.preferences.keepsFoldersOnTop = enabled }
     func changeShowsHiddenFiles(to enabled: Bool) { store.preferences.showsHiddenFiles = enabled }
@@ -864,13 +849,12 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
             })
             popup.toolTip = CompressionOptionHelp.level(bundle: bundle)
         }
-        sevenZipMethodPopup.addItems(withTitles: viewModel.compressionController(for: .sevenZip).methods.map { $0.title(bundle: bundle) })
-        lhaMethodPopup.addItems(withTitles: viewModel.compressionController(for: .lha).methods.map { $0.title(bundle: bundle) })
-        if let index = viewModel.compressionController(for: .sevenZip).methods.firstIndex(where: { $0.rawValue.lowercased() == defaults.sevenZipMethod.rawValue }) {
-            markStandardItem(in: sevenZipMethodPopup, at: index)
-        }
-        if let index = viewModel.compressionController(for: .lha).methods.firstIndex(where: { $0.rawValue == defaults.lhaMethod.rawValue }) {
-            markStandardItem(in: lhaMethodPopup, at: index)
+        for (popup, format) in [(sevenZipMethodPopup, GyoshukuKit.ArchiveFormat.sevenZip), (lhaMethodPopup, .lha)] {
+            let methods = CompressionCapability.methods(for: format)
+            popup.addItems(withTitles: methods.map { $0.title(bundle: bundle) })
+            if let method = CompressionCapability.saved(for: format, in: defaults).capability?.method, let index = methods.firstIndex(of: method) {
+                markStandardItem(in: popup, at: index)
+            }
         }
         zipLevelSlider.toolTip = CompressionOptionHelp.level(bundle: bundle)
         zipSkipsCompressedTypesCheckbox.toolTip = CompressionOptionHelp.skipsCompressedTypes(bundle: bundle)
@@ -1296,14 +1280,15 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         compressionMemoryNote.stringValue = memoryNote.text
         compressionMemoryNote.textColor = memoryNote.warns ? .systemOrange : .secondaryLabelColor
         zipMethodPopup.selectItem(at: viewModel.zipMethodIndex)
-        zipLevelSlider.minValue = viewModel.zipUsesLZMA ? 0 : 1
-        zipLevelSlider.maxValue = preferences.zipMethod == .zstd ? 19 : 9
-        zipLevelSlider.numberOfTickMarks = Int(zipLevelSlider.maxValue - zipLevelSlider.minValue) + 1
+        let zipLevels = viewModel.zipLevels
+        zipLevelSlider.minValue = Double(zipLevels.lowerBound)
+        zipLevelSlider.maxValue = Double(zipLevels.upperBound)
+        zipLevelSlider.numberOfTickMarks = zipLevels.count
         zipLevelSlider.integerValue = viewModel.zipLevel
         zipLevelLabel.stringValue = viewModel.zipLevelLabel
         zipLevelSlider.isEnabled = preferences.zipMethod != .stored
         zipLevelLabel.textColor = zipLevelSlider.isEnabled ? .secondaryLabelColor : .disabledControlTextColor
-        zipCompatibilityNote.isHidden = ![.bzip2, .lzma, .xz, .zstd, .ppmd].contains(preferences.zipMethod)
+        zipCompatibilityNote.isHidden = !viewModel.showsZipCompatibilityNote
         refreshCompressionFormats()
         zipSkipsCompressedTypesCheckbox.state = preferences.zipSkipsCompressedTypes ? .on : .off
         tarGzipLevelSlider.integerValue = preferences.tarGzipLevel

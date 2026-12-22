@@ -7,6 +7,18 @@ import XCTest
 
 /// 保存パネルのモデルと作成・編集経路を、パネルを表示せずに検証する。
 nonisolated final class CompressionExpansionTests: XCTestCase {
+    func testCompressionTableCoversEveryFormatAndLevelField() {
+        // 形式を増やしたときに、表への追加を忘れて「レベルなし」として扱うのを防ぐ。
+        let fixed: Set<GyoshukuKit.ArchiveFormat> = [.tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive]
+        XCTAssertEqual(Set(ArchivePreferences.formats.filter { CompressionCapability.choices(for: $0).isEmpty }), fixed)
+        let keys = CompressionCapability.LevelField.all.map(\.key)
+        XCTAssertEqual(Set(keys).count, keys.count)
+        XCTAssertEqual(Set(CompressionCapability.all.map(\.field.key)), Set(keys))
+        for choice in CompressionCapability.all {
+            XCTAssertTrue(choice.codec.levels.contains(choice.field.standard), "\(choice.format) / \(String(describing: choice.method))")
+        }
+    }
+
     @MainActor func testEveryFormatMethodAndNumericLevelMapsToWriterOptions() throws {
         let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
         let controller = ArchiveSavePanelController(store: store)

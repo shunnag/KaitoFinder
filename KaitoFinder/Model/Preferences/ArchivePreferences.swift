@@ -134,75 +134,15 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
             options.preserveOwnerIDs = tarPreservesOwnerIDs
             options.carriedTarOwnerIDs = owners
         }
-        switch format {
-        case .zip:
-            options.compressionMethod = switch zipMethod {
-            case .stored: .stored
-            case .deflate: .deflate
-            case .bzip2: .bzip2
-            case .lzma: .lzma
-            case .xz: .xz
-            case .zstd: .zstd
-            case .ppmd: .ppmd
-            }
-            options.deflateLevel = Self.clampedLevel(zipLevel)
-            if zipMethod == .bzip2 { options.bzip2Level = Self.clampedLevel(zipLevel) }
-            if zipMethod == .lzma || zipMethod == .xz {
-                options.lzmaLevel = Self.lzmaOption(zipLZMALevel, apple: zipMethod == .xz)
-            }
-            options.zstdLevel = Self.validLevel(zipZstdLevel, range: 1...19, fallback: 3)
-            options.ppmdLevel = Self.validLevel(zipPPMdLevel, range: 1...9, fallback: 6)
-            options.useCompressionHeuristic = zipSkipsCompressedTypes
-        case .tarGzip: options.deflateLevel = Self.clampedLevel(tarGzipLevel)
-        case .tarBzip2: options.bzip2Level = Self.clampedLevel(tarBzip2Level)
-        case .tarZstd: options.zstdLevel = Self.validLevel(tarZstdLevel, range: 1...19, fallback: 3)
-        case .tarXZ: options.lzmaLevel = Self.lzmaOption(tarXZLevel, apple: true)
-        case .tarLzip: options.lzmaLevel = Self.lzmaOption(tarLzipLevel)
-        case .tarLZMA: options.lzmaLevel = Self.lzmaOption(tarLZMALevel)
-        case .sevenZip:
-            options.sevenZipMethod = switch sevenZipMethod {
-            case .lzma2: .lzma2
-            case .lzma: .lzma
-            case .deflate: .deflate
-            case .bzip2: .bzip2
-            case .ppmd: .ppmd
-            case .copy: .copy
-            }
-            options.ppmdLevel = Self.validLevel(sevenZipPPMdLevel, range: 1...9, fallback: 6)
+        CompressionCapability.apply(self, to: &options, for: format)
+        if format == .zip { options.useCompressionHeuristic = zipSkipsCompressedTypes }
+        if format == .sevenZip {
             options.sevenZipSolid = sevenZipSolid ? .on(blockSize: nil, filesPerBlock: nil) : .off
             options.sevenZipFilter = sevenZipFilter.writerMode
-            if sevenZipLevel == -1 { options.sevenZipMethod = .copy }
-            switch options.sevenZipMethod {
-            case .lzma2, .lzma: options.lzmaLevel = Self.lzmaOption(sevenZipLevel, apple: options.sevenZipMethod == .lzma2)
-            case .deflate: options.deflateLevel = Self.clampedLevel(sevenZipLevel)
-            case .bzip2: options.bzip2Level = Self.clampedLevel(sevenZipLevel)
-            case .ppmd, .copy: break
-            }
-        case .lha:
-            options.lhaMethod = switch lhaMethod {
-            case .lh5: .lh5
-            case .lh6: .lh6
-            case .lh7: .lh7
-            case .stored: .stored
-            }
-            if lhaLevel == -1 { options.lhaMethod = .stored }
-            options.lhaLevel = Self.clampedLevel(lhaLevel)
-        case .tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive: break
         }
         if compressionThreads != 0 { options.compressionThreads = compressionThreads }
         return options
     }
-
-    static func lzmaOption(_ level: Int, apple: Bool = false) -> Int? {
-        let level = min(9, max(0, level))
-        return apple && level == 6 ? nil : level
-    }
-
-    static func validLevel(_ level: Int, range: ClosedRange<Int>, fallback: Int) -> Int {
-        range.contains(level) ? level : fallback
-    }
-
-    static func clampedLevel(_ level: Int) -> Int { min(9, max(1, level)) }
 }
 
 @MainActor final class ArchivePreferencesStore {
@@ -293,10 +233,10 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
             value.sevenZipSolid = boolean(forKey: Key.sevenZipSolid, fallback: false)
             value.sevenZipFilter = defaults.string(forKey: Key.sevenZipFilter)
                 .flatMap(ArchivePreferences.SevenZipFilter.init(rawValue:)) ?? .none
-            for field in CompressionCapability.LevelField.all { value[keyPath: field.path] = level(for: field) }
             value.sevenZipMethod = defaults.string(forKey: Key.sevenZipMethod).flatMap(ArchivePreferences.SevenZipMethod.init(rawValue:)) ?? value.sevenZipMethod
-            if value.sevenZipLevel == 0, [.deflate, .bzip2].contains(value.sevenZipMethod) { value.sevenZipLevel = 6 }
             value.lhaMethod = defaults.string(forKey: Key.lhaMethod).flatMap(ArchivePreferences.LhaMethod.init(rawValue:)) ?? value.lhaMethod
+            // 使えるレベルは方式で変わるため、方式を先に読む。
+            for field in CompressionCapability.LevelField.all { value[keyPath: field.path] = level(for: field, in: value) }
             value.zipSkipsCompressedTypes = boolean(forKey: Key.zipSkipsCompressedTypes, fallback: value.zipSkipsCompressedTypes)
             value.tarPreservesOwnerIDs = boolean(forKey: Key.tarPreservesOwnerIDs, fallback: value.tarPreservesOwnerIDs)
             value.additionPosition = defaults.string(forKey: Key.additionPosition)
@@ -344,11 +284,8 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
             defaults.set(newValue.sevenZipSolid, forKey: Key.sevenZipSolid)
             defaults.set(newValue.sevenZipFilter.rawValue, forKey: Key.sevenZipFilter)
             for field in CompressionCapability.LevelField.all {
-                let level = newValue[keyPath: field.path]
-                defaults.set(field.accepts(level) ? level : field.clampsOnSave ? ArchivePreferences.clampedLevel(level) : field.standard,
-                             forKey: field.key)
+                defaults.set(field.savable(newValue[keyPath: field.path], in: newValue), forKey: field.key)
             }
-            if newValue.sevenZipLevel == 0, [.deflate, .bzip2].contains(newValue.sevenZipMethod) { defaults.set(6, forKey: Key.sevenZipLevel) }
             defaults.set(newValue.sevenZipMethod.rawValue, forKey: Key.sevenZipMethod)
             defaults.set(newValue.lhaMethod.rawValue, forKey: Key.lhaMethod)
             defaults.set(newValue.zipMethod.rawValue, forKey: Key.zipMethod)
@@ -385,10 +322,10 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
         return number.intValue
     }
 
-    private func level(for field: CompressionCapability.LevelField) -> Int {
+    private func level(for field: CompressionCapability.LevelField, in preferences: ArchivePreferences) -> Int {
         guard let number = defaults.object(forKey: field.key) as? NSNumber,
               CFGetTypeID(number) != CFBooleanGetTypeID(),
-              field.accepts(number.intValue), number.doubleValue == Double(number.intValue) else { return field.standard }
+              field.accepts(number.intValue, in: preferences), number.doubleValue == Double(number.intValue) else { return field.standard }
         return number.intValue
     }
 
