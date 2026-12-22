@@ -1324,6 +1324,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         // 列の表示切替は実行中の処理と干渉しないため、処理中も選べる。
         if menuItem.action == #selector(toggleColumn(_:)) { return validateColumnMenuItem(menuItem) }
+        // 以下の判定は、実行中の操作がないことを前提にする。
         guard !operationInFlight else {
             menuItem.toolTip = String(localized: "別の操作が完了するまでお待ちください。", bundle: bundle)
             return false
@@ -1340,7 +1341,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 : String(localized: "プレビューを表示", bundle: bundle)
             menuItem.state = showsPreviewSidebar ? .on : .off
             menuItem.toolTip = menuItem.title
-            return archiveSession != nil && !isLocked && !operationInFlight
+            return archiveSession != nil && !isLocked
         case #selector(setArchivePassword(_:)), #selector(changeArchivePassword(_:)), #selector(removeArchivePassword(_:)):
             guard let session = archiveSession, !isLocked else { menuItem.toolTip = nil; return false }
             // 既存の Apple Archive は変換元にできないため、別名で保存を勧めずに読み取り専用の理由を示す。
@@ -1348,8 +1349,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 : session.passwordFormat == nil
                 ? String(localized: "この形式は暗号化できません。別名で保存で ZIP か 7z にしてください。", bundle: bundle)
                 : session.capabilities.readOnlyReason
-            guard document is ArchiveDocument, !operationInFlight, session.passwordFormat != nil,
-                  session.capabilities.canEdit else { return false }
+            guard document is ArchiveDocument, session.passwordFormat != nil, session.capabilities.canEdit else { return false }
             if let document = document as? ArchiveDocument, document.saveBehavior == .onSave,
                let output = document.pendingChanges.outputEncryption {
                 return menuItem.action == #selector(setArchivePassword(_:)) ? output.password == nil : output.password != nil
@@ -1361,7 +1361,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             let convertible = archiveSession?.format != .appleArchive
             menuItem.toolTip = convertible ? nil : archiveSession?.capabilities.readOnlyReason(bundle: bundle)
             return archiveSession != nil && convertible && archiveSession?.requiresSplitRecovery != true && !isLocked
-                && document is ArchiveDocument && !operationInFlight
+                && document is ArchiveDocument
         case #selector(newFolder(_:)):
             menuItem.toolTip = editRefusal
             return archiveSession != nil && document is ArchiveDocument && editRefusal == nil && !outlineView.isRenaming
@@ -1373,24 +1373,22 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 && (menuItem.action != #selector(renameEntry(_:)) || count == 1)
         case #selector(paste(_:)):
             menuItem.toolTip = archiveSession?.capabilities.readOnlyReason
-            return archiveSession != nil && !operationInFlight
-                && ArchiveIncomingPasteboard.canPaste(AppKitArchivePasteboard(pasteboard: .general))
+            return archiveSession != nil && ArchiveIncomingPasteboard.canPaste(AppKitArchivePasteboard(pasteboard: .general))
         case #selector(addFiles(_:)):
             menuItem.toolTip = archiveSession?.capabilities.readOnlyReason
-            return archiveSession != nil && !operationInFlight
+            return archiveSession != nil
         case #selector(openEntry(_:)):
             let reason = selectionOpenRefusal(skippingDirectories: true)
             menuItem.toolTip = reason
-            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && reason == nil
-                && !operationInFlight && !outlineView.isRenaming
+            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && reason == nil && !outlineView.isRenaming
         case #selector(openWithEntry(_:)), #selector(togglePreviewPanel(_:)):
             let reason = selectionOpenRefusal()
             menuItem.toolTip = reason
-            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && reason == nil && extractionTask == nil
+            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && reason == nil
         case #selector(copy(_:)), #selector(extractSelected(_:)):
-            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && extractionTask == nil
+            return archiveSession != nil && outlineView.numberOfSelectedRows > 0
         case #selector(extractAll(_:)), #selector(extractFromToolbar(_:)):
-            return archiveSession != nil && !root.children.isEmpty && extractionTask == nil
+            return archiveSession != nil && !root.children.isEmpty
         case #selector(revealArchiveInFinder(_:)):
             return archiveURL != nil
         default: return true
@@ -2450,6 +2448,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard let column = toggleableColumn(for: sender) else { return }
         column.isHidden.toggle()
         sender.state = column.isHidden ? .off : .on
+        NotificationCenter.default.post(name: Self.viewOptionsDidChange, object: self)
+    }
+
+    /// 名前の列は常に表示する。
+    func setColumn(_ column: ArchiveColumn, hidden: Bool) {
+        guard column != .name, let tableColumn = outlineView.tableColumn(withIdentifier: .init(column.rawValue)) else { return }
+        tableColumn.isHidden = hidden
         NotificationCenter.default.post(name: Self.viewOptionsDidChange, object: self)
     }
 

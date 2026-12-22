@@ -150,10 +150,7 @@ final class ArchiveViewOptionsController: NSWindowController {
     @objc private func changeColumn(_ sender: NSButton) {
         defer { refreshControls() }
         guard let target, target.canChangeViewOptions, ArchiveColumn.allCases.indices.contains(sender.tag) else { return }
-        let column = ArchiveColumn.allCases[sender.tag]
-        let item = NSMenuItem()
-        item.representedObject = column.rawValue
-        target.toggleColumn(item)
+        target.setColumn(ArchiveColumn.allCases[sender.tag], hidden: sender.state != .on)
     }
     @objc private func changeFoldersOnTop(_ sender: NSButton) { store.preferences.keepsFoldersOnTop = sender.state == .on }
     @objc private func changeHiddenFiles(_ sender: NSButton) { store.preferences.showsHiddenFiles = sender.state == .on }
