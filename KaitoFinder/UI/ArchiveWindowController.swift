@@ -643,11 +643,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             materializationController ?? (document as? ArchiveDocument)?.materializationController()
                 ?? ArchiveMaterializationController(session: session)
         }
-        previewSidebar.reset()
-        if materialization !== nextMaterialization {
-            previewSidebar.configure(materialization: nextMaterialization?.makeIndependentController())
-            materialization?.close()
-        }
+        retireMaterialization(replacedBy: nextMaterialization)
         archiveSession = session
         isLocked = false
         lockedPlaceholder.isHidden = true
@@ -665,11 +661,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         resolveCurrentFolder()
         kindResolver.resetNodes()
         refreshCapabilityNotice(session: session)
-        if let session, let controller = nextMaterialization {
-            installSessionCallbacks(session, controller: controller)
-            materialization = controller
-            rebuildThumbnailProvider()
-        } else { materialization = nil }
+        adoptMaterialization(nextMaterialization, session: session)
         let prepared = preparedFilter.flatMap { $0.isBuilt(for: root, configuration: filterConfiguration) ? $0 : nil }
         #if DEBUG
         if prepared == nil, preparedFilter != nil || !requestedFilterQuery.isEmpty { preparedFilterMissesForTesting += 1 }
@@ -687,24 +679,32 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     func refreshAfterDocumentMove(session: ArchiveSession, materializationController: ArchiveMaterializationController?) {
         guard archiveSession === session, !isLocked else { return }
         closePreview()
+        retireMaterialization(replacedBy: materializationController)
+        adoptMaterialization(materializationController, session: session)
+        refreshCapabilityNotice(session: session)
+        refreshChrome()
+    }
+
+    /// 取り出しを受け持つ controller が替わる前に、サイドバーを次の controller へつなぎ、これまでのものを閉じる。
+    /// archiveSession と generation を差し替える前に呼ぶ。
+    private func retireMaterialization(replacedBy next: ArchiveMaterializationController?) {
         previewSidebar.reset()
-        if materialization !== materializationController {
-            previewSidebar.configure(materialization: materializationController?.makeIndependentController())
-            materialization?.close()
-        }
-        if let materializationController {
-            installSessionCallbacks(session, controller: materializationController)
-            materialization = materializationController
-            rebuildThumbnailProvider()
-        } else {
+        guard materialization !== next else { return }
+        previewSidebar.configure(materialization: next?.makeIndependentController())
+        materialization?.close()
+    }
+
+    /// 取り出しを受け持つ controller を据え、通知とサムネールをつなぐ。サムネールは現在の archiveSession と generation で作る。
+    private func adoptMaterialization(_ controller: ArchiveMaterializationController?, session: ArchiveSession?) {
+        guard let session, let controller else {
             thumbnailProvider?.cancelAll()
             thumbnailProvider = nil
             materialization = nil
+            return
         }
-        refreshCapabilityNotice(session: session)
-        updatePathControl()
-        updatePreviewSidebar()
-        window?.toolbar?.validateVisibleItems()
+        installSessionCallbacks(session, controller: controller)
+        materialization = controller
+        rebuildThumbnailProvider()
     }
 
     /// 表示するセッションと、その取り出しを受け持つ controller の通知を、このウインドウにつなぐ。
@@ -963,7 +963,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     // MARK: - パスバーとステータスバー
 
-    /// 一覧の内容を差し替えて状態を復元した後に一度だけ呼び、選択に連動する表示とツールバーを揃える。
+    /// 一覧の内容や書庫の場所を差し替え、状態を復元し終えてから一度だけ呼び、選択に連動する表示とツールバーを揃える。
     private func refreshChrome() {
         let selected = selectedNodes
         updatePathControl(selected: selected)
