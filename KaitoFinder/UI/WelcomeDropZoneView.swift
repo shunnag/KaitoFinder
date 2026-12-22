@@ -25,6 +25,17 @@ final class WelcomeDropZoneView: NSView {
     private var isHovered = false
     private var isReceivingDrag = false
     private(set) var isDragHighlighted = false
+    /// 一回のドラッグの間だけ使う判定の結果。urls が nil なら受け入れない。
+    private struct DropVerdict {
+        let sequence: Int
+        let changeCount: Int
+        let urls: [URL]?
+    }
+    private var dropVerdict: DropVerdict?
+    #if DEBUG
+    // ペーストボードのファイルを調べた回数を、同じドラッグの間で数えるための境界。
+    var dropEvaluationCounter: ArchiveTestCounter?
+    #endif
 
     init(kind: Kind, bundle: Bundle = .main,
          archiveTypes: [UTType] = ArchiveBatchExtractionController.archiveContentTypes(),
@@ -218,10 +229,18 @@ final class WelcomeDropZoneView: NSView {
         updateAppearance()
     }
 
+    /// draggingUpdated はポインタが静止していても届き続けるため、全ファイルの型を調べるのはドラッグごとに一度にする。
     private func acceptedURLs(from info: any NSDraggingInfo) -> [URL]? {
-        guard info.draggingSourceOperationMask.contains(.copy),
-              let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
-                options: [.urlReadingFileURLsOnly: true]) as? [URL], accepts(urls) else { return nil }
+        // 許される操作は、ドラッグの途中でも修飾キーで変わる。中身が書き換わったペーストボードも調べ直す。
+        guard info.draggingSourceOperationMask.contains(.copy) else { return nil }
+        let pasteboard = info.draggingPasteboard, sequence = info.draggingSequenceNumber, changeCount = pasteboard.changeCount
+        if let dropVerdict, dropVerdict.sequence == sequence, dropVerdict.changeCount == changeCount { return dropVerdict.urls }
+        #if DEBUG
+        dropEvaluationCounter?.increment()
+        #endif
+        let candidates = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        let urls = candidates.flatMap { accepts($0) ? $0 : nil }
+        dropVerdict = DropVerdict(sequence: sequence, changeCount: changeCount, urls: urls)
         return urls
     }
 
@@ -260,6 +279,7 @@ final class WelcomeDropZoneView: NSView {
     }
 
     private func finishDrag() {
+        dropVerdict = nil
         isReceivingDrag = false
         setDragHighlight(false)
     }

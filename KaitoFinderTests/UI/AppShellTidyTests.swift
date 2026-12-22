@@ -166,6 +166,52 @@ nonisolated final class AppShellTidyTests: XCTestCase {
         XCTAssertEqual(dropped, [[archive]])
     }
 
+    @MainActor func testDropZoneExaminesTheFilesOncePerDrag() throws {
+        let directory = try ArchiveTestDirectory(), root = directory.url
+        let archive = root.appendingPathComponent("photos.zip"), text = root.appendingPathComponent("notes.txt")
+        for file in [archive, text] { try Data("x".utf8).write(to: file) }
+        var dropped: [[URL]] = [], available = true
+        let counter = ArchiveTestCounter(), zone = dropZone(.open, drop: { dropped.append($0) })
+        zone.dropEvaluationCounter = counter
+        zone.canAcceptDrop = { available }
+        let accepted = TestDraggingInfo(urls: [archive]), rejected = TestDraggingInfo(urls: [text])
+        rejected.draggingSequenceNumber = 2
+        defer { accepted.pasteboard.releaseGlobally(); rejected.pasteboard.releaseGlobally() }
+
+        XCTAssertEqual(zone.draggingEntered(accepted), .copy)
+        for _ in 0..<20 { XCTAssertEqual(zone.draggingUpdated(accepted), .copy) }
+        XCTAssertTrue(zone.prepareForDragOperation(accepted))
+        XCTAssertTrue(zone.performDragOperation(accepted))
+        XCTAssertEqual(dropped, [[archive]])
+        XCTAssertEqual(counter.value, 1)
+
+        // 受け入れないという結果も、同じドラッグの間は使い回す。
+        XCTAssertEqual(zone.draggingEntered(rejected), [])
+        for _ in 0..<20 { XCTAssertEqual(zone.draggingUpdated(rejected), []) }
+        XCTAssertFalse(zone.prepareForDragOperation(rejected))
+        XCTAssertFalse(zone.performDragOperation(rejected))
+        XCTAssertEqual(counter.value, 2)
+
+        // ビューを出たら捨て、入り直したら調べ直す。
+        XCTAssertEqual(zone.draggingEntered(accepted), .copy)
+        zone.draggingExited(accepted)
+        XCTAssertEqual(zone.draggingEntered(accepted), .copy)
+        XCTAssertEqual(counter.value, 4)
+        // 終了の通知がないまま次のドラッグが来ても、前の結果を使わない。
+        XCTAssertEqual(zone.draggingEntered(rejected), [])
+        XCTAssertEqual(counter.value, 5)
+        zone.draggingEnded(rejected)
+
+        available = false
+        XCTAssertEqual(zone.draggingEntered(accepted), [])
+        XCTAssertEqual(counter.value, 5)
+        available = true
+        XCTAssertEqual(zone.draggingUpdated(accepted), .copy)
+        XCTAssertEqual(counter.value, 6)
+        zone.draggingEnded(accepted)
+        XCTAssertEqual(dropped, [[archive]])
+    }
+
     // MARK: - 巻サイズ
 
     /// 入力欄の文字列と単位（0 は KB、1 は MB、2 は GB）から得る byte 数。nil は拒否する入力。
