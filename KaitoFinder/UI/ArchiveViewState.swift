@@ -24,6 +24,13 @@ nonisolated struct ArchiveViewState: Sendable {
         return copy
     }
 
+    /// `path` の項目が見えるよう、その祖先のフォルダをすべて展開に加えた複製を返す。
+    func expandingAncestors(of path: String) -> ArchiveViewState {
+        var copy = self
+        copy.expandedPaths.formUnion(ArchivePath.ancestorPaths(of: path))
+        return copy
+    }
+
     @MainActor func resolve(in root: EntryNode, currentGeneration: UInt64? = nil)
         -> (selected: [EntryNode], expanded: [EntryNode], collapsed: [EntryNode], top: EntryNode?) {
         let indices = currentGeneration != nil && generation == currentGeneration ? selectedEntryIndices : nil

@@ -182,6 +182,41 @@ nonisolated final class ArchiveViewStateResolveTests: XCTestCase {
         XCTAssertTrue(resolved.top === files.last { $0.path == files[450].path })
     }
 
+    func testPathHelpersMatchTheInlineExpressionsByteForByte() {
+        let names = ["a", "file.txt", "", "caf\u{E9}", "cafe\u{301}", "か\u{3099}", "\u{301}x", "日本語.txt", "\u{212B}"]
+        let parents = ["", "a", "a/b", "caf\u{E9}/x", "cafe\u{301}/か\u{3099}", "資料/2026/12"]
+        for parent in parents {
+            for name in names {
+                let inline = (parent.isEmpty ? name : parent + "/" + name).precomposedStringWithCanonicalMapping
+                XCTAssertEqual(Array(ArchivePath.joined(parent, name).utf8), Array(inline.utf8), "\(parent) \(name)")
+            }
+        }
+        for path in parents + parents.map({ $0 + "/leaf/" }) + ["/a//b/c", "/"] {
+            let parts = ArchivePath.components(path).dropLast()
+            XCTAssertEqual(Array(ArchivePath.parent(of: path).utf8), Array(parts.joined(separator: "/").utf8), path)
+            let ancestors = (1..<(parts.count + 1)).map { parts.prefix($0).joined(separator: "/") }
+            XCTAssertEqual(ArchivePath.ancestorPaths(of: path).map { Array($0.utf8) }, ancestors.map { Array($0.utf8) }, path)
+        }
+        XCTAssertEqual(ArchivePath.ancestorPaths(of: "a/b/c.txt"), ["a", "a/b"])
+        XCTAssertEqual(ArchivePath.ancestorPaths(of: "a"), [])
+        XCTAssertEqual(ArchivePath.parent(of: "a"), "")
+    }
+
+    func testExpandingAncestorsKeepsTheSelectionAndAddsOnlyFoldersAboveThePath() {
+        var state = ArchiveViewState(selectedPaths: ["x"], expandedPaths: ["x"], topPath: "x")
+        state.selectedEntryIndices = [4]
+        state.generation = 2
+        state.collapsedPaths = ["y"]
+        let expanded = state.expandingAncestors(of: "a/b/c.txt")
+        XCTAssertEqual(expanded.expandedPaths, ["x", "a", "a/b"])
+        XCTAssertEqual(expanded.selectedPaths, ["x"])
+        XCTAssertEqual(expanded.selectedEntryIndices, [4])
+        XCTAssertEqual(expanded.collapsedPaths, ["y"])
+        XCTAssertEqual(expanded.topPath, "x")
+        XCTAssertEqual(expanded.generation, 2)
+        XCTAssertEqual(state.expandingAncestors(of: "top.txt").expandedPaths, ["x"])
+    }
+
     func testRepresentedEntriesAndTreeTotalsPerKindOfNode() throws {
         let entries = [archiveColumnEntry("./", index: 0, kind: .directory), archiveColumnEntry("dir/", index: 1, kind: .directory),
                        archiveColumnEntry("dir/", index: 2, kind: .directory), archiveColumnEntry("dir/file", index: 3, size: 7),
