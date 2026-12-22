@@ -5,19 +5,42 @@ import KaitoKit
 /// 表示用の名前とは別に、展開時に必要となる元のエントリを保持する。
 // 構築中だけ変更し、公開後は全スレッドから読み取り専用で使う。
 nonisolated final class EntryNode: NSObject, @unchecked Sendable {
+    /// 一覧全体の値。数十万の node がそれぞれ空の欄を持たないよう、root だけが参照する object に分ける。
+    private final class RootInfo {
+        var archiveEntries: [ArchiveEntry] = []
+        // archiveEntries と同じ並びで、それぞれの項目を表す node。root になる項目（"./" など）は、循環参照を避けて nil にする。
+        var entryNodes: [EntryNode?] = []
+        // 番号が昇順でない一覧でだけ作る、番号から最初の位置への対応。
+        var entryPositions: [Int: Int]?
+        var directoryNodes: [EntryNode] = []
+        var pendingNodes: [UUID: EntryNode] = [:]
+        var nodeCount = 0
+        var visibleNodeCount = 0
+        var visibleSize: UInt64?
+
+        func position(ofEntryIndex index: Int) -> Int? {
+            if let entryPositions { return entryPositions[index] }
+            // 読み込んだままの一覧では番号と位置が一致する。項目を除いた一覧では、番号の昇順を使って探す。
+            if archiveEntries.indices.contains(index), archiveEntries[index].index == index { return index }
+            var low = 0, high = archiveEntries.count
+            while low < high {
+                let middle = (low + high) / 2
+                if archiveEntries[middle].index < index { low = middle + 1 } else { high = middle }
+            }
+            return low < archiveEntries.count && archiveEntries[low].index == index ? low : nil
+        }
+    }
+
     private(set) weak var parent: EntryNode?
-    private(set) var archiveEntries: [ArchiveEntry] = []
-    private(set) var directoryNodes: [EntryNode] = []
-    private(set) var pendingNodes: [UUID: EntryNode] = [:]
-    private(set) var nodeCount = 0
-    private(set) var visibleNodeCount = 0
-    private(set) var visibleSize: UInt64?
+    private var rootInfo: RootInfo?
+    var archiveEntries: [ArchiveEntry] { rootInfo?.archiveEntries ?? [] }
+    var directoryNodes: [EntryNode] { rootInfo?.directoryNodes ?? [] }
+    var pendingNodes: [UUID: EntryNode] { rootInfo?.pendingNodes ?? [:] }
+    var nodeCount: Int { rootInfo?.nodeCount ?? 0 }
+    var visibleNodeCount: Int { rootInfo?.visibleNodeCount ?? 0 }
+    var visibleSize: UInt64? { rootInfo?.visibleSize }
     private(set) var editOccupancy: ArchivePathOccupancy.Overlay?
     private(set) var treeOrder = 0
-    // archiveEntries と同じ並びで、それぞれの項目を表す node。root になる項目（"./" など）は、循環参照を避けて nil にする。
-    private var entryNodes: [EntryNode?] = []
-    // 番号が昇順でない一覧でだけ作る、番号から最初の位置への対応。
-    private var entryPositions: [Int: Int]?
     let name: String
     private(set) var path: String = ""
     let isDirectory: Bool
@@ -79,10 +102,11 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
         defer { span?.end() }
         #endif
         ArchiveReservationDiagnostics.record(.tree)
-        let root = EntryNode(name: "", isDirectory: true)
-        root.archiveEntries = entries
+        let root = EntryNode(name: "", isDirectory: true), info = RootInfo()
+        root.rootInfo = info
+        info.archiveEntries = entries
         if !zip(entries, entries.dropFirst()).allSatisfy({ $0.index < $1.index }) {
-            root.entryPositions = Dictionary(zip(entries.lazy.map(\.index), entries.indices), uniquingKeysWith: { first, _ in first })
+            info.entryPositions = Dictionary(zip(entries.lazy.map(\.index), entries.indices), uniquingKeysWith: { first, _ in first })
         }
         var entryNodes: [EntryNode?] = []
         entryNodes.reserveCapacity(entries.count)
@@ -117,7 +141,7 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
                 entryNodes.append(node)
             }
         }
-        root.entryNodes = entryNodes
+        info.entryNodes = entryNodes
         // 子から親へ集計し、ディレクトリ自体の記録サイズは加算しない。
         for node in nodes.reversed() where node.isDirectory {
             node.size = sum(node.children.lazy.map(\.size))
@@ -142,15 +166,15 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
                 }
             }
         }
-        root.directoryNodes = directoryNodes
-        root.nodeCount = nodes.count - 1
-        root.visibleNodeCount = visibleNodeCount
-        root.visibleSize = visibleSize
+        info.directoryNodes = directoryNodes
+        info.nodeCount = nodes.count - 1
+        info.visibleNodeCount = visibleNodeCount
+        info.visibleSize = visibleSize
         var order = 0, pending = [root]
         while let node = pending.popLast() {
             node.treeOrder = order
             order += 1
-            if let id = node.entry?.pendingID { root.pendingNodes[id] = node }
+            if let id = node.entry?.pendingID { info.pendingNodes[id] = node }
             pending.append(contentsOf: node.children.reversed())
         }
         return root
@@ -196,28 +220,16 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
 
     /// 番号が `index` の項目を持つ node。root になる項目と、同じフォルダの後の項目に置き換えられた項目では nil。
     func node(forEntryIndex index: Int) -> EntryNode? {
-        guard let position = position(ofEntryIndex: index) else { return nil }
-        let components = archiveEntries[position].pathComponents.drop(while: { $0 == "." })
-        if let entryPositions, entryPositions.count < archiveEntries.count {
+        guard let info = rootInfo, let position = info.position(ofEntryIndex: index) else { return nil }
+        let components = info.archiveEntries[position].pathComponents.drop(while: { $0 == "." })
+        if let positions = info.entryPositions, positions.count < info.archiveEntries.count {
             // 同じ番号が重なる一覧では、最初の項目と同じパスの中で、並びの最初のものを選ぶ。
             return nodes(at: components.joined(separator: "/")).first { $0.entry?.index == index }
         }
         // 区切りを含む名前や空の名前の項目は、パスで引けないので番号でも引かない。
-        guard let node = entryNodes[position], node.entry?.index == index,
+        guard let node = info.entryNodes[position], node.entry?.index == index,
               components.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(47) }) else { return nil }
         return node
-    }
-
-    private func position(ofEntryIndex index: Int) -> Int? {
-        if let entryPositions { return entryPositions[index] }
-        // 読み込んだままの一覧では番号と位置が一致する。項目を除いた一覧では、番号の昇順を使って探す。
-        if archiveEntries.indices.contains(index), archiveEntries[index].index == index { return index }
-        var low = 0, high = archiveEntries.count
-        while low < high {
-            let middle = (low + high) / 2
-            if archiveEntries[middle].index < index { low = middle + 1 } else { high = middle }
-        }
-        return low < archiveEntries.count && archiveEntries[low].index == index ? low : nil
     }
 
     private func directory(named name: String, nodes: inout [EntryNode]) -> EntryNode {
