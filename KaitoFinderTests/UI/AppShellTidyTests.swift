@@ -423,4 +423,52 @@ nonisolated final class AppShellTidyTests: XCTestCase {
             sheet.finish()
         }
     }
+
+    @MainActor func testProgressSheetLeavesUnchangedLabelsAloneUntilForced() throws {
+        let bundle = try LocalizationAcceptance.bundle("ja")
+        let progress = Progress(totalUnitCount: 4)
+        let sheet = ExtractionProgressSheet(progress: progress, detail: "photo.jpg", bundle: bundle, revealDelay: .seconds(60))
+        defer { sheet.finish() }
+        XCTAssertEqual(sheet.statusLabel.stringValue, "0 / 4項目")
+        // 表示を外から書き換え、描き直したところだけが元に戻ることを見る。
+        sheet.statusLabel.stringValue = "status"
+        sheet.detailLabel.stringValue = "detail"
+        sheet.refresh()
+        XCTAssertEqual(sheet.statusLabel.stringValue, "status")
+        XCTAssertEqual(sheet.detailLabel.stringValue, "detail")
+        progress.completedUnitCount = 1
+        sheet.refresh()
+        XCTAssertEqual(sheet.statusLabel.stringValue, "1 / 4項目")
+        XCTAssertEqual(sheet.indicator.doubleValue, 0.25)
+        XCTAssertEqual(sheet.detailLabel.stringValue, "detail")
+        sheet.refresh(force: true)
+        assertMatchesFreshRendering(sheet, bundle: bundle, "force")
+    }
+
+    @MainActor func testProgressSheetUpdatesPeriodicallyOnlyAfterReveal() async throws {
+        let bundle = try LocalizationAcceptance.bundle("ja")
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        defer { parent.close() }
+        let hidden = ExtractionProgressSheet(progress: Progress(totalUnitCount: 4), bundle: bundle, revealDelay: .seconds(60))
+        hidden.begin(on: parent)
+        hidden.progress.completedUnitCount = 1
+        // 定期的な更新（100 ms ごと）の二回分を待っても、見えないシートは描き直さない。
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(hidden.statusLabel.stringValue, "0 / 4項目")
+        hidden.refresh()
+        XCTAssertEqual(hidden.statusLabel.stringValue, "1 / 4項目")
+        hidden.finish()
+
+        let sheet = ExtractionProgressSheet(progress: Progress(totalUnitCount: 4), bundle: bundle, revealDelay: .milliseconds(50))
+        defer { sheet.finish() }
+        sheet.begin(on: parent)
+        sheet.progress.completedUnitCount = 2
+        try await waitUntil { parent.attachedSheet === sheet.window }
+        // 最初に見えた時点で、待っている間の進みが反映されている。
+        XCTAssertEqual(sheet.statusLabel.stringValue, "2 / 4項目")
+        sheet.progress.completedUnitCount = 3
+        try await waitUntil { sheet.statusLabel.stringValue == "3 / 4項目" }
+    }
 }
