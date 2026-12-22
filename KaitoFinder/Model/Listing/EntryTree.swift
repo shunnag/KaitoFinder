@@ -47,7 +47,9 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
     private(set) var entry: ArchiveEntry?
     private(set) var children: [EntryNode] = []
     // 表示では併合する directory entry も、展開時の重複検査では失わない。
-    private(set) var representedEntries: [ArchiveEntry]
+    private var directoryEntries: [ArchiveEntry] = []
+    /// この node が表す項目。フォルダ以外では entry の一件だけなので、node ごとに配列を持たない。
+    var representedEntries: [ArchiveEntry] { isDirectory ? directoryEntries : entry.map { [$0] } ?? [] }
     private var directories: [String: EntryNode] = [:]
     private(set) var size: UInt64?
     private(set) var compressedSize: UInt64?
@@ -65,7 +67,6 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
         self.name = name
         self.isDirectory = isDirectory
         self.entry = entry
-        representedEntries = entry.map { [$0] } ?? []
         size = entry?.uncompressedSize
         compressedSize = entry?.compressedSize
     }
@@ -117,7 +118,7 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
             // tar の先頭の ./ だけを表示上取り除く。.. や途中の . は解決しない。
             let components = entry.pathComponents.drop(while: { $0 == "." })
             guard let leaf = components.last else {
-                root.representedEntries.append(entry)
+                root.directoryEntries.append(entry)
                 entryNodes.append(nil)
                 continue
             }
@@ -128,7 +129,7 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
             if entry.kind == .directory {
                 let directory = parent.directory(named: leaf, nodes: &nodes)
                 directory.entry = entry
-                directory.representedEntries.append(entry)
+                directory.directoryEntries.append(entry)
                 entryNodes.append(directory)
             } else {
                 // 同名ファイルや、ファイルとフォルダの衝突も消さずに表示する。
