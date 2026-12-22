@@ -5,7 +5,7 @@ import Synchronization
 import XCTest
 @testable import KaitoFinder
 
-/// ArchiveDocument・ArchiveWindowController の即時表示と名前索引の準備を確かめる 13 テスト。
+/// ArchiveDocument・ArchiveWindowController の即時表示と名前索引の準備を確かめる 14 テスト。
 /// DeferredSaveFixture・ScenarioGate を使い、表示行・読み込み表示・世代と占有表の整合を観測する。
 nonisolated final class ImmediateOpeningTests: XCTestCase {
     @MainActor private func controller(_ document: ArchiveDocument) throws -> ArchiveWindowController {
@@ -362,6 +362,7 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
 
     @MainActor func testListLoadingIndicatorRevealsAfterTheSharedDelayByDefault() async throws {
         let indicator = ArchiveListLoadingIndicator(bundle: .main), started = ContinuousClock.now
+        XCTAssertEqual(indicator.revealDelay, ArchiveProgressTiming.revealDelay)
         let token = indicator.begin()
         XCTAssertFalse(indicator.isVisible)
         try await waitUntil { indicator.isVisible }
@@ -370,6 +371,23 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         indicator.finish(token)
         XCTAssertFalse(indicator.isVisible)
         XCTAssertTrue(indicator.view.isHidden)
+    }
+
+    @MainActor func testListLoadingIndicatorFollowsItsOwnRevealDelay() async throws {
+        let indicator = ArchiveListLoadingIndicator(bundle: .main)
+        indicator.revealDelay = .seconds(60)
+        indicator.begin()
+        try await assertStays({ !indicator.isVisible }, for: ArchiveProgressTiming.revealDelay + .milliseconds(100))
+        indicator.revealDelay = .milliseconds(50)
+        let replaced = indicator.begin(), current = indicator.begin()
+        try await waitUntil { indicator.isVisible }
+        indicator.finish(replaced)
+        XCTAssertTrue(indicator.isVisible)
+        indicator.finish(current)
+        XCTAssertFalse(indicator.isVisible)
+        indicator.begin()
+        indicator.cancel()
+        try await assertStays({ !indicator.isVisible }, for: indicator.revealDelay + .milliseconds(100))
     }
 
     // EntryNode の占有計算（renameOccupancy・editOccupancy・buildRenameOccupancy）と比べる独立の参照実装。
