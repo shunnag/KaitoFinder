@@ -152,6 +152,28 @@ nonisolated final class SaveAsSingleDisplayTests: XCTestCase {
         XCTAssertNil(controller.listLoadingTokenForTesting)
     }
 
+    // MARK: - 一覧を組み立てる回数
+
+    @MainActor func testSaveAsBuildsInstallsAndDisplaysListOnce() async throws {
+        for showsWindow in [false, true] {
+            let fixture = try DeferredSaveFixture(), document = fixture.document
+            defer { document.close() }
+            if showsWindow { _ = try await openWindow(fixture) }
+            _ = try await document.append(urls: [fixture.file("added.txt")], to: "folder", progress: Progress())
+            _ = try await document.rename(fixture.node("b.txt"), to: "renamed.txt", progress: Progress())
+            let log = StageLog(), destination = fixture.directory.url.appendingPathComponent("saved.zip")
+            try await ArchiveStageDiagnostics.observer.withValue({ log.record($0) }) {
+                try await document.savePendingAs(using: creator(fixture, destination: destination), on: nil, progress: Progress())
+                await document.waitForDeferredPreparationForTesting()
+            }
+            let label = "window: \(showsWindow), \(log.stages.map(\.rawValue))"
+            XCTAssertEqual(log.count(.treeBuild), 1, label)
+            XCTAssertEqual(log.count(.editingInstall), 1, label)
+            XCTAssertEqual(log.count(.updaterPreparation), 1, label)
+            XCTAssertEqual(log.count(.display), showsWindow ? 1 : 0, label)
+        }
+    }
+
     // MARK: - 開いた直後の最初の一覧
 
     @MainActor func testFirstDeferredDisplayEndsLoadingBeforePreparation() async throws {

@@ -738,7 +738,8 @@ import Synchronization
     /// 旧 session の後始末が、文書の close を見に行く間隔。
     private static let closeMonitorInterval: Duration = .milliseconds(50)
 
-    func switchBackingFile(to url: URL, password: String? = nil) async throws {
+    /// 文書の参照先を別の書庫へ切り替える。`displaysList` が false なら、切り替えた書庫の一覧は呼び出し側が表示する。
+    func switchBackingFile(to url: URL, password: String? = nil, displaysList: Bool = true) async throws {
         guard !closed, let oldSession = session else { throw CancellationError() }
         guard mutationTask == nil, undoTask == nil, !switchingBackingFile else {
             throw ExtractionFailure.refused(String(localized: "アーカイブを変更しています。"))
@@ -813,7 +814,7 @@ import Synchronization
         // 受信側は別名で保存が終わってから要求できる。promise がある時の後始末は待たない。
         if !hasPromises { await cleanup.value }
         await undoCleanup?.value
-        guard !closed, session === opened else { return }
+        guard displaysList, !closed, session === opened else { return }
         await displayAfterMutation()
     }
 
@@ -1809,8 +1810,8 @@ extension ArchiveDocument {
             guard let destination = try await creator.create(sources: [], existing: existing, on: window, progress: progress,
                                                             willPublish: deferredWillPublish) else { return }
             let modificationDate = try Self.modificationDate(atPath: destination.path)
-            // switchBackingFile の display が新しい世代へ旧予約を重ねないよう、切り替え時にだけ外す。
-            try await switchBackingFile(to: destination, password: creator.createdEncryption.password)
+            // 一覧は切り替えの中では表示せず、通知と予約の後始末を済ませた後の一度だけにする。
+            try await switchBackingFile(to: destination, password: creator.createdEncryption.password, displaysList: false)
             adoptSplitCreationNotice(creator)
             disposePending()
             clearUndoHistory()
