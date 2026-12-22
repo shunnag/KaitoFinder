@@ -19,6 +19,21 @@ final class ArchiveCreationController {
 
     init(store: ArchivePreferencesStore = .shared) { self.store = store }
 
+    /// 設定へ、作成ごとの指定を重ねる。作成計画と保存パネルが同じ結果を使う。暗号化は含めない。
+    static func writerOptions(preferences: ArchivePreferences, format: GyoshukuKit.ArchiveFormat,
+                              level: ArchiveSavePanelController.Level? = nil, method: ArchiveSavePanelController.Method? = nil,
+                              sevenZipSolid: Bool? = nil, sevenZipFilter: ArchivePreferences.SevenZipFilter? = nil,
+                              singleStreamFormat: SingleStreamFormat? = nil) -> WriterOptions {
+        var options = preferences.writerOptions(for: format)
+        if let method { options = method.applying(to: options, format: format) }
+        if format == .sevenZip {
+            if let sevenZipSolid { options.sevenZipSolid = sevenZipSolid ? .on(blockSize: nil, filesPerBlock: nil) : .off }
+            if let sevenZipFilter { options.sevenZipFilter = sevenZipFilter.writerMode }
+        }
+        if singleStreamFormat != nil { options.preserveOwnerIDs = false }
+        return level?.applying(to: options, format: format) ?? options
+    }
+
     // 保存パネルの確定時に設定を読む。表示中に変更されても古い値を使わない。
     func creationPlan(sources: [URL], destination: URL, format: GyoshukuKit.ArchiveFormat,
                       existing: ArchiveCreationPlan.Existing? = nil,
@@ -27,16 +42,11 @@ final class ArchiveCreationController {
                       method: ArchiveSavePanelController.Method? = nil, sevenZipSolid: Bool? = nil,
                       sevenZipFilter: ArchivePreferences.SevenZipFilter? = nil, singleStreamFormat: SingleStreamFormat? = nil) -> ArchiveCreationPlan {
         let preferences = store.preferences
-        var defaults = preferences.writerOptions(for: format)
-        if let method { defaults = method.applying(to: defaults, format: format) }
-        if format == .sevenZip {
-            if let sevenZipSolid { defaults.sevenZipSolid = sevenZipSolid ? .on(blockSize: nil, filesPerBlock: nil) : .off }
-            if let sevenZipFilter { defaults.sevenZipFilter = sevenZipFilter.writerMode }
-        }
-        if singleStreamFormat != nil { defaults.preserveOwnerIDs = false }
-        let options = encryption.applying(to: level?.applying(to: defaults, format: format) ?? defaults, format: format)
+        let options = Self.writerOptions(preferences: preferences, format: format, level: level, method: method, sevenZipSolid: sevenZipSolid,
+                                         sevenZipFilter: sevenZipFilter, singleStreamFormat: singleStreamFormat)
         return ArchiveCreationPlan(sources: sources, destination: destination, format: format,
-                                   options: options, existing: existing, importOptions: preferences.importOptions, singleStreamFormat: singleStreamFormat)
+                                   options: encryption.applying(to: options, format: format), existing: existing,
+                                   importOptions: preferences.importOptions, singleStreamFormat: singleStreamFormat)
     }
 
     func createAndOpen(sources: [URL], existing: ArchiveCreationPlan.Existing? = nil,

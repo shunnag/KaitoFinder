@@ -60,18 +60,8 @@ final class ArchiveSavePanelController {
     var levels: [Level] { capability?.levels ?? [.normal] }
     var selectedLevelIndex: Int { levels.firstIndex(of: level) ?? 0 }
     var writerOptions: WriterOptions {
-        let defaults = store.preferences.writerOptions(for: format)
-        var options = level.applying(to: method.applying(to: defaults, format: format), format: format)
-        if showsSevenZipOptions {
-            options.sevenZipSolid = sevenZipSolid ? .on(blockSize: nil, filesPerBlock: nil) : .off
-            options.sevenZipFilter = sevenZipFilter.writerMode
-        }
-        if singleStreamFormat != nil {
-            options.preserveOwnerIDs = false
-            options.password = nil
-            options.encryptsSevenZipHeaders = false
-        }
-        return options
+        ArchiveCreationController.writerOptions(preferences: store.preferences, format: format, level: level, method: method,
+                                                sevenZipSolid: sevenZipSolid, sevenZipFilter: sevenZipFilter, singleStreamFormat: singleStreamFormat)
     }
 
     func selectLevel(at index: Int) {
