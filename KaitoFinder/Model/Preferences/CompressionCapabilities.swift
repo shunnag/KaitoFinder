@@ -154,11 +154,6 @@ nonisolated struct CompressionCapability: Sendable {
             let selected = CompressionCapability.all.first { $0.field.key == key && $0.selection?.isSelected(in: preferences) == true }
             return (selected?.codec.levels ?? levels).contains(level)
         }
-
-        func savable(_ level: Int, in preferences: ArchivePreferences) -> Int {
-            if accepts(level, in: preferences) { return level }
-            return clampsOnSave ? min(levels.upperBound, max(levels.lowerBound, level)) : standard
-        }
     }
 
     let format: GyoshukuKit.ArchiveFormat
