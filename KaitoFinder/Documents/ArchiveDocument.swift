@@ -559,12 +559,12 @@ import Synchronization
         mutationTask = Task { _ = await task.result }
         mutationProgress = progress
         cancelMutation = { publication.cancelBeforePublication(progress: progress) { task.cancel() } }
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
+        updateUndoSuspension()
         defer {
             mutationTask = nil
             mutationProgress = nil
             cancelMutation = nil
-            (undoManager as? ArchiveUndoManager)?.isSuspended = closed || session.requiresSplitRecovery
+            updateUndoSuspension()
         }
         do {
             let result = try await withTaskCancellationHandler {
@@ -585,6 +585,17 @@ import Synchronization
     }
 
     // MARK: - 取り消しとメニュー
+
+    /// 進んでいる作業から undo/redo を止めるかを決め直す。作業を始めた後と終えた後に、その状態を書き換えてから呼ぶ。
+    /// - Parameter ignoresSplitRecovery: 復旧待ちの分割書庫でも、作業が終われば再開する。
+    private func updateUndoSuspension(ignoresSplitRecovery: Bool = false) {
+        // 保存前モードの取り消しは予約値を同期で戻し終えている。undoTask は一覧を作り直すだけなので、続けて取り消せるように数えない。
+        let isRestoringArchive = undoTask != nil && pendingUndoRefresh == nil
+        (undoManager as? ArchiveUndoManager)?.isSuspended = ArchiveUndoSuspension(
+            isClosed: closed, isSavingDeferred: deferredSave != nil, isReserving: reservationInFlight, isMutating: mutationTask != nil,
+            isRestoringArchive: isRestoringArchive, isSwitchingBackingFile: switchingBackingFile,
+            requiresSplitRecovery: !ignoresSplitRecovery && session?.requiresSplitRecovery == true).isSuspended
+    }
 
     /// NSUndoManager の履歴と、その handler が保持する予約値の両方を捨てる。
     private func clearUndoHistory() {
@@ -662,13 +673,12 @@ import Synchronization
         if repairingUndoRegistration { return }
         let wasUndo = manager.isUndoing
         let previousGeneration = session.generation
-        manager.isSuspended = true
         undoFailure = nil
         undoTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.undoTask = nil
-                manager.isSuspended = self.closed
+                self.updateUndoSuspension(ignoresSplitRecovery: true)
             }
             do {
                 try await session.restoreUndoSlot(action.id, from: self.archiveUndoStack)
@@ -676,6 +686,7 @@ import Synchronization
                 self.undoFailure = error
                 if !self.closed, session.generation == previousGeneration {
                     // 置換前の失敗なら byte は不変。進んだ NSUndoManager の位置だけを戻す。
+                    // 置換の作業中のまま一時的に動かすので、状態からは決めずに直接切り替える。
                     self.repairingUndoRegistration = true
                     manager.isSuspended = false
                     if wasUndo { manager.redo() } else { manager.undo() }
@@ -694,6 +705,7 @@ import Synchronization
                 await self.displayAfterMutation()
             }
         }
+        updateUndoSuspension()
     }
 
     @objc func undo(_ sender: Any?) { undoManager?.undo() }
@@ -745,10 +757,10 @@ import Synchronization
             throw ExtractionFailure.refused(String(localized: "アーカイブを変更しています。"))
         }
         switchingBackingFile = true
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
+        updateUndoSuspension()
         defer {
             switchingBackingFile = false
-            (undoManager as? ArchiveUndoManager)?.isSuspended = closed
+            updateUndoSuspension(ignoresSplitRecovery: true)
             // 切り替えに成功すると移動の記録は消える。失敗したときだけ、待たせた移動への追従をやり直す。
             retryReportedMove()
         }
@@ -1053,7 +1065,6 @@ import Synchronization
             return
         }
         let progress = Progress(), publication = ArchiveSavePublication()
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
         let sheet = ExtractionProgressSheet(progress: progress, title: String(localized: "保存"), detail: displayName)
         if let window = windowControllers.first?.window { sheet.begin(on: window) }
         let task = Task {
@@ -1089,6 +1100,7 @@ import Synchronization
         deferredSave = DeferredSaveOperation(task: task, progress: progress,
             cancellation: publication.watchCancellation(progress: progress) { task.cancel() },
             sheet: sheet, publication: publication)
+        updateUndoSuspension()
     }
 
     override func revert(toContentsOf url: URL, ofType typeName: String) throws {
@@ -1173,6 +1185,7 @@ import Synchronization
 
     private func disposeUndoStack() {
         clearUndoHistory()
+        // 終了の準備（prepareForTermination）は文書を閉じずに履歴を捨てるので、状態からは決めずに直接止める。
         (undoManager as? ArchiveUndoManager)?.isSuspended = true
         if mutationProgress?.isCancellable == true { mutationProgress?.cancel() }
         cancelMutation?()
@@ -1226,10 +1239,10 @@ extension ArchiveDocument {
             throw ExtractionFailure.refused(String(localized: "アーカイブを変更しています。"))
         }
         reservationInFlight = true
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
+        updateUndoSuspension()
         defer {
             reservationInFlight = false
-            (undoManager as? ArchiveUndoManager)?.isSuspended = closed || isDeferredSaveRunning
+            updateUndoSuspension(ignoresSplitRecovery: true)
             retryReportedMove()
         }
         try await verifyReservationIdentity()
@@ -1604,7 +1617,7 @@ extension ArchiveDocument {
         deferredSave?.cancellation?.invalidate()
         deferredSave?.publication?.finish()
         deferredSave = nil
-        (undoManager as? ArchiveUndoManager)?.isSuspended = closed || session?.requiresSplitRecovery == true
+        updateUndoSuspension()
         retryReportedMove()
     }
 
@@ -1715,12 +1728,12 @@ extension ArchiveDocument {
 
     private func beginDeferredRevert() -> Task<Void, Error> {
         let token = changeCountToken(for: .saveOperation)
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
         let task = Task {
             defer { finishDeferredSave() }
             try await performDeferredRevert(token: token)
         }
         deferredSave = DeferredSaveOperation(task: task)
+        updateUndoSuspension()
         return task
     }
 
@@ -1791,7 +1804,6 @@ extension ArchiveDocument {
         }
         configureSplitCreation(creator)
         let token = changeCountToken(for: .saveOperation), publication = ArchiveSavePublication()
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
         let task = Task {
             defer { finishDeferredSave() }
             await loadingTask?.value
@@ -1824,6 +1836,7 @@ extension ArchiveDocument {
         deferredSave = DeferredSaveOperation(task: task, progress: progress,
             cancellation: publication.watchCancellation(progress: progress) { task.cancel() },
             publication: publication, creation: creator)
+        updateUndoSuspension()
         try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {

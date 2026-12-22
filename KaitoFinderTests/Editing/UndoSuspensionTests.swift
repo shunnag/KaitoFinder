@@ -260,4 +260,22 @@ nonisolated final class UndoSuspensionTests: XCTestCase {
         XCTAssertFalse(manager.canUndo)
         XCTAssertEqual(document.pendingChanges.createdFolders.map(\.path), ["pending/"])
     }
+
+    // MARK: - 状態の組み合わせ
+
+    func testAnySingleReasonSuspendsUndo() {
+        let reasons: [(String, WritableKeyPath<ArchiveUndoSuspension, Bool>)] = [
+            ("closed", \.isClosed), ("deferred save", \.isSavingDeferred), ("reservation", \.isReserving), ("mutation", \.isMutating),
+            ("archive restoration", \.isRestoringArchive), ("backing file switch", \.isSwitchingBackingFile),
+            ("split recovery", \.requiresSplitRecovery)
+        ]
+        for combination in 0..<(1 << reasons.count) {
+            var state = ArchiveUndoSuspension(), names: [String] = []
+            for (bit, (name, reason)) in reasons.enumerated() where combination & (1 << bit) != 0 {
+                state[keyPath: reason] = true
+                names.append(name)
+            }
+            XCTAssertEqual(state.isSuspended, !names.isEmpty, "\(names)")
+        }
+    }
 }
