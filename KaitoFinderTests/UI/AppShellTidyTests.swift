@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import KaitoFinder
 
@@ -210,6 +211,19 @@ nonisolated final class AppShellTidyTests: XCTestCase {
         XCTAssertEqual(counter.value, 6)
         zone.draggingEnded(accepted)
         XCTAssertEqual(dropped, [[archive]])
+    }
+
+    @MainActor func testArchiveContentTypesOfTheApplicationMatchItsInfoPlist() throws {
+        let documents = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]])
+        let identifiers = Set(documents.flatMap { $0["LSItemContentTypes"] as? [String] ?? [] }).sorted()
+        XCTAssertFalse(identifiers.isEmpty)
+        let expected = identifiers.map { UTType($0) ?? UTType(importedAs: $0) }
+        for _ in 0..<2 {
+            XCTAssertEqual(ArchiveBatchExtractionController.archiveContentTypes(), expected)
+            XCTAssertEqual(ArchiveBatchExtractionController.archiveContentTypes(bundle: .main), expected)
+        }
+        // ほかの bundle には、アプリの一覧を返さない。
+        XCTAssertEqual(ArchiveBatchExtractionController.archiveContentTypes(bundle: Bundle(for: AppShellTidyTests.self)), [])
     }
 
     // MARK: - 巻サイズ
