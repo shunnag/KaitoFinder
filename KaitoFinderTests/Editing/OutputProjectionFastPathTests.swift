@@ -181,6 +181,8 @@ nonisolated final class OutputProjectionFastPathTests: XCTestCase {
                     let actual = items.enumerated().map { entry($0.element, index: $0.offset) }
                     let result = projection.validationFailure(entries: actual)
                     XCTAssertEqual(result, Reference.failure(projection, actual), "\(round) \(protection) \(change)")
+                    XCTAssertEqual(result, Reference.sevenZipFailure(projection, actual) ?? projection.multisetValidationFailure(actual),
+                                   "\(round) \(protection) \(change)")
                     if change == .equal { XCTAssertNil(result, "\(round) \(protection)") }
                     switch result {
                     case nil: passed += 1
@@ -196,6 +198,22 @@ nonisolated final class OutputProjectionFastPathTests: XCTestCase {
         XCTAssertGreaterThan(projections, 1_000)
         XCTAssertGreaterThan(encryptions, 1_000)
     }
+
+    #if DEBUG
+    func testOnlyListsMatchingInOrderSkipNameKeys() {
+        let existing = (0..<100).map { archiveColumnEntry("dir/file\($0)", index: $0, size: UInt64($0)) }
+        let projection = ArchiveOutputProjection(existing: existing, additions: [.init(adding: "added", kind: .file)], mode: .inPlace)
+        let matching = existing + [archiveColumnEntry("added", index: 100, size: 7)]
+        func keys(_ actual: [ArchiveEntry]) -> Int {
+            let counter = ArchiveTestCounter()
+            ArchiveTestCounters.editPlanKeys.withValue(counter) { XCTAssertNil(projection.validationFailure(entries: actual)) }
+            return counter.value
+        }
+        XCTAssertEqual(keys(matching), 0)
+        XCTAssertGreaterThan(keys(Array(matching.reversed())), 0)
+        XCTAssertGreaterThan(keys(existing + [archiveColumnEntry("./added", index: 100, size: 7)]), 0)
+    }
+    #endif
 
     func testAdditionsAndCarriedItemsWithTheSameNameMatchInEitherOrder() {
         let carried = archiveColumnEntry("same", index: 0, size: 5)
