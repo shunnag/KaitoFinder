@@ -251,6 +251,33 @@ nonisolated final class ArchivePreferencesTests: XCTestCase {
         XCTAssertEqual(calls.withLock { $0 }, 2)
     }
 
+    #if DEBUG
+    @MainActor func testSharedStoreAndReadersUseOneInjectedSuite() throws {
+        typealias Store = ArchivePreferencesStore
+        let suite = try ArchivePreferencesTestDefaults(), original = Store.shared
+        let hardware = ArchiveHardware(processors: 8, memory: 64 << 30)
+        let standardValues = { [Store.Key.powerPolicy, Store.Key.dictionaryLimit].map { UserDefaults.standard.object(forKey: $0) as? NSObject } }
+        let before = standardValues()
+        Store.shared = Store(defaults: suite.defaults)
+        defer { Store.shared = original }
+        for (policy, limit) in [(ArchivePreferences.PowerPolicy.alwaysUseAllCores, 8), (.reduceInLowPowerModeOrThermalPressure, 1)] {
+            Store.shared.preferences.powerPolicy = policy
+            Store.shared.preferences.dictionaryLimitGiB = limit
+            XCTAssertEqual(suite.defaults.string(forKey: Store.Key.powerPolicy), policy.rawValue)
+            XCTAssertEqual(suite.defaults.integer(forKey: Store.Key.dictionaryLimit), limit)
+            XCTAssertEqual(Store.storedPowerPolicy(), policy)
+            XCTAssertEqual(Store.storedDictionaryLimitGiB(), limit)
+            XCTAssertEqual(Store.effectiveDictionarySize(hardware: hardware), UInt64(limit) << 30)
+            let plan = ArchiveCreationController().creationPlan(sources: [], destination: URL(fileURLWithPath: "/tmp/injected.zip"), format: .zip)
+            XCTAssertEqual(plan.options.powerPolicy, policy.writerPolicy)
+        }
+        XCTAssertEqual(standardValues(), before)
+        Store.shared = original
+        XCTAssertEqual(Store.storedPowerPolicy(), Store.storedPowerPolicy(defaults: .standard))
+        XCTAssertEqual(Store.storedDictionaryLimitGiB(), Store.storedDictionaryLimitGiB(defaults: .standard))
+    }
+    #endif
+
     private func assertOptions(_ actual: WriterOptions, _ expected: WriterOptions,
                                file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(actual.compressionMethod, expected.compressionMethod, file: file, line: line)

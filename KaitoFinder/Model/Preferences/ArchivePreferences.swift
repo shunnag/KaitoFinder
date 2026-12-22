@@ -2,6 +2,7 @@ import CoreFoundation
 import Foundation
 import GyoshukuKit
 import KaitoKit
+import Synchronization
 
 /// 書き込み処理へ安全に渡せる設定値。展開設定は一括展開の入口から参照する。
 nonisolated struct ArchivePreferences: Sendable, Equatable {
@@ -146,7 +147,21 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
 }
 
 @MainActor final class ArchivePreferencesStore {
+    #if DEBUG
+    /// テストは、設定を読む前に差し替えて、プロセス全体の設定を一つの suite へ移せる。
+    /// 差し替える前に `shared` を受け取った側は、元の保存先を使い続ける。
+    static var shared = ArchivePreferencesStore(defaults: .standard) {
+        didSet { replacementDefaults.withLock { $0 = SharedDefaults(value: shared.defaults) } }
+    }
+    // UserDefaults はどのスレッドからも使えるが、Sendable とは宣言されていない。
+    nonisolated private struct SharedDefaults: @unchecked Sendable { let value: UserDefaults }
+    nonisolated private static let replacementDefaults = Mutex<SharedDefaults?>(nil)
+    /// MainActor の外から読む設定も、`shared` と同じ保存先から読む。
+    nonisolated static var sharedDefaults: UserDefaults { replacementDefaults.withLock { $0 }?.value ?? .standard }
+    #else
     static let shared = ArchivePreferencesStore(defaults: .standard)
+    nonisolated static var sharedDefaults: UserDefaults { .standard }
+    #endif
     static let didChange = Notification.Name("ArchivePreferencesDidChange")
 
     nonisolated enum Key {
@@ -199,15 +214,15 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
 
     init(defaults: UserDefaults) { self.defaults = defaults }
 
-    nonisolated static func storedPowerPolicy(defaults: UserDefaults = .standard) -> ArchivePreferences.PowerPolicy {
+    nonisolated static func storedPowerPolicy(defaults: UserDefaults = ArchivePreferencesStore.sharedDefaults) -> ArchivePreferences.PowerPolicy {
         stored(.powerPolicy, in: defaults).powerPolicy
     }
 
-    nonisolated static func storedDictionaryLimitGiB(defaults: UserDefaults = .standard) -> Int {
+    nonisolated static func storedDictionaryLimitGiB(defaults: UserDefaults = ArchivePreferencesStore.sharedDefaults) -> Int {
         stored(.dictionaryLimit, in: defaults).dictionaryLimitGiB
     }
 
-    nonisolated static func effectiveDictionarySize(defaults: UserDefaults = .standard,
+    nonisolated static func effectiveDictionarySize(defaults: UserDefaults = ArchivePreferencesStore.sharedDefaults,
                                                      hardware: ArchiveHardware = .current) -> UInt64 {
         hardware.dictionarySize(for: storedDictionaryLimitGiB(defaults: defaults))
     }
