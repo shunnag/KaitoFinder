@@ -83,10 +83,7 @@ nonisolated final class DragCopyOutTests: XCTestCase {
             calls.withLock { $0 += 1 }
             failure.withLock { $0 = error }
         }
-        let deadline = ContinuousClock.now + .seconds(10)
-        while calls.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil("書き出しの完了通知が届くこと") { calls.withLock { $0 } > 0 }
         // 完了後の二重通知も観測する。各成功・失敗・取消し経路で件数を明示的に assert。
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(calls.withLock { $0 }, 1)
@@ -637,6 +634,8 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         registry.ended(sessionID: 1)
         let delegate = try XCTUnwrap(promise.provider.delegate as? ArchiveFilePromise)
         let gate = DispatchSemaphore(value: 0)
+        // 途中の待ちが時間切れで抜けても、完了通知の中で待つ thread を残さない。
+        defer { gate.signal() }
         let calls = Mutex(0)
         let error = Mutex<(any Error)?>(nil)
         delegate.filePromiseProvider(promise.provider, writePromiseTo: fixture.output.appendingPathComponent("file")) { @Sendable failure in
@@ -644,16 +643,11 @@ nonisolated final class DragCopyOutTests: XCTestCase {
             calls.withLock { $0 += 1 }
             gate.wait()
         }
-        let deadline = ContinuousClock.now + .seconds(10)
-        while calls.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil("書き出しの完了通知が始まること") { calls.withLock { $0 } > 0 }
         registry.sweep(now: Date().addingTimeInterval(registry.gracePeriod + 1))
         XCTAssertEqual(registry.count, 1)
         gate.signal()
-        while registry.count > 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil("完了した書き出しが登録から外れること") { registry.count == 0 }
         XCTAssertEqual(calls.withLock { $0 }, 1)
         XCTAssertNil(error.withLock { $0 })
         XCTAssertEqual(registry.count, 0)
