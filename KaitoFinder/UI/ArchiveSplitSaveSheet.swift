@@ -43,7 +43,7 @@ import AppKit
 
     func choose(on window: NSWindow?) async throws -> ArchiveSplitScheduleChoice {
         while true {
-            guard try await Self.present(alert, on: window) == .alertFirstButtonReturn else { throw CancellationError() }
+            guard try await ArchiveAlertPresentation.present(alert, on: window) == .alertFirstButtonReturn else { throw CancellationError() }
             do { return try choice() }
             catch { alert.informativeText = String(localized: "64 KB以上のサイズを指定してください。") }
         }
@@ -59,7 +59,7 @@ import AppKit
         return alert
     }
     static func consent(on window: NSWindow?) async throws -> Bool {
-        try await present(hazardAlert(), on: window) == .alertSecondButtonReturn
+        try await ArchiveAlertPresentation.present(hazardAlert(), on: window) == .alertSecondButtonReturn
     }
     static func mutationAlert(schedule: VolumePlan.Schedule? = nil, bundle: Bundle = .main) -> NSAlert {
         let alert = NSAlert()
@@ -80,22 +80,6 @@ import AppKit
     }
 
     static func present(_ alert: NSAlert, on window: NSWindow?) async throws -> NSApplication.ModalResponse {
-        try Task.checkCancellation()
-        return try await withTaskCancellationHandler {
-            let response: NSApplication.ModalResponse
-            if let window {
-                response = await withCheckedContinuation { continuation in
-                    alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
-                }
-            } else { response = alert.runModal() }
-            try Task.checkCancellation()
-            return response
-        } onCancel: {
-            Task { @MainActor in
-                if let parent = alert.window.sheetParent { parent.endSheet(alert.window, returnCode: .abort) }
-                else { NSApplication.shared.abortModal() }
-                alert.window.orderOut(nil)
-            }
-        }
+        try await ArchiveAlertPresentation.present(alert, on: window)
     }
 }
