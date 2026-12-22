@@ -14,9 +14,10 @@ nonisolated enum ArchiveCreationTransaction {
             return try createSplit(plan: plan, schedule: schedule, progress: progress, willPublish: willPublish,
                 index: volumeIndex, metadataStore: metadataStore, hooks: splitHooks)
         }
+        let destination = ResolvedFile(plan.destination)
         for source in plan.sources {
             try ArchiveImportPlan.checkCancellation(progress)
-            if isSameFile(source, plan.destination) {
+            if isSameFile(source, destination) {
                 throw ExtractionFailure.refused(String(localized: "作成元の項目とは別の保存先を選んでください。"))
             }
         }
@@ -39,9 +40,11 @@ nonisolated enum ArchiveCreationTransaction {
         // 新規保存では全 source の実パスをもう一度解決する固定費を避ける。
         var destinationInfo = stat()
         if lstat(plan.destination.path, &destinationInfo) == 0 {
+            // 走査の間に保存先が差し替わり得るので、最初の検査の結果は使い回さない。
+            let destination = ResolvedFile(plan.destination)
             for item in imported.items {
                 try ArchiveImportPlan.checkCancellation(progress)
-                if isSameFile(item.url, plan.destination) {
+                if isSameFile(item.url, destination) {
                     throw ExtractionFailure.refused(String(localized: "作成元の項目とは別の保存先を選んでください。"))
                 }
             }
@@ -209,14 +212,29 @@ nonisolated enum ArchiveCreationTransaction {
         }
     }
 
+    /// symlink を解決した実パスと、その stat。多数の作成元と比べる間、保存先の解決と stat を一度で済ませる。
+    private struct ResolvedFile {
+        let url: URL
+        let info: stat?
+
+        init(_ file: URL) {
+            url = file.standardizedFileURL.resolvingSymlinksInPath()
+            var info = stat()
+            self.info = lstat(url.path, &info) == 0 ? info : nil
+        }
+    }
+
     private static func isSameFile(_ source: URL, _ destination: URL) -> Bool {
+        isSameFile(source, ResolvedFile(destination))
+    }
+
+    private static func isSameFile(_ source: URL, _ destination: ResolvedFile) -> Bool {
         let source = source.standardizedFileURL.resolvingSymlinksInPath()
-        let destination = destination.standardizedFileURL.resolvingSymlinksInPath()
-        if source == destination { return true }
+        if source == destination.url { return true }
         // 大文字・小文字だけが違う名前や hard link でも、原本を保存先にはしない。
-        var original = stat(), output = stat()
-        return lstat(source.path, &original) == 0 && lstat(destination.path, &output) == 0
-            && original.st_dev == output.st_dev && original.st_ino == output.st_ino
+        var original = stat()
+        guard let output = destination.info, lstat(source.path, &original) == 0 else { return false }
+        return original.st_dev == output.st_dev && original.st_ino == output.st_ino
     }
 
     private static func add(_ items: [ArchiveImportPlan.Item], progress: Progress, ledger: ArchiveWriteProgress, additionBase: Int = 0,
