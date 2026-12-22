@@ -8,25 +8,46 @@ nonisolated final class EntryNameMatcherTests: XCTestCase {
         name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
     }
 
+    /// 総当たりの比較の不一致。1 件ごとに assertion を呼ばず、件数と最初の数件だけを残してテストの最後に一度だけ検査する。
+    private struct Mismatches {
+        private var count = 0
+        private var samples: [String] = []
+
+        mutating func record(_ description: @autoclosure () -> String) {
+            count += 1
+            if samples.count < 10 { samples.append(description()) }
+        }
+
+        func assertEmpty(file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(count, 0, "最初の \(samples.count) 件:\n" + samples.joined(separator: "\n"), file: file, line: line)
+        }
+    }
+
     func testEveryPrintableASCIIPairMatchesFoundation() {
         let bytes = Array(UInt8(0x20)...UInt8(0x7e))
         let singles = bytes.map { String(decoding: [$0], as: UTF8.self) }
         let matchers = singles.map { EntryNameMatcher(query: $0) }
+        var mismatches = Mismatches()
         for first in bytes {
             for second in bytes {
                 let name = String(decoding: [first, second], as: UTF8.self)
                 for (query, matcher) in zip(singles, matchers) {
-                    XCTAssertEqual(matcher.matches(name), reference(name, query), "\(name.debugDescription), \(query.debugDescription)")
+                    if matcher.matches(name) != reference(name, query) {
+                        mismatches.record("\(name.debugDescription), \(query.debugDescription)")
+                    }
                 }
                 for query in [name, String(decoding: [second, first], as: UTF8.self)] {
-                    XCTAssertEqual(EntryNameMatcher(query: query).matches(name), reference(name, query))
+                    if EntryNameMatcher(query: query).matches(name) != reference(name, query) {
+                        mismatches.record("\(name.debugDescription), \(query.debugDescription)")
+                    }
                 }
             }
         }
+        mismatches.assertEmpty()
     }
 
     func testSeededRandomASCIIAndUppercaseSubstringsMatchFoundation() {
-        var random = SplitMix64(state: 0x5038_2026_0926)
+        var random = SplitMix64(state: 0x5038_2026_0926), mismatches = Mismatches()
         for index in 0..<200_000 {
             let length = index.isMultiple(of: 2) ? 1 + Int(random.next() % 24) : Int(random.next() % 25)
             let bytes = (0..<length).map { _ in UInt8(0x20 + random.next() % 95) }
@@ -40,14 +61,17 @@ nonisolated final class EntryNameMatcherTests: XCTestCase {
                 let count = 1 + Int(random.next() % 6)
                 query = String(decoding: (0..<count).map { _ in UInt8(0x20 + random.next() % 95) }, as: UTF8.self)
             }
-            XCTAssertEqual(EntryNameMatcher(query: query).matches(name), reference(name, query),
-                           "sample \(index): \(name.debugDescription), \(query.debugDescription)")
+            if EntryNameMatcher(query: query).matches(name) != reference(name, query) {
+                mismatches.record("sample \(index): \(name.debugDescription), \(query.debugDescription)")
+            }
         }
+        mismatches.assertEmpty()
     }
 
     func testEveryCJKOtherLetterRejectsPrintableASCIINamesLikeFoundation() {
         let printable = String(decoding: Array(UInt8(0x20)...UInt8(0x7e)), as: UTF8.self)
         let names = [printable, String(printable.reversed()), "", "file99999.txt", "FILE DATA 123", "e1", "^`~'\" ._-", "ee111"]
+        var mismatches = Mismatches()
         for range in [0x3040...0x30ff, 0x3400...0x4dbf, 0x4e00...0x9fff, 0xac00...0xd7a3,
                       0xf900...0xfaff, 0xff66...0xff9f, 0x20000...0x3134f] {
             for value in range {
@@ -56,15 +80,19 @@ nonisolated final class EntryNameMatcherTests: XCTestCase {
                 for query in [letter, "e" + letter, letter + "1"] {
                     let matcher = EntryNameMatcher(query: query)
                     for name in names {
-                        XCTAssertFalse(reference(name, query), "U+\(String(value, radix: 16))")
-                        XCTAssertFalse(matcher.matches(name), "U+\(String(value, radix: 16))")
+                        // 両者の一致ではなく、どちらも拒むことを別々に確かめる。
+                        if reference(name, query) { mismatches.record("Foundation U+\(String(value, radix: 16)): \(name.debugDescription), \(query.debugDescription)") }
+                        if matcher.matches(name) { mismatches.record("matcher U+\(String(value, radix: 16)): \(name.debugDescription), \(query.debugDescription)") }
                     }
                 }
                 for name in ["資料9.txt", "ﾌｧｲﾙ"] {
-                    XCTAssertEqual(EntryNameMatcher(query: letter).matches(name), reference(name, letter))
+                    if EntryNameMatcher(query: letter).matches(name) != reference(name, letter) {
+                        mismatches.record("U+\(String(value, radix: 16)): \(name.debugDescription)")
+                    }
                 }
             }
         }
+        mismatches.assertEmpty()
     }
 
     func testFoundationFallbackPreservesWidthDiacriticsControlsAndCombiningMarks() {
