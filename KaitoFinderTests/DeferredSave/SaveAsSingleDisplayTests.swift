@@ -248,3 +248,93 @@ nonisolated final class SaveAsSingleDisplayTests: XCTestCase {
         XCTAssertNil(controller.listLoadingTokenForTesting)
     }
 }
+
+// MARK: - 性能計測
+
+nonisolated extension SaveAsSingleDisplayTests {
+    #if DEBUG
+    /// 一回の別名保存の時間を、公開の直前（deferredWillPublish）を起点にして測る。書庫の作成そのものは起点より前にある。
+    private nonisolated final class SaveAsProbe: Sendable {
+        private nonisolated struct State {
+            var published: ContinuousClock.Instant?
+            var firstDisplay: Duration?
+            var stages: [ArchiveStageDiagnostics.Stage: (calls: Int, duration: Duration)] = [:]
+        }
+        private let state = Mutex(State())
+
+        func willPublish() { state.withLock { $0.published = .now } }
+        func record(_ event: ArchiveStageDiagnostics.Event) {
+            guard case .ended(_, let stage, let duration) = event else { return }
+            state.withLock {
+                let previous = $0.stages[stage] ?? (0, .zero)
+                $0.stages[stage] = (previous.calls + 1, previous.duration + duration)
+                if stage == .display, $0.firstDisplay == nil { $0.firstDisplay = $0.published?.duration(to: .now) }
+            }
+        }
+        func sincePublication() -> Duration? { state.withLock { $0.published?.duration(to: .now) } }
+        var firstDisplay: Duration? { state.withLock { $0.firstDisplay } }
+        func stage(_ stage: ArchiveStageDiagnostics.Stage) -> (calls: Int, duration: Duration) { state.withLock { $0.stages[stage] ?? (0, .zero) } }
+    }
+
+    private static func line(_ iteration: Int, entries: Int, stage: String, calls: Int = 1, duration: Duration) {
+        let ms = Double(duration.components.seconds) * 1_000 + Double(duration.components.attoseconds) / 1e15
+        ArchiveProbeTrace.line(["PROBE-SAVE-AS", "1", String(iteration), String(entries), stage, String(calls),
+                                String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), ms)].joined(separator: "\t"))
+    }
+    #endif
+
+    /// KAITOFINDER_PERFORMANCE_PROBES=1 のときだけ動く。窓を開いた保存前モードの文書で、ZIP から ZIP への別名保存を繰り返す。
+    /// 項目数は KAITOFINDER_PROBE_ENTRIES（既定 100,000）、回数は KAITOFINDER_PROBE_ITERATIONS（既定 5。先頭に暖機の 1 回を足す）。
+    /// 出力は `PROBE-SAVE-AS` の行（版、回、項目数、段階、回数、ミリ秒）。`first_display`・`saved`・`ready` は公開の直前からの時間で、
+    /// 新しい一覧が最初に出るまで、savePendingAs が戻るまで、編集の準備が終わるまでを表す。
+    @MainActor func testSaveAsDurationWhenEnabled() async throws {
+        #if DEBUG
+        let configuration = try ArchiveProbeConfiguration()
+        let iterations = try XCTUnwrap(Int(ProcessInfo.processInfo.environment["KAITOFINDER_PROBE_ITERATIONS"] ?? "5"))
+        let source = try await ArchiveProbeFixtures.fixture(.entries, format: .zip, configuration: configuration)
+        defer { ArchiveProbeFixtures.removeAll() }
+        let documents = NSDocumentController.shared as? ArchiveDocumentController, recordsRecents = documents?.recordsRecentDocuments
+        documents?.recordsRecentDocuments = false
+        defer { if let recordsRecents { documents?.recordsRecentDocuments = recordsRecents } }
+        ArchiveProbeTrace.line("PROBE-SAVE-AS-HEADER\tversion\titeration\tentries\tstage\tcalls\tduration_ms")
+        for iteration in 0...max(1, iterations) {
+            let directory = try ArchiveTestDirectory(), defaults = try ArchivePreferencesTestDefaults()
+            let store = ArchivePreferencesStore(defaults: defaults.defaults)
+            store.preferences.saveBehavior = .onSave
+            let archive = directory.url.appendingPathComponent("original.zip"), destination = directory.url.appendingPathComponent("saved.zip")
+            try FileManager.default.copyItem(at: source.url, to: archive)
+            let document = ArchiveDocument(undoStack: ArchiveUndoStack(), preferencesStore: store), probe = SaveAsProbe()
+            defer { document.close(); withExtendedLifetime((directory, defaults)) {} }
+            try document.read(from: archive, ofType: "public.data")
+            document.fileURL = archive
+            document.fileType = "public.data"
+            document.makeWindowControllers()
+            await document.waitForDeferredPreparationForTesting()
+            _ = try await document.createFolder(in: "", baseName: "added", progress: Progress())
+            document.deferredWillPublish = { probe.willPublish() }
+            let creator = ArchiveCreationController(store: store)
+            creator.destinationHandler = { _, _ in destination }
+            var saved: Duration?, ready: Duration?
+            try await ArchiveStageDiagnostics.observer.withValue({ probe.record($0) }) {
+                try await document.savePendingAs(using: creator, on: nil, progress: Progress())
+                saved = probe.sincePublication()
+                await document.waitForDeferredPreparationForTesting()
+                ready = probe.sincePublication()
+            }
+            let count = configuration.entries
+            Self.line(iteration, entries: count, stage: "first_display", duration: try XCTUnwrap(probe.firstDisplay))
+            Self.line(iteration, entries: count, stage: "saved", duration: try XCTUnwrap(saved))
+            Self.line(iteration, entries: count, stage: "ready", duration: try XCTUnwrap(ready))
+            for stage in [ArchiveStageDiagnostics.Stage.treeBuild, .display, .updaterPreparation, .editingInstall, .editingPrepare] {
+                let measured = probe.stage(stage)
+                Self.line(iteration, entries: count, stage: stage.rawValue, calls: measured.calls, duration: measured.duration)
+            }
+            let snapshot = await document.session?.snapshot()
+            XCTAssertEqual(snapshot?.entries.count, count + 1)
+            XCTAssertFalse(document.isDocumentEdited)
+        }
+        #else
+        throw XCTSkip("Stage probes require DEBUG")
+        #endif
+    }
+}
