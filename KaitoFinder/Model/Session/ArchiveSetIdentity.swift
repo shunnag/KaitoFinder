@@ -100,7 +100,16 @@ nonisolated struct ArchiveSetIdentity: Sendable, Equatable {
     }
 
     static func capture(layout: ArchiveVolumeLayout) throws -> Self {
-        let volumes = try layout.volumes.map { try captureVolume($0.url) }
+        // 巻は同じフォルダに並ぶ。ボリュームの UUID は親フォルダから引くので、親ごとに一度だけ調べる。
+        var known: [String: String?] = [:]
+        let volumes = try layout.volumes.map { volume in
+            try captureVolume(volume.url) { parent in
+                if let uuid = known[parent] { return uuid }
+                let uuid = volumeUUID(ofParent: parent)
+                known[parent] = .some(uuid)
+                return uuid
+            }
+        }
         var info = stat()
         // 切れた symlink も存在扱い。ENOENT 以外は不在を証明できない。
         guard lstat(layout.nextVolumeURL.path, &info) != 0, errno == ENOENT else { throw refusal }
@@ -127,22 +136,24 @@ nonisolated struct ArchiveSetIdentity: Sendable, Equatable {
             && lhs.modificationNanoseconds == rhs.modificationNanoseconds
     }
 
-    private static func captureVolume(_ url: URL) throws -> Volume {
+    private static func captureVolume(_ url: URL, parentUUID: (String) -> String? = { volumeUUID(ofParent: $0) }) throws -> Volume {
         var info = stat()
         guard lstat(url.path, &info) == 0, info.isRegularFile else { throw refusal }
         // lastuseddate や Finder タグは内容を変えずに ctime を更新するので比較に含めない。
         return Volume(fileName: url.lastPathComponent,
-                      volumeUUID: volumeUUID(for: url, device: UInt64(UInt32(bitPattern: info.st_dev))),
+                      volumeUUID: parentUUID(url.deletingLastPathComponent().path) ?? String(UInt64(UInt32(bitPattern: info.st_dev))),
                       inode: info.st_ino, size: UInt64(info.st_size), mode: info.st_mode,
                       modificationSeconds: Int64(info.st_mtimespec.tv_sec),
                       modificationNanoseconds: Int64(info.st_mtimespec.tv_nsec))
     }
 
     private static func volumeUUID(for url: URL, device: UInt64) -> String {
+        volumeUUID(ofParent: url.deletingLastPathComponent().path) ?? String(device)
+    }
+
+    private static func volumeUUID(ofParent path: String) -> String? {
         // 親の UUID を使えば、再マウントで st_dev が変わっても同じボリュームとして扱える。
-        (try? URL(fileURLWithPath: url.deletingLastPathComponent().path, isDirectory: true)
-            .resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString)
-            ?? String(device)
+        try? URL(fileURLWithPath: path, isDirectory: true).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
     }
 
     private static var refusal: ExtractionFailure {
