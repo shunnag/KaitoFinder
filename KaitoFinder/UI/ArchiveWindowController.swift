@@ -450,10 +450,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         window?.toolbar?.validateVisibleItems()
     }
 
-    private func updatePreviewSidebar() {
+    private func updatePreviewSidebar(selected: [EntryNode]? = nil) {
         guard showsPreviewSidebar, !isLocked, let session = archiveSession else { return }
         if !canReadEntries { previewSidebar.reset(); return }
-        previewSidebar.display(selectedNodes, session: session, generation: generation)
+        previewSidebar.display(selected ?? selectedNodes, session: session, generation: generation)
     }
 
     // MARK: - ウインドウの表示
@@ -666,9 +666,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         if prepared == nil, preparedFilter != nil || !requestedFilterQuery.isEmpty { preparedFilterMissesForTesting += 1 }
         #endif
         reloadFilteredEntries(restoring: state, prepared: prepared, collapsesExistingItems: false, applying: requestedFilterQuery)
-        updatePathControl()
-        updatePreviewSidebar()
-        window?.toolbar?.validateVisibleItems()
         #if DEBUG
         treeDisplayedAt = .now
         #endif
@@ -873,17 +870,15 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         outlineView.reloadData()
         if history != .push, let state = navigationHistory.state(for: node.path) {
             navigationHistory.touch(node.path)
-            restoreViewState(state)
+            applyViewState(state)
         } else {
             outlineView.deselectAll(nil)
             outlineView.scroll(.zero)
             if let selecting, outlineAncestors(of: selecting) != nil {
-                restoreViewState(ArchiveViewState(selectedPaths: [selecting.path], expandedPaths: [], topPath: selecting.path))
+                applyViewState(ArchiveViewState(selectedPaths: [selecting.path], expandedPaths: [], topPath: selecting.path))
             }
         }
-        updatePathControl()
-        updatePreviewSidebar()
-        window?.toolbar?.validateVisibleItems()
+        refreshChrome()
         #if DEBUG
         Self.navigationObserver.get()?(.navigated(from: from, to: node.path, history: history))
         #endif
@@ -959,9 +954,19 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     // MARK: - パスバーとステータスバー
 
-    private func updatePathControl() {
-        updateStatusBar()
-        let components = pathNodes(to: selectedNodes.first ?? displayedRoot)
+    /// 一覧の内容を差し替えて状態を復元した後に一度だけ呼び、選択に連動する表示とツールバーを揃える。
+    private func refreshChrome() {
+        let selected = selectedNodes
+        updatePathControl(selected: selected)
+        updatePreviewSidebar(selected: selected)
+        window?.toolbar?.validateVisibleItems()
+    }
+
+    /// 大量の選択を何度も集め直さないよう、選択を調べ終えた呼び出し側は selected で渡す。
+    private func updatePathControl(selected: [EntryNode]? = nil) {
+        let selected = selected ?? selectedNodes
+        updateStatusBar(selected: selected)
+        let components = pathNodes(to: selected.first ?? displayedRoot)
         pathControl.pathItems = [currentArchivePathItem()] + components.map { node in
             let item = NSPathControlItem()
             item.title = node.name
@@ -990,7 +995,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         return item
     }
 
-    private func updateStatusBar() {
+    private func updateStatusBar(selected: [EntryNode]? = nil) {
         if isListLoadingVisible {
             statusBar.stringValue = String(localized: "項目を読み込んでいます…", bundle: bundle)
             return
@@ -999,9 +1004,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             statusBar.stringValue = String(localized: "検索しています…", bundle: bundle)
             return
         }
-        let selected = selectedNodes
+        let selected = selected ?? selectedNodes
         // 親と子を同時に選択しても、展開後のサイズは二重に加算しない。
-        let selectedRoots = selectionRoots(selected)
+        let selectedRoots = selected.count > 1 ? selectionRoots(selected) : selected
         var size: UInt64? = 0
         for node in selectedRoots {
             guard let total = size, let bytes = node.size else { size = nil; break }
@@ -1211,9 +1216,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         sortedChildren.removeAll()
         outlineView.reloadData()
         if expandsMatches, !filterQuery.isEmpty { outlineView.expandItem(nil, expandChildren: true) }
-        restoreViewState(state)
-        updatePreviewSidebar()
-        window?.toolbar?.validateVisibleItems()
+        applyViewState(state)
+        refreshChrome()
     }
 
     // MARK: - ドラッグ元（NSOutlineViewDataSource）
@@ -1764,6 +1768,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func restoreViewState(_ state: ArchiveViewState) {
+        applyViewState(state)
+        // 行番号の集合が同じでも、ソート後は先頭の選択項目が変わり得る。
+        updatePathControl()
+    }
+
+    /// 展開・選択・スクロール位置だけを戻す。選択の通知が届かない場合もあるので、呼び出し側は続けて選択に連動する表示を更新する。
+    private func applyViewState(_ state: ArchiveViewState) {
         let resolved = state.resolve(in: root, currentGeneration: generation)
         for node in resolved.expanded where outlineAncestors(of: node) != nil && entryFilter?.contains(node) != false {
             outlineView.expandItem(node)
@@ -1783,8 +1794,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             let row = outlineView.row(forItem: top)
             if row >= 0 { outlineView.scroll(NSPoint(x: state.scrollX, y: outlineView.rect(ofRow: row).minY)) }
         }
-        // 行番号の集合が同じでも、ソート後は先頭の選択項目が変わり得る。
-        updatePathControl()
     }
 
     // MARK: - 追加とドロップ先（NSOutlineViewDataSource）
@@ -2486,8 +2495,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         outlineView.cancelClickRenameIfSelectionChanged()
-        updatePathControl()
-        updatePreviewSidebar()
+        let selected = selectedNodes
+        updatePathControl(selected: selected)
+        updatePreviewSidebar(selected: selected)
         materialization?.cancel()
         quickLook.selectionDidChange()
     }
