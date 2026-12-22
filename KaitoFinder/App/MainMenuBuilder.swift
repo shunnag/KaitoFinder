@@ -14,7 +14,7 @@ import AppKit
 
     let bundle: Bundle
     let delegate: AppDelegate
-    let documentController: NSDocumentController?
+    let documentController: ArchiveDocumentController
     let preferences: ArchivePreferences
 
     func build() -> Menus {

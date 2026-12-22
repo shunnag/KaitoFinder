@@ -91,6 +91,13 @@ nonisolated final class AppShellTidyTests: XCTestCase {
         }
     }
 
+    @MainActor func testOpenItemTargetsTheSharedArchiveDocumentController() throws {
+        preserveApplicationMenus()
+        XCTAssertTrue(NSDocumentController.shared === AppDelegate.sharedDocumentController)
+        let item = try menuItem(#selector(NSDocumentController.openDocument(_:)), in: AppDelegate().makeMenu())
+        XCTAssertTrue(item.target === NSDocumentController.shared)
+    }
+
     // MARK: - ドロップの受け入れ
 
     @MainActor private func dropZone(_ kind: WelcomeDropZoneView.Kind,

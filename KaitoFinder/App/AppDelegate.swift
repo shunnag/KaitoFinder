@@ -3,7 +3,9 @@ import Darwin
 
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
-    private var documentController: NSDocumentController!
+    /// アプリに一つの文書コントローラ。最初に作った instance が NSDocumentController.shared になるため、main() が真っ先に作る。
+    static let sharedDocumentController = ArchiveDocumentController()
+    private let documentController: ArchiveDocumentController
     private let passwordVault: ArchivePasswordVault
     private var columnsMenu: NSMenu?
     // bundle を注入するのはメニューの文言だけ（WordingAcceptanceTests が言語ごとに検証する）。
@@ -16,6 +18,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     #if DEBUG
     // 非アクティブな test host でも、メニューとパネルに同じ main window を渡す。
     var mainWindowForTesting: (() -> NSWindow?)?
+    // Servicesの入力経路をパネルなしで検証するための実行境界。
+    var batchExtractionHandler: (([URL]) async -> Void)?
+    // 終了の確認と返答を、実際のアラートやプロセス終了なしで検証するための境界。
+    var terminationDocuments: (() -> [ArchiveDocument])?
+    var quitConfirmation: (() -> Bool)?
+    var terminationReply: ((Bool) -> Void)?
     #endif
     private var archiveMenuMainWindow: NSWindow? {
         #if DEBUG
@@ -33,21 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private(set) var batchExtractionTask: Task<Void, Never>?
     private(set) var batchExtractionOpenPanel: NSOpenPanel?
     private(set) var batchExtractionController: ArchiveBatchExtractionController?
-    // Servicesの入力経路をパネルなしで検証するための実行境界。
-    var batchExtractionHandler: (([URL]) async -> Void)?
-    // 終了の確認と返答を、実際のアラートやプロセス終了なしで検証するための境界。
-    var terminationDocuments: (() -> [ArchiveDocument])?
     var terminationPromiseRegistry: FilePromiseRegistry = .shared
     var stagingRegistry: StagingRegistry = .shared
     var cleanupRegistry: DocumentCleanupRegistry = .shared
     var pendingWorkRegistry: PendingWorkRegistry = .shared
     var recoverableWorkIndex: RecoverableWorkIndex = .shared
     var volumePublishCriticalSection: VolumePublishCriticalSection = .shared
-    // テストホストでは台帳の注入前に実ユーザーの作業領域を回収しない。
-    var sweepsPendingWorkAtLaunch: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
-        && ProcessInfo.processInfo.environment["XCTestBundlePath"] == nil
-    var quitConfirmation: (() -> Bool)?
-    var terminationReply: ((Bool) -> Void)?
+    // 起動時とボリュームのマウント時の回収。テストホストでは台帳の注入前に実ユーザーの作業領域を回収しない。
+    var recoversPendingWork = !AppEnvironment.isTestHost
     var terminationGracePeriod: Duration = .seconds(10)
     private(set) var terminationTask: Task<Void, Never>?
     private var terminationDeadline: Task<Void, Never>?
@@ -58,10 +59,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     override convenience init() { self.init(passwordVault: .shared) }
 
     init(passwordVault: ArchivePasswordVault = .shared, preferencesStore: ArchivePreferencesStore = .shared,
-         softwareUpdater: any SoftwareUpdating = SoftwareUpdateController.shared) {
+         softwareUpdater: any SoftwareUpdating = SoftwareUpdateController.shared,
+         documentController: ArchiveDocumentController = AppDelegate.sharedDocumentController) {
         self.passwordVault = passwordVault
         self.preferencesStore = preferencesStore
         self.softwareUpdater = softwareUpdater
+        self.documentController = documentController
         super.init()
     }
 
@@ -89,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !flag else { return true }
-        if (NSDocumentController.shared as? ArchiveDocumentController)?.hasPendingDisplayRequests == true { return false }
+        if documentController.hasPendingDisplayRequests { return false }
         showWelcome(sender)
         return false
     }
@@ -180,10 +183,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // umask の取得中に他の worker がファイルを作らないよう、AppKit 起動前に確定する。
         _ = ExtractionPermissions.processMask
         // 最初の instance が shared になるため、NSApplication やメニューの生成より先に置く。
-        let documentController = ArchiveDocumentController()
+        let documentController = sharedDocumentController
         precondition(NSDocumentController.shared === documentController)
         let application = NSApplication.shared
-        let delegate = AppDelegate()
+        let delegate = AppDelegate(documentController: documentController)
         application.delegate = delegate
         application.setActivationPolicy(.regular)
         withExtendedLifetime((delegate, documentController)) {
@@ -196,7 +199,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         startLaunchSweeps()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(volumeDidMount(_:)),
             name: NSWorkspace.didMountNotification, object: nil)
-        documentController = NSDocumentController.shared
         NSApp.servicesProvider = self
         NSApp.mainMenu = makeMenu()
     }
@@ -218,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @discardableResult func startLaunchSweeps() -> Task<Void, Never> {
         let extractionSweep = ExtractionTemporaryDirectory().startLaunchSweep()
-        guard sweepsPendingWorkAtLaunch else { return extractionSweep }
+        guard recoversPendingWork else { return extractionSweep }
         let pending = pendingWorkRegistry.startLaunchSweep(), index = recoverableWorkIndex, staging = stagingRegistry
         return Task { @MainActor in
             await VolumePublishRecoveryQueue.shared.recover(index: index)
@@ -240,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc private func volumeDidMount(_ notification: Notification) {
-        guard sweepsPendingWorkAtLaunch, let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+        guard recoversPendingWork, let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
         let index = recoverableWorkIndex
         VolumePublishRecoveryQueue.shared.schedule(index: index, mountedVolume: volume)
     }
@@ -248,13 +250,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let documents = terminationDocuments?()
-            ?? NSDocumentController.shared.documents.compactMap { $0 as? ArchiveDocument }
+        let documents = documentsToTerminate
         let promises = terminationPromiseRegistry
         let busy = documents.contains(where: \.hasWorkInFlight) || archiveCreationTask != nil
             || (batchExtractionTask != nil && batchExtractionController?.destinationPanel == nil)
             || promises.hasActiveWrites || volumePublishCriticalSection.count > 0
-        if busy, !(quitConfirmation ?? Self.confirmQuit)() { return .terminateCancel }
+        if busy, !confirmsQuit() { return .terminateCancel }
         let needsCleanup = busy || documents.contains(where: \.needsTerminationCleanup) || cleanupRegistry.hasPendingCleanup
         if !needsCleanup, volumePublishCriticalSection.closeIfIdle() { return .terminateNow }
 
@@ -302,13 +303,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.criticalSectionObserver = nil
         }
         terminationDeadline?.cancel()
-        (terminationReply ?? { NSApp.reply(toApplicationShouldTerminate: $0) })(true)
+        #if DEBUG
+        if let terminationReply { terminationReply(true); return }
+        #endif
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 
-    @MainActor static func confirmQuit() -> Bool {
+    private var documentsToTerminate: [ArchiveDocument] {
+        #if DEBUG
+        if let terminationDocuments { return terminationDocuments() }
+        #endif
+        return documentController.documents.compactMap { $0 as? ArchiveDocument }
+    }
+
+    private func confirmsQuit() -> Bool {
+        #if DEBUG
+        if let quitConfirmation { return quitConfirmation() }
+        #endif
+        return Self.confirmQuit(volumePublications: volumePublishCriticalSection.count)
+    }
+
+    /// volumePublications は、途中で打ち切れない分割巻の公開の数。
+    @MainActor static func confirmQuit(volumePublications: Int) -> Bool {
         let alert = NSAlert()
         alert.messageText = String(localized: "KaitoFinderを終了してもよろしいですか？")
-        alert.informativeText = ArchiveAlertText.informativeText(VolumePublishCriticalSection.shared.count > 0
+        alert.informativeText = ArchiveAlertText.informativeText(volumePublications > 0
             ? String(localized: "分割アーカイブを書き込み中です。書き込みが完了してから終了します。その他の進行中の操作は取り消されます。")
             : String(localized: "操作が進行中です。終了すると進行中の展開や変更は取り消され、途中まで書き出した項目は削除されます。"))
         alert.addButton(withTitle: String(localized: "終了"))
@@ -404,22 +423,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func startBatchExtraction(archives: [URL]) {
         guard !archives.isEmpty, batchExtractionTask == nil else { return }
         batchExtractionTask = Task {
-            if let batchExtractionHandler {
-                await batchExtractionHandler(archives)
-                batchExtractionTask = nil
-                return
-            }
+            defer { batchExtractionTask = nil; batchExtractionController = nil }
+            #if DEBUG
+            if let batchExtractionHandler { await batchExtractionHandler(archives); return }
+            #endif
             let controller = ArchiveBatchExtractionController(store: preferencesStore, passwordVault: passwordVault)
             batchExtractionController = controller
-            defer { batchExtractionTask = nil; batchExtractionController = nil }
             await controller.extract(archives: archives)
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 実行ファイルへ直接渡したパスも、通常の文書オープン経路へ流す。
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-              ProcessInfo.processInfo.environment["XCTestBundlePath"] == nil else { return }
+        guard !AppEnvironment.isTestHost else { return }
         softwareUpdater.start()
         let hadFiles = openLaunchArguments(Array(CommandLine.arguments.dropFirst())) { NSApp.presentError($0) }
         showWelcomeForLaunch(notification, argumentsHadFiles: hadFiles)
@@ -429,8 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // 文書の登録は非同期。関連付け起動は AppKit が通知する起動理由で判別する。
         guard notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true,
               !argumentsHadFiles, preferencesStore.preferences.showsWelcomeWindowAtLaunch,
-              NSDocumentController.shared.documents.isEmpty,
-              (NSDocumentController.shared as? ArchiveDocumentController)?.hasPendingDisplayRequests != true else { return }
+              documentController.documents.isEmpty, !documentController.hasPendingDisplayRequests else { return }
         showWelcome(nil)
     }
 
@@ -444,7 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 continue
             }
             argumentsHadFiles = true
-            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
+            documentController.openDocument(withContentsOf: url, display: true) { _, _, error in
                 if let error { NSApp.presentError(error) }
             }
         }
