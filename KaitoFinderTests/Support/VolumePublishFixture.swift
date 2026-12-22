@@ -48,12 +48,25 @@ nonisolated final class VolumePublishTestDisk: Sendable {
         process.executableURL = URL(fileURLWithPath: ExternalTool.hdiutil)
         process.arguments = arguments
         process.standardOutput = output; process.standardError = output
+        let started = ContinuousClock.now
+        defer { reportDuration(of: arguments.first ?? "", since: started) }
         do { try process.run() } catch { throw XCTSkip("hdiutil を起動できません: \(error)") }
         let bytes = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw XCTSkip("hdiutil \(arguments.first ?? "") を実行できません: \(String(decoding: bytes, as: UTF8.self))")
         }
+    }
+    /// KAITOFINDER_PROBE_DISK=1 のとき、hdiutil の呼び出しごとに（失敗しても）
+    /// `PROBE-DISK create|attach|detach <ファイルシステム> <ミリ秒>` を 1 行出す。ファイルシステムの名前は空白を含みうる。
+    private func reportDuration(of command: String, since started: ContinuousClock.Instant) {
+        guard ProcessInfo.processInfo.environment["KAITOFINDER_PROBE_DISK"] == "1" else { return }
+        let elapsed = started.duration(to: .now).components
+        let milliseconds = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
+        let line = "PROBE-DISK \(command) \(fileSystem) "
+            + String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), milliseconds) + "\n"
+        // stdio のバッファを介さず、テストの開始・終了の行との順序を保つ。
+        try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
     }
     func attach(at location: URL? = nil, readOnly: Bool = false) throws {
         try attached.withLock { attached in
