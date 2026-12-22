@@ -9,10 +9,12 @@ nonisolated struct ArchiveImportPlan: Sendable {
         var excludesHiddenFiles = false
         var excludesStagingFiles = false
 
-        func excludes(_ url: URL) -> Bool {
-            (excludesStagingFiles && url.lastPathComponent.hasPrefix(WorkAreaName.commonPrefix))
-                || (excludesDSStore && url.lastPathComponent == ".DS_Store")
-                || (excludesHiddenFiles && EntryNode.isHiddenName(url.lastPathComponent))
+        func excludes(_ url: URL) -> Bool { excludes(name: url.lastPathComponent) }
+
+        func excludes(name: String) -> Bool {
+            (excludesStagingFiles && name.hasPrefix(WorkAreaName.commonPrefix))
+                || (excludesDSStore && name == ".DS_Store")
+                || (excludesHiddenFiles && EntryNode.isHiddenName(name))
         }
     }
     struct Item: Sendable {
@@ -100,9 +102,10 @@ nonisolated struct ArchiveImportPlan: Sendable {
                     // リンクを再帰しない。writer が lstat でリンク自体を保存する。
                     if kind == S_IFDIR {
                         let children = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
-                            .filter { !options.excludes($0) }
-                            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-                        pending.append(contentsOf: children.reversed().map { ($0, key + "/" + $0.lastPathComponent) })
+                            .map { (url: $0, name: $0.lastPathComponent) }
+                            .filter { !options.excludes(name: $0.name) }
+                            .sorted { $0.name < $1.name }
+                        pending.append(contentsOf: children.reversed().map { ($0.url, key + "/" + $0.name) })
                     }
                 }
                 occupied.formUnion(names)
