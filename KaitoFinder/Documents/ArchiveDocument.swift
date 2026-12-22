@@ -371,60 +371,11 @@ import Synchronization
             defer { controller?.finishListLoading(loadingToken) }
             let snapshot = await session.snapshot()
             guard !Task.isCancelled, let self, !self.closed, self.session === session else { return }
+            let loading = controller.map { [(controller: $0, token: loadingToken)] } ?? []
             if self.saveBehavior == .onSave {
-                do {
-                    var baseTree: EntryNode?
-                    let revision = self.pendingChanges.revision
-                    if self.pendingChanges.isEmpty {
-                        let configuration = controller?.filterConfiguration
-                        let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
-                        var filters: [EntryTreeFilter.Configuration: EntryTreeFilter] = [:]
-                        if let configuration, !configuration.query.isEmpty {
-                            filters = await Self.prepareFilters(tree, configurations: [configuration])
-                        }
-                        guard !Task.isCancelled, !self.closed, self.session === session,
-                              session.generation == snapshot.generation,
-                              controller?.isCurrentListLoading(loadingToken) == true else { return }
-                        if self.pendingChanges.isEmpty, self.pendingChanges.revision == revision {
-                            // 変更のない一覧を先に公開し、編集用の全件検査は表示後に進める。
-                            session.setPendingReadSnapshot(try .init(deferredBase: snapshot.entries, generation: snapshot.generation,
-                                changes: self.pendingChanges, staging: nil, nameSyntax: session.pendingNameSyntax))
-                            controller?.display(tree, session: session, generation: snapshot.generation,
-                                                materializationController: self.materializationController(),
-                                                preparedFilter: controller.flatMap { filters[$0.filterConfiguration] })
-                            baseTree = tree
-                        }
-                    }
-                    await session.prepareDeferredEditing()
-                    guard !Task.isCancelled, !self.closed, self.session === session,
-                          session.generation == snapshot.generation else { return }
-                    if let editor = self.pendingEditor {
-                        try await self.installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session)
-                    }
-                    guard !Task.isCancelled, !self.closed, self.session === session else { return }
-                    if let baseTree, let editor = self.pendingEditor {
-                        let prepared = try await editor.prepare(generation: snapshot.generation, baseTree: baseTree)
-                        guard !Task.isCancelled, !self.closed, self.session === session,
-                              session.generation == snapshot.generation, editor.changes.revision == prepared.revision else { return }
-                        session.setPendingReadSnapshot(prepared.reading)
-                    } else { try await self.displayPending() }
-                } catch {
-                    controller?.finishListLoading(loadingToken)
-                    if !self.closed, !(error is CancellationError) { self.presentError(error) }
-                }
+                _ = await self.displayDeferred(snapshot, session: session, loading: loading, options: .opening)
             } else {
-                let configuration = controller?.filterConfiguration
-                let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
-                var filters: [EntryTreeFilter.Configuration: EntryTreeFilter] = [:]
-                if let configuration, !configuration.query.isEmpty {
-                    filters = await Self.prepareFilters(tree, configurations: [configuration])
-                }
-                guard !Task.isCancelled, !self.closed, self.session === session,
-                      session.generation == snapshot.generation,
-                      controller?.isCurrentListLoading(loadingToken) == true else { return }
-                controller?.display(tree, session: session, generation: snapshot.generation,
-                                    materializationController: self.materializationController(),
-                                    preparedFilter: controller.flatMap { filters[$0.filterConfiguration] }, indexingRenames: true)
+                await self.displayImmediate(snapshot, session: session, loading: loading, honorsCancellation: true)
             }
         }
     }
@@ -861,12 +812,14 @@ import Synchronization
     }
 
     /// 即時モードの表示。一覧と検索を組み立て、その loading をまだ待っている窓だけに表示する。
+    /// - Parameter honorsCancellation: 表示の前に呼び出し元の Task の取消しを見る。公開後の一覧は取消しに左右されないので、開いた直後だけ true にする。
     private func displayImmediate(_ snapshot: (entries: [ArchiveEntry], generation: UInt64),
-                                  session: ArchiveSession, loading: ListLoading) async {
+                                  session: ArchiveSession, loading: ListLoading, honorsCancellation: Bool = false) async {
         let configurations = Set(loading.map { $0.controller.filterConfiguration }.filter { !$0.query.isEmpty })
         let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
         let filters = await Self.prepareFilters(tree, configurations: configurations)
-        guard !closed, self.session === session, session.generation == snapshot.generation else { return }
+        guard !(honorsCancellation && Task.isCancelled), !closed, self.session === session,
+              session.generation == snapshot.generation else { return }
         for (controller, token) in loading where controller.isCurrentListLoading(token) {
             controller.display(tree, session: session, generation: snapshot.generation,
                                materializationController: materializationController(),
@@ -874,72 +827,114 @@ import Synchronization
         }
     }
 
+    /// 保存前モードの一覧を表示する経路ごとの違い。既定値は公開・再読込・切り替えの後で、`opening` は文書を開いた直後の最初の一覧。
+    private struct DeferredDisplayOptions {
+        /// 表示と編集の準備の前に、呼び出し元の Task の取消しを見る。公開後の一覧は取消しに左右されない。
+        var honorsCancellation = false
+        /// 窓の読み込みが新しいものに替わっていたら、編集の準備もせずに終える。
+        var requiresCurrentLoading = false
+        /// 検索していない窓のフィルタも作り、編集の準備の結果にも含める。
+        var preparesAllFilters = true
+        /// 編集の準備が終わるまで読み込み中のままにする。false なら表示した時点で終える。
+        var loadsUntilPrepared = true
+        /// 組み立ての間に予約が変わったら表示をやめる。false なら予約を重ねた一覧を表示する。
+        var yieldsToNewReservations = true
+        /// 編集の準備を新しい loadingTask に渡して戻る。false なら呼び出し元の Task のまま終わりまで進める。
+        var preparesInBackground = true
+
+        static let opening = Self(honorsCancellation: true, requiresCurrentLoading: true, preparesAllFilters: false,
+                                  loadsUntilPrepared: false, yieldsToNewReservations: false, preparesInBackground: false)
+    }
+
     /// 保存前モードの表示。予約が空なら公開後の一覧を先に表示し、編集の準備は背景の Task に渡す
     /// （true を返し、loading の終了もその Task が担う）。予約がある間は予約を重ねた一覧を表示して false を返す。
-    private func displayDeferred(_ snapshot: (entries: [ArchiveEntry], generation: UInt64),
-                                 session: ArchiveSession, loading: ListLoading) async -> Bool {
+    private func displayDeferred(_ snapshot: (entries: [ArchiveEntry], generation: UInt64), session: ArchiveSession,
+                                 loading: ListLoading, options: DeferredDisplayOptions = .init()) async -> Bool {
+        func isSameArchive() -> Bool { !closed && self.session === session && session.generation == snapshot.generation }
+        func isCancelled() -> Bool { options.honorsCancellation && Task.isCancelled }
         do {
             if let editor = pendingEditor, editor.changes.isEmpty {
                 let revision = editor.changes.revision
-                let configurations = Set(loading.map { $0.controller.filterConfiguration })
-                // 公開後の一覧は取消しに左右されず、編集の準備だけを背景へ渡す。
+                let configurations = Set(loading.map { $0.controller.filterConfiguration }
+                    .filter { options.preparesAllFilters || !$0.query.isEmpty })
+                // 変更のない一覧を先に表示し、編集用の全件検査は表示後に進める。
                 let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
                 let filters = await Self.prepareFilters(tree, configurations: configurations)
-                guard !closed, self.session === session, session.generation == snapshot.generation,
-                      pendingEditor === editor, editor.changes.isEmpty, editor.changes.revision == revision else { return false }
-                session.setPendingReadSnapshot(try .init(deferredBase: snapshot.entries, generation: snapshot.generation,
-                                                        changes: editor.changes, staging: nil, nameSyntax: session.pendingNameSyntax))
-                for (controller, token) in loading where controller.isCurrentListLoading(token) {
-                    controller.display(tree, session: session, generation: snapshot.generation,
-                        materializationController: materializationController(), preparedFilter: filters[controller.filterConfiguration], loadingToken: token)
-                }
-                let previous = loadingTask
-                previous?.cancel()
-                let preparationID = UUID()
-                deferredPreparationID = preparationID
-                loadingTask = Task {
-                    defer { finishListLoading(loading) }
-                    @MainActor func isCurrent() -> Bool {
-                        !closed && self.session === session && session.generation == snapshot.generation
-                            && pendingEditor === editor && editor.changes.revision == revision
-                            && deferredPreparationID == preparationID
+                guard !isCancelled(), isSameArchive(),
+                      !options.requiresCurrentLoading || loading.contains(where: { $0.controller.isCurrentListLoading($0.token) })
+                else { return false }
+                if editor.changes.isEmpty, editor.changes.revision == revision {
+                    session.setPendingReadSnapshot(try .init(deferredBase: snapshot.entries, generation: snapshot.generation,
+                                                            changes: editor.changes, staging: nil, nameSyntax: session.pendingNameSyntax))
+                    for (controller, token) in loading where controller.isCurrentListLoading(token) {
+                        controller.display(tree, session: session, generation: snapshot.generation,
+                            materializationController: materializationController(), preparedFilter: filters[controller.filterConfiguration],
+                            loadingToken: options.loadsUntilPrepared ? token : nil)
                     }
-                    do {
-                        await previous?.value
-                        guard !Task.isCancelled, isCurrent() else { return }
-                        await session.prepareDeferredEditing()
-                        guard !Task.isCancelled, isCurrent() else { return }
-                        #if DEBUG
-                        if let error = Self.preparationFailureForTesting.get() { throw error }
-                        #endif
-                        try await installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session, checksCancellation: true)
-                        guard !Task.isCancelled, isCurrent() else { return }
-                        let prepared = try await editor.prepare(generation: snapshot.generation, filters: configurations,
-                                                                baseTree: tree, checksCancellation: true)
-                        guard !Task.isCancelled, isCurrent() else { return }
-                        session.setPendingReadSnapshot(prepared.reading)
-                    } catch {
-                        finishListLoading(loading)
-                        if isCurrent(), !(error is CancellationError) { presentPreparationError(error) }
+                    let preparedFilters = options.preparesAllFilters ? configurations : []
+                    guard options.preparesInBackground else {
+                        try await prepareEditing(editor, base: snapshot, tree: tree, session: session, filters: preparedFilters, isCurrent: isSameArchive)
+                        return false
                     }
+                    let previous = loadingTask
+                    previous?.cancel()
+                    let preparationID = UUID()
+                    deferredPreparationID = preparationID
+                    loadingTask = Task {
+                        defer { finishListLoading(loading) }
+                        @MainActor func isCurrent() -> Bool {
+                            isSameArchive() && editor.changes.revision == revision && deferredPreparationID == preparationID
+                        }
+                        do {
+                            await previous?.value
+                            guard !Task.isCancelled, isCurrent() else { return }
+                            try await prepareEditing(editor, base: snapshot, tree: tree, session: session, filters: preparedFilters, isCurrent: isCurrent)
+                        } catch {
+                            finishListLoading(loading)
+                            if isCurrent(), !(error is CancellationError) { presentPreparationError(error) }
+                        }
+                    }
+                    return true
                 }
-                return true
+                if options.yieldsToNewReservations { return false }
             }
             await session.prepareDeferredEditing()
-            guard !closed, self.session === session, session.generation == snapshot.generation else { return false }
+            guard !isCancelled(), isSameArchive() else { return false }
             if let editor = pendingEditor {
-                try await installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session, checksCancellation: false)
+                try await installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session,
+                                        checksCancellation: options.honorsCancellation)
             }
-            guard !closed, self.session === session, session.generation == snapshot.generation else { return false }
-            try await displayPending(checksCancellation: false)
+            guard !isCancelled(), isSameArchive() else { return false }
+            try await displayPending(checksCancellation: options.honorsCancellation)
         } catch {
             finishListLoading(loading)
-            if !closed { presentPreparationError(error) }
+            if !closed, !(options.honorsCancellation && error is CancellationError) { presentPreparationError(error) }
         }
         return false
     }
 
-    @concurrent private static func prepareFilters(_ tree: EntryNode, configurations: Set<EntryTreeFilter.Configuration>) async
+    /// 表示した木を使って、予約を受け付けるための検査と読み出しの投影を準備する。取り消されるか `isCurrent` が偽になれば、そこで終える。
+    private func prepareEditing(_ editor: ArchivePendingEditor, base snapshot: (entries: [ArchiveEntry], generation: UInt64), tree: EntryNode,
+                                session: ArchiveSession, filters: Set<EntryTreeFilter.Configuration>, isCurrent: @MainActor () -> Bool) async throws {
+        await session.prepareDeferredEditing()
+        guard !Task.isCancelled, isCurrent() else { return }
+        #if DEBUG
+        if let error = Self.preparationFailureForTesting.get() { throw error }
+        #endif
+        try await installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session)
+        guard !Task.isCancelled, isCurrent() else { return }
+        let prepared = try await editor.prepare(generation: snapshot.generation, filters: filters, baseTree: tree)
+        guard !Task.isCancelled, isCurrent(), editor.changes.revision == prepared.revision else { return }
+        session.setPendingReadSnapshot(prepared.reading)
+    }
+
+    private static func prepareFilters(_ tree: EntryNode, configurations: Set<EntryTreeFilter.Configuration>) async
+        -> [EntryTreeFilter.Configuration: EntryTreeFilter] {
+        // 作るフィルタが無ければ main actor を離れない。
+        configurations.isEmpty ? [:] : await buildFilters(tree, configurations: configurations)
+    }
+
+    @concurrent private static func buildFilters(_ tree: EntryNode, configurations: Set<EntryTreeFilter.Configuration>) async
         -> [EntryTreeFilter.Configuration: EntryTreeFilter] {
         Dictionary(uniqueKeysWithValues: configurations.map {
             ($0, EntryTreeFilter(root: tree, query: $0.query, showsHiddenFiles: $0.showsHiddenFiles))
