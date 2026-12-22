@@ -73,6 +73,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private let searchItem = NSSearchToolbarItem(itemIdentifier: ArchiveToolbarItem.search.identifier)
     var searchField: NSSearchField { searchItem.searchField }
     let pathControl = NSPathControl()
+    /// パスバーの先頭に置く書庫の項目。場所が変わるまで、NSWorkspace へのアイコンの照会ごと使い回す。
+    private var archivePathItem: (url: URL?, item: NSPathControlItem)?
     private(set) var thumbnailProvider: ArchiveThumbnailProvider?
     private(set) var filterQuery = ""
     private(set) var requestedFilterQuery = ""
@@ -959,25 +961,33 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     private func updatePathControl() {
         updateStatusBar()
-        let archive = NSPathControlItem()
-        if let url = archiveSession?.sourceURL ?? (document as? ArchiveDocument)?.fileURL {
-            archive.title = url.lastPathComponent
-            archive.image = NSWorkspace.shared.icon(forFile: url.path)
-            #if DEBUG
-            archiveIconLookupsForTesting += 1
-            #endif
-        } else {
-            archive.title = String(localized: "アーカイブ", bundle: bundle)
-            archive.image = NSWorkspace.shared.icon(for: .archive)
-        }
         let components = pathNodes(to: selectedNodes.first ?? displayedRoot)
-        pathControl.pathItems = [archive] + components.map { node in
+        pathControl.pathItems = [currentArchivePathItem()] + components.map { node in
             let item = NSPathControlItem()
             item.title = node.name
             item.representedObject = node
             item.image = icon(for: node)
             return item
         }
+    }
+
+    /// 書庫の改名・移動や別の書庫への切り替えには、場所を毎回比べて追従する。
+    private func currentArchivePathItem() -> NSPathControlItem {
+        let url = archiveSession?.sourceURL ?? (document as? ArchiveDocument)?.fileURL
+        if let archivePathItem, archivePathItem.url == url { return archivePathItem.item }
+        let item = NSPathControlItem()
+        if let url {
+            item.title = url.lastPathComponent
+            item.image = NSWorkspace.shared.icon(forFile: url.path)
+            #if DEBUG
+            archiveIconLookupsForTesting += 1
+            #endif
+        } else {
+            item.title = String(localized: "アーカイブ", bundle: bundle)
+            item.image = NSWorkspace.shared.icon(for: .archive)
+        }
+        archivePathItem = (url, item)
+        return item
     }
 
     private func updateStatusBar() {
