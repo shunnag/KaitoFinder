@@ -1432,7 +1432,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let folder = fromBlankArea ? displayedFolder
             : ArchiveDropTarget.folder(for: selectedNodes.first.map(ArchiveDropTarget.Row.init), blankArea: displayedFolder)
         guard folder.isEmpty || directoryNode(at: folder) != nil else {
-            reportEditFailure(missingImportFolderReason(folder))
+            reportFailure(missingImportFolderReason(folder), .edit())
             return
         }
         closePreview()
@@ -1454,12 +1454,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 let result = try await document.createFolder(in: folder, progress: progress)
                 if let reason = result.reloadFailure {
                     sheet.finish()
-                    self?.reportEditFailure(reason, published: true)
+                    self?.reportFailure(reason, .edit(published: true))
                 } else { createdPath = result.addedPaths.first.map { String($0.dropLast()) } }
             } catch {
                 sheet.finish()
                 if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportEditFailure(self.editFailureReason(error))
+                    self.reportFailure(self.editFailureReason(error), .edit())
                 }
             }
         }
@@ -1594,12 +1594,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 }
                 if let reason = result.reloadFailure {
                     sheet.finish()
-                    self?.reportEditFailure(reason, published: true)
+                    self?.reportFailure(reason, .edit(published: true))
                 }
             } catch {
                 sheet.finish()
                 if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportEditFailure(self.editFailureReason(error))
+                    self.reportFailure(self.editFailureReason(error), .edit())
                 }
             }
         }
@@ -1659,12 +1659,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 }
                 if let reason = result.reloadFailure {
                     sheet.finish()
-                    self?.reportEditFailure(reason, published: true)
+                    self?.reportFailure(reason, .edit(published: true))
                 }
             } catch {
                 sheet.finish()
                 if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportEditFailure(self.editFailureReason(error))
+                    self.reportFailure(self.editFailureReason(error), .edit())
                 }
             }
         }
@@ -1698,21 +1698,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
     }
 
-    private func reportEditFailure(_ reason: String, published: Bool = false) {
-        guard let window else { return }
-        let alert = Self.makeEditFailureAlert(reason, published: published, bundle: bundle)
-        alert.beginSheetModal(for: window, completionHandler: nil)
-    }
-
-    func reportDeferredReloadFailure(_ reason: String) { reportEditFailure(reason, published: true) }
-
-    static func makeEditFailureAlert(_ reason: String, published: Bool = false, bundle: Bundle = .main) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = published ? String(localized: "項目を変更しましたが、アーカイブを読み直せませんでした", bundle: bundle)
-            : String(localized: "項目を変更できませんでした", bundle: bundle)
-        alert.informativeText = ArchiveAlertText.informativeText(reason, bundle: bundle)
-        return alert
-    }
+    func reportDeferredReloadFailure(_ reason: String) { reportFailure(reason, .edit(published: true)) }
 
     // MARK: - 表示状態の保存と復元
 
@@ -1929,7 +1915,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             case .none: return false
             }
             return true
-        } catch { reportImportFailure(ArchiveErrorText.describe(error, bundle: bundle)); return false }
+        } catch { reportFailure(ArchiveErrorText.describe(error, bundle: bundle), .importing()); return false }
     }
 
     // MARK: - 追加の実行と形式の変換
@@ -1938,13 +1924,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard let window, let session = archiveSession, !operationInFlight,
               incoming != nil || !urls.isEmpty else { return }
         guard folder.isEmpty || directoryNode(at: folder) != nil else {
-            reportImportFailure(missingImportFolderReason(folder))
+            reportFailure(missingImportFolderReason(folder), .importing())
             return
         }
         if !session.capabilities.canEdit {
             // 既存の Apple Archive は変換の入力にも使えないため、新しいアーカイブの作成を勧めずに理由だけを示す。
             if session.format == .appleArchive {
-                reportImportFailure(session.capabilities.readOnlyReason(bundle: bundle) ?? ArchiveErrorText.describe(session.capabilities.editRefusal, bundle: bundle))
+                reportFailure(session.capabilities.readOnlyReason(bundle: bundle) ?? ArchiveErrorText.describe(session.capabilities.editRefusal, bundle: bundle), .importing())
             } else {
                 offerConversion(urls: urls, incoming: incoming, session: session)
             }
@@ -1980,13 +1966,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 withExtendedLifetime(incoming) {}
                 sheet.finish()
                 if let reason = result.reloadFailure {
-                    self?.reportImportFailure(reason, added: true)
+                    self?.reportFailure(reason, .importing(added: true))
                 } else if !result.failures.isEmpty {
-                    self?.reportImportFailure(ArchiveFailureReport.describe(result.failures, name: \.name, reason: \.reason))
+                    self?.reportFailure(ArchiveFailureReport.describe(result.failures, name: \.name, reason: \.reason), .importing())
                 }
             } catch {
                 sheet.finish()
-                if !(error is CancellationError), let self { self.reportImportFailure(ArchiveErrorText.describe(error, bundle: self.bundle)) }
+                if !(error is CancellationError), let self { self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle), .importing()) }
             }
         }
         extractionCancellation = watchCancellation(progress, task: extractionTask)
@@ -2140,10 +2126,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 sheet.begin(on: window)
                 let result = try await document.updatePassword(action, settings: settings, progress: progress)
                 sheet.finish()
-                if let reason = result.reloadFailure { reportEditFailure(reason, published: true) }
+                if let reason = result.reloadFailure { reportFailure(reason, .edit(published: true)) }
             } catch {
                 editProgressSheet?.finish()
-                if !(error is CancellationError), !Task.isCancelled { reportEditFailure(editFailureReason(error)) }
+                if !(error is CancellationError), !Task.isCancelled { reportFailure(editFailureReason(error), .edit()) }
             }
         }
         extractionCancellation = watchCancellation(progress, task: extractionTask)
@@ -2178,20 +2164,53 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         thumbnailProvider = nil
     }
 
-    // MARK: - 追加の失敗の報告
+    // MARK: - 失敗の報告
 
-    private func reportImportFailure(_ reason: String, added: Bool = false) {
+    private enum FailureKind {
+        case extraction(title: String? = nil)
+        /// published は、変更を公開した後の読み直しだけが失敗したことを表す。
+        case edit(published: Bool = false)
+        /// added は、追加を公開した後の読み直しだけが失敗したことを表す。
+        case importing(added: Bool = false)
+    }
+
+    private func reportFailure(_ reason: String, _ kind: FailureKind = .extraction()) {
         guard let window else { return }
-        let alert = Self.makeImportFailureAlert(reason, added: added, bundle: bundle)
-        alert.beginSheetModal(for: window, completionHandler: nil)
+        let alert = Self.makeFailureAlert(reason, kind: kind, bundle: bundle)
+        // failureAlert で追うのは、取り出しと項目を開く操作の失敗だけ。
+        guard case .extraction = kind else {
+            alert.beginSheetModal(for: window, completionHandler: nil)
+            return
+        }
+        failureAlert = alert
+        alert.beginSheetModal(for: window) { [weak self] _ in
+            if self?.failureAlert === alert { self?.failureAlert = nil }
+        }
+    }
+
+    private static func makeFailureAlert(_ reason: String, kind: FailureKind, bundle: Bundle) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = switch kind {
+        case .extraction(let title): title ?? String(localized: "項目を展開できませんでした", bundle: bundle)
+        case .edit(published: true): String(localized: "項目を変更しましたが、アーカイブを読み直せませんでした", bundle: bundle)
+        case .edit(published: false): String(localized: "項目を変更できませんでした", bundle: bundle)
+        case .importing(added: true): String(localized: "項目を追加しましたが、アーカイブを読み直せませんでした", bundle: bundle)
+        case .importing(added: false): String(localized: "項目を追加できませんでした", bundle: bundle)
+        }
+        alert.informativeText = ArchiveAlertText.informativeText(reason, bundle: bundle)
+        return alert
+    }
+
+    static func makeFailureAlert(_ reason: String, title: String? = nil, bundle: Bundle = .main) -> NSAlert {
+        makeFailureAlert(reason, kind: .extraction(title: title), bundle: bundle)
+    }
+
+    static func makeEditFailureAlert(_ reason: String, published: Bool = false, bundle: Bundle = .main) -> NSAlert {
+        makeFailureAlert(reason, kind: .edit(published: published), bundle: bundle)
     }
 
     static func makeImportFailureAlert(_ reason: String, added: Bool = false, bundle: Bundle = .main) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = added ? String(localized: "項目を追加しましたが、アーカイブを読み直せませんでした", bundle: bundle)
-            : String(localized: "項目を追加できませんでした", bundle: bundle)
-        alert.informativeText = ArchiveAlertText.informativeText(reason, bundle: bundle)
-        return alert
+        makeFailureAlert(reason, kind: .importing(added: added), bundle: bundle)
     }
 
     // MARK: - コピーと展開
@@ -2308,22 +2327,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         creationController?.progressSheet?.finish()
     }
 
-    private func reportFailure(_ reason: String, title: String? = nil) {
-        guard let window else { return }
-        let alert = Self.makeFailureAlert(reason, title: title, bundle: bundle)
-        failureAlert = alert
-        alert.beginSheetModal(for: window) { [weak self] _ in
-            if self?.failureAlert === alert { self?.failureAlert = nil }
-        }
-    }
-
-    static func makeFailureAlert(_ reason: String, title: String? = nil, bundle: Bundle = .main) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = title ?? String(localized: "項目を展開できませんでした", bundle: bundle)
-        alert.informativeText = ArchiveAlertText.informativeText(reason, bundle: bundle)
-        return alert
-    }
-
     // MARK: - 開く
 
     func selectionOpenRefusal(skippingDirectories: Bool = false) -> String? {
@@ -2421,7 +2424,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     if let error {
                         let reason = ArchiveErrorText.describe(error, bundle: bundle)
                         Task { @MainActor [weak self] in
-                            self?.reportFailure(reason, title: String(localized: "項目を開けませんでした", bundle: bundle))
+                            self?.reportFailure(reason, .extraction(title: String(localized: "項目を開けませんでした", bundle: bundle)))
                         }
                     }
                 }
@@ -2431,12 +2434,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { [weak self] _, _, error in
                     if let error, let self {
                         self.reportFailure(error.localizedDescription,
-                                           title: String(localized: "項目を開けませんでした", bundle: self.bundle))
+                                           .extraction(title: String(localized: "項目を開けませんでした", bundle: self.bundle)))
                     }
                 }
             } else if !NSWorkspace.shared.open(url) {
                 self.reportFailure(String(localized: "この項目を開くアプリケーションが見つからないか、起動できませんでした。", bundle: self.bundle),
-                                   title: String(localized: "項目を開けませんでした", bundle: self.bundle))
+                                   .extraction(title: String(localized: "項目を開けませんでした", bundle: self.bundle)))
             }
             self.openNext(index: index + 1, application: application)
         }
