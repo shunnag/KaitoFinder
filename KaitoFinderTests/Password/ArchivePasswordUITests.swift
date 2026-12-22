@@ -543,8 +543,9 @@ nonisolated final class ArchivePasswordUITests: XCTestCase {
         var response: NSApplication.ModalResponse?
         save.begin { response = $0 }
         defer { save.cancel() }
-        try await scenarioWait { save.panel.isVisible }
-        try await Task.sleep(for: .seconds(1))
+        try await scenarioWait { save.panel.isVisible && save.panel.isExpanded }
+        // 現れる動きは frame に出ない部分もあるので、伸縮の後より長く落ち着くのを待つ。
+        try await waitUntilStable([save.panel], for: .milliseconds(500))
         XCTAssertTrue(save.panel.isExpanded)
         save.encryptionCheckbox.performClick(nil)
         try await scenarioWait { save.passwordFields.passwordField.currentEditor() != nil }
@@ -556,12 +557,12 @@ nonisolated final class ArchivePasswordUITests: XCTestCase {
         let resized = NSRect(x: save.panel.frame.minX, y: screen.minY + 20,
                              width: save.panel.frame.width, height: screen.height - 20)
         save.panel.setFrame(resized, display: true)
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntilStable([save.panel], for: .milliseconds(300))
         save.encryptionCheckbox.performClick(nil)
         try await scenarioWait {
             save.passwordFields.view.alphaValue == 1 && abs(accessory.frame.height - accessory.fittingSize.height) < 0.5
         }
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntilStable([save.panel], for: .milliseconds(300))
         XCTAssertLessThanOrEqual(save.panel.frame.height, screen.height + 0.5)
         XCTAssertGreaterThanOrEqual(save.panel.frame.minY, screen.minY - 0.5)
         XCTAssertLessThanOrEqual(save.panel.frame.maxY, screen.maxY + 0.5)
@@ -602,7 +603,8 @@ nonisolated final class ArchivePasswordUITests: XCTestCase {
         save.begin(on: parent) { response = $0 }
         defer { save.cancel(); parent.close() }
         try await scenarioWait { save.panel.isVisible }
-        try await Task.sleep(for: .seconds(1))
+        // 現れる動きは frame に出ない部分もあるので、伸縮の後より長く落ち着くのを待つ。
+        try await waitUntilStable([parent, save.panel], for: .milliseconds(500))
         let screen = try XCTUnwrap(save.panel.screen).visibleFrame
         let frame = save.panel.frame
         // 600 pt だと大画面では一覧が増分を吸収する。477 pt は CI で実際に溢れた条件。
@@ -610,7 +612,7 @@ nonisolated final class ArchivePasswordUITests: XCTestCase {
         let bottom = screen.minY + 8
         save.panel.setFrame(NSRect(x: frame.minX, y: bottom,
                                    width: frame.width, height: height), display: true)
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntilStable([parent, save.panel], for: .milliseconds(300))
         // 前のパネルが大きいと、AppKit は表示時に親を上へ移動する。
         // シートの原点指定は無視されるので、親ごと下端の検査位置へ戻す。
         parent.setFrameOrigin(NSPoint(x: parent.frame.minX,
@@ -623,7 +625,7 @@ nonisolated final class ArchivePasswordUITests: XCTestCase {
             try await scenarioWait {
                 state == .on ? save.passwordFields.view.alphaValue == 1 : save.passwordFields.view.isHidden
             }
-            try await Task.sleep(for: .milliseconds(300))
+            try await waitUntilStable([parent, save.panel], for: .milliseconds(300))
             // ローカルのビューだけでなく、WindowServer が表示するシート全体を調べる。
             let windows = try XCTUnwrap(CGWindowListCopyWindowInfo(.optionIncludingWindow,
                 CGWindowID(save.panel.windowNumber)) as? [[String: Any]])
