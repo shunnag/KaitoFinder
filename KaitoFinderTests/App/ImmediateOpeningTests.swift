@@ -39,7 +39,7 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         XCTAssertNil(controller.renameOccupancy)
         XCTAssertFalse(controller.renameIndexIsReady)
         try validateRename(in: controller, indexed: false)
-        try await Task.sleep(for: .milliseconds(650))
+        try await assertStays({ !controller.isListLoadingVisible }, for: ArchiveProgressTiming.revealDelay + .milliseconds(150))
         XCTAssertFalse(controller.isListLoadingVisible)
         gate.release()
         try await scenarioWait { controller.renameIndexIsReady }
@@ -238,7 +238,7 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
             try await scenarioWait { gate.isEntered }
             let responder = controller.window?.firstResponder
             XCTAssertFalse(controller.isListLoadingVisible)
-            try await Task.sleep(for: .milliseconds(100))
+            try await assertStays({ !controller.isListLoadingVisible }, for: ArchiveProgressTiming.revealDelay / 5)
             XCTAssertFalse(controller.isListLoadingVisible)
             try await scenarioWait { controller.isListLoadingVisible }
             XCTAssertEqual(controller.statusBar.stringValue, String(localized: "項目を読み込んでいます…"))
@@ -259,7 +259,8 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         let fixture = try DeferredSaveFixture(behavior: .immediate), document = fixture.document
         defer { document.close() }
         document.makeWindowControllers()
-        let controller = try controller(document), deadline = ContinuousClock.now + .milliseconds(750)
+        let controller = try controller(document)
+        let deadline = ContinuousClock.now + ArchiveProgressTiming.revealDelay + .milliseconds(250)
         while ContinuousClock.now < deadline {
             XCTAssertFalse(controller.isListLoadingVisible)
             try await Task.sleep(for: .milliseconds(5))
@@ -280,7 +281,7 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
             if closesDocument { document.close() } else { controller.close() }
             XCTAssertFalse(controller.isListLoadingVisible)
             gate.release()
-            try await Task.sleep(for: .milliseconds(600))
+            try await assertStays({ !controller.isListLoadingVisible }, for: ArchiveProgressTiming.revealDelay + .milliseconds(100))
             XCTAssertFalse(controller.isListLoadingVisible)
             XCTAssertEqual(controller.outlineView.numberOfRows, 0)
             XCTAssertFalse(controller.renameIndexIsReady)

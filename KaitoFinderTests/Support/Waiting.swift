@@ -9,7 +9,7 @@ extension XCTestCase {
                               file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         guard try await poll(timeout: timeout, condition) else {
             XCTFail(message(), file: file, line: line)
-            throw WaitTimeout.expired
+            throw WaitFailure.expired
         }
     }
 
@@ -20,8 +20,18 @@ extension XCTestCase {
                               file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         guard try await poll(timeout: timeout, pumping: mode, condition) else {
             XCTFail(message(), file: file, line: line)
-            throw WaitTimeout.expired
+            throw WaitFailure.expired
         }
+    }
+
+    /// `condition` が `duration` のあいだ真であり続けることを、期限を過ぎた後の一度まで 5 ms ごとに調べる。「起きないこと」を
+    /// 確かめる待ちに使い、途中で偽になれば呼び出し行の失敗として記録して投げる。
+    @MainActor func assertStays(_ condition: () -> Bool, for duration: Duration,
+                                _ message: @autoclosure () -> String = "待っている途中で状態が変わった",
+                                file: StaticString = #filePath, line: UInt = #line) async throws {
+        guard try await poll(timeout: duration, { !condition() }) else { return }
+        XCTFail(message(), file: file, line: line)
+        throw WaitFailure.changed
     }
 
     /// テスト host が前面になるまで最大 `timeout` 待つ。協調的な前面化では host が前面になれない環境がある（ssh からの
@@ -63,7 +73,7 @@ extension XCTestCase {
     }
 }
 
-private nonisolated enum WaitTimeout: Error { case expired }
+private nonisolated enum WaitFailure: Error { case expired, changed }
 
 /// `condition` を 5 ms ごとに調べ、真になれば true を、真にならないまま `timeout` が過ぎれば false を返す。
 /// 期限を過ぎてからも必ず一度は調べる。`mode` を渡すと、調べる合間に main run loop も回す。
