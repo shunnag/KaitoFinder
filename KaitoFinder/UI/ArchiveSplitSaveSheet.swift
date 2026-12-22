@@ -6,8 +6,10 @@ import AppKit
     private let sizeField = ArchiveVolumeSizeField()
     var number: NSTextField { sizeField.number }
     var units: NSPopUpButton { sizeField.units }
+    private let bundle: Bundle
 
     init(tooManyVolumes: Bool = false, bundle: Bundle = .main) {
+        self.bundle = bundle
         super.init()
         alert.messageText = String(localized: "巻サイズを選択", bundle: bundle)
         alert.informativeText = tooManyVolumes
@@ -45,7 +47,7 @@ import AppKit
         while true {
             guard try await ArchiveAlertPresentation.present(alert, on: window) == .alertFirstButtonReturn else { throw CancellationError() }
             do { return try choice() }
-            catch { alert.informativeText = String(localized: "64 KB以上のサイズを指定してください。") }
+            catch { alert.informativeText = String(localized: "64 KB以上のサイズを指定してください。", bundle: bundle) }
         }
     }
     static func hazardAlert(bundle: Bundle = .main) -> NSAlert {

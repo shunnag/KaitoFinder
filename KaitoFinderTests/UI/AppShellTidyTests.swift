@@ -305,6 +305,30 @@ nonisolated final class AppShellTidyTests: XCTestCase {
         }
     }
 
+    @MainActor func testSplitSizeRetryTextUsesTheInjectedLanguage() async throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.orderFront(nil)
+        // アプリの言語がどちらでも、一方は Bundle.main と違う言語になる。
+        for (language, expected) in [("ja", "64 KB以上のサイズを指定してください。"), ("en", "Enter a size of at least 64 KB.")] {
+            let sheet = ArchiveSplitSaveSheet(bundle: try LocalizationAcceptance.bundle(language))
+            sheet.choices.selectItem(at: 3)
+            sheet.number.stringValue = "1"; sheet.units.selectItem(at: 0)
+            let original = sheet.alert.informativeText
+            let task = Task { try await sheet.choose(on: window) }
+            try await waitUntil { window.attachedSheet === sheet.alert.window }
+            window.endSheet(sheet.alert.window, returnCode: .alertFirstButtonReturn)
+            try await waitUntil { sheet.alert.informativeText != original }
+            XCTAssertEqual(sheet.alert.informativeText, expected, language)
+            task.cancel()
+            do { _ = try await task.value; XCTFail("取り消した選択が成功しました") }
+            catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+            try await waitUntil { window.attachedSheet == nil }
+        }
+    }
+
     // MARK: - 進捗シート
 
     /// 作ったばかりのシートは、前の表示を持たずにすべてを描く。同じ進捗から作ったものと比べる。
