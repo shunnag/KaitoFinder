@@ -261,6 +261,32 @@ nonisolated final class UndoSuspensionTests: XCTestCase {
         XCTAssertEqual(document.pendingChanges.createdFolders.map(\.path), ["pending/"])
     }
 
+    @MainActor func testRefusedReservationKeepsHeldSplitDocumentSuspended() async throws {
+        let document = try await heldSplitDocument().document, manager = try manager(document)
+        do {
+            _ = try await document.createFolder(in: "", baseName: "refused", progress: Progress())
+            XCTFail("A held archive cannot take reservations")
+        } catch { }
+        XCTAssertTrue(manager.isSuspended)
+        XCTAssertFalse(manager.canUndo)
+        // 復旧待ちの書庫では予約値を戻せない。取り消しを受け付けると、履歴だけが先に消える。
+        manager.undo()
+        XCTAssertEqual(document.pendingChanges.createdFolders.map(\.path), ["pending/"])
+        manager.isSuspended = false
+        XCTAssertTrue(manager.canUndo)
+    }
+
+    @MainActor func testFailedBackingFileSwitchKeepsHeldSplitDocumentSuspended() async throws {
+        let fixture = try await heldSplitDocument(), document = fixture.document, manager = try manager(document)
+        do {
+            try await document.switchBackingFile(to: fixture.root.appendingPathComponent("missing.zip"))
+            XCTFail("A missing archive cannot become the backing file")
+        } catch { }
+        XCTAssertTrue(try XCTUnwrap(document.session).requiresSplitRecovery)
+        XCTAssertTrue(manager.isSuspended)
+        XCTAssertFalse(manager.canUndo)
+    }
+
     // MARK: - 状態の組み合わせ
 
     func testAnySingleReasonSuspendsUndo() {

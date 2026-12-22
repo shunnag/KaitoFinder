@@ -587,14 +587,13 @@ import Synchronization
     // MARK: - 取り消しとメニュー
 
     /// 進んでいる作業から undo/redo を止めるかを決め直す。作業を始めた後と終えた後に、その状態を書き換えてから呼ぶ。
-    /// - Parameter ignoresSplitRecovery: 復旧待ちの分割書庫でも、作業が終われば再開する。
-    private func updateUndoSuspension(ignoresSplitRecovery: Bool = false) {
+    private func updateUndoSuspension() {
         // 保存前モードの取り消しは予約値を同期で戻し終えている。undoTask は一覧を作り直すだけなので、続けて取り消せるように数えない。
         let isRestoringArchive = undoTask != nil && pendingUndoRefresh == nil
         (undoManager as? ArchiveUndoManager)?.isSuspended = ArchiveUndoSuspension(
             isClosed: closed, isSavingDeferred: deferredSave != nil, isReserving: reservationInFlight, isMutating: mutationTask != nil,
             isRestoringArchive: isRestoringArchive, isSwitchingBackingFile: switchingBackingFile,
-            requiresSplitRecovery: !ignoresSplitRecovery && session?.requiresSplitRecovery == true).isSuspended
+            requiresSplitRecovery: session?.requiresSplitRecovery == true).isSuspended
     }
 
     /// NSUndoManager の履歴と、その handler が保持する予約値の両方を捨てる。
@@ -678,7 +677,7 @@ import Synchronization
             guard let self else { return }
             defer {
                 self.undoTask = nil
-                self.updateUndoSuspension(ignoresSplitRecovery: true)
+                self.updateUndoSuspension()
             }
             do {
                 try await session.restoreUndoSlot(action.id, from: self.archiveUndoStack)
@@ -760,7 +759,7 @@ import Synchronization
         updateUndoSuspension()
         defer {
             switchingBackingFile = false
-            updateUndoSuspension(ignoresSplitRecovery: true)
+            updateUndoSuspension()
             // 切り替えに成功すると移動の記録は消える。失敗したときだけ、待たせた移動への追従をやり直す。
             retryReportedMove()
         }
@@ -1242,7 +1241,7 @@ extension ArchiveDocument {
         updateUndoSuspension()
         defer {
             reservationInFlight = false
-            updateUndoSuspension(ignoresSplitRecovery: true)
+            updateUndoSuspension()
             retryReportedMove()
         }
         try await verifyReservationIdentity()
