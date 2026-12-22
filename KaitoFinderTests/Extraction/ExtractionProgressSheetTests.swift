@@ -4,6 +4,9 @@ import XCTest
 @testable import KaitoFinder
 
 nonisolated final class ExtractionProgressSheetTests: XCTestCase {
+    /// 表示されないことを確かめるときに、表示までの待ち時間へ足す余裕。
+    private static let margin: Duration = .milliseconds(100)
+
     @MainActor func testFastDeferredEditFinishesWithoutAttachingOrRevealingItsSheet() async throws {
         let fixture = try DeferredSaveFixture(), document = fixture.document
         defer { document.close() }
@@ -29,7 +32,7 @@ nonisolated final class ExtractionProgressSheetTests: XCTestCase {
         XCTAssertFalse(document.pendingChanges.createdFolders.isEmpty)
         XCTAssertEqual(panel.alphaValue, 0)
         XCTAssertFalse(revealed.withLock { $0 })
-        try await Task.sleep(for: ArchiveProgressTiming.revealDelay)
+        try await Task.sleep(for: ArchiveProgressTiming.revealDelay + Self.margin)
         XCTAssertEqual(panel.alphaValue, 0)
         XCTAssertFalse(revealed.withLock { $0 })
         withExtendedLifetime(observation) {}
@@ -55,14 +58,15 @@ nonisolated final class ExtractionProgressSheetTests: XCTestCase {
     }
 
     @MainActor func testStandalonePanelDoesNotOrderInBeforeRevealAndFinishCancelsReveal() async throws {
-        let sheet = ExtractionProgressSheet(progress: Progress())
+        let delay = Duration.milliseconds(50)
+        let sheet = ExtractionProgressSheet(progress: Progress(), revealDelay: delay)
         defer { sheet.finish() }
         sheet.beginStandalone()
         let panel = try XCTUnwrap(sheet.window)
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(panel.alphaValue, 0)
         sheet.finish()
-        try await Task.sleep(for: ArchiveProgressTiming.revealDelay)
+        try await Task.sleep(for: delay + Self.margin)
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(panel.alphaValue, 0)
     }
@@ -70,14 +74,15 @@ nonisolated final class ExtractionProgressSheetTests: XCTestCase {
     @MainActor func testSuspendingUnrevealedSheetCancelsRevealAndResumeUsesOriginalDeadline() async throws {
         let parent = NSWindow(contentRect: .init(x: 0, y: 0, width: 600, height: 400),
                               styleMask: [.titled], backing: .buffered, defer: false)
-        let sheet = ExtractionProgressSheet(progress: Progress())
+        let delay = Duration.milliseconds(50)
+        let sheet = ExtractionProgressSheet(progress: Progress(), revealDelay: delay)
         defer { sheet.finish(); parent.orderOut(nil) }
         sheet.begin(on: parent)
         let panel = try XCTUnwrap(sheet.window)
         XCTAssertNil(parent.attachedSheet)
         XCTAssertEqual(panel.alphaValue, 0)
         sheet.finish()
-        try await Task.sleep(for: ArchiveProgressTiming.revealDelay)
+        try await Task.sleep(for: delay + Self.margin)
         XCTAssertEqual(panel.alphaValue, 0)
         sheet.begin(on: parent)
         XCTAssertTrue(parent.attachedSheet === panel)
