@@ -7,10 +7,18 @@ extension XCTestCase {
     /// `condition` を最後の引数にしているので、`waitUntil(timeout: .seconds(5)) { … }` と書ける。
     @MainActor func waitUntil(timeout: Duration = .seconds(10), _ message: @autoclosure () -> String = "状態遷移が時間切れ",
                               file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertTrue(condition(), message(), file: file, line: line)
-        guard condition() else { throw WaitTimeout.expired }
+        guard try await poll(timeout: timeout, condition) else {
+            XCTFail(message(), file: file, line: line)
+            throw WaitTimeout.expired
+        }
+    }
+
+    /// テスト host が前面になるまで最大 `timeout` 待つ。協調的な前面化では host が前面になれない環境がある（ssh からの
+    /// 起動など）ので、時間切れは失敗にせず `reason` を理由に skip する。`NSApp.activate()` は呼び出し側が先に済ませる。
+    @MainActor func requireActiveApplication(_ reason: String = "テスト host が前面になれない環境では検証できない",
+                                             timeout: Duration = .seconds(5),
+                                             file: StaticString = #filePath, line: UInt = #line) async throws {
+        guard try await poll(timeout: timeout, { NSApp.isActive }) else { throw XCTSkip(reason, file: file, line: line) }
     }
 
     /// `windows` の frame が `duration` のあいだ変わらなくなるまで待つ。ウインドウの伸縮や移動が終わった目安にする。
@@ -45,3 +53,15 @@ extension XCTestCase {
 }
 
 private nonisolated enum WaitTimeout: Error { case expired }
+
+/// `condition` を 5 ms ごとに調べ、真になれば true を、真にならないまま `timeout` が過ぎれば false を返す。
+/// 期限を過ぎてからも必ず一度は調べる。
+@MainActor private func poll(timeout: Duration, _ condition: () -> Bool) async throws -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while true {
+        let isLast = ContinuousClock.now >= deadline
+        if condition() { return true }
+        if isLast { return false }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}

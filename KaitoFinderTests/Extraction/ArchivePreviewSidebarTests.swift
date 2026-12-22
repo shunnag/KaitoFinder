@@ -49,14 +49,7 @@ nonisolated final class ArchivePreviewSidebarTests: XCTestCase {
         window.makeKeyAndOrderFront(nil)
         window.makeMain()
         NSApp.activate()
-        // 協調的な前面化では host が前面になれない環境がある（ssh からの起動など）。前例と同じく前面になれなければ skip する。
-        let activationDeadline = ContinuousClock.now + .seconds(5)
-        while !NSApp.isActive, ContinuousClock.now < activationDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        guard NSApp.isActive else {
-            throw XCTSkip("テスト host が前面になれない環境では、メニューの送り先となる key window を検証できない")
-        }
+        try await requireActiveApplication("テスト host が前面になれない環境では、メニューの送り先となる key window を検証できない")
         try await waitUntil { window.isKeyWindow }
         window.makeFirstResponder(controller.outlineView)
         let delegate = AppDelegate(), menu = delegate.makeMenu()

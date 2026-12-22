@@ -252,13 +252,7 @@ nonisolated final class ArchiveDocumentOpeningTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(controller.outlineView)
-        let activationDeadline = ContinuousClock.now + .seconds(5)
-        while !NSApp.isActive, ContinuousClock.now < activationDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        guard NSApp.isActive else {
-            throw XCTSkip("テスト host が前面になれない環境では QuickLookUI の非同期読み込みを起こせない")
-        }
+        try await requireActiveApplication("テスト host が前面になれない環境では QuickLookUI の非同期読み込みを起こせない")
         let mainMenu = try XCTUnwrap(NSApp.mainMenu)
         try performMenuItem(menuItem(#selector(NSText.selectAll(_:)), in: mainMenu))
         XCTAssertEqual(controller.outlineView.selectedRow, 0)
