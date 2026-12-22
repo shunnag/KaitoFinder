@@ -108,6 +108,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private(set) var filterApplyCountForTesting = 0
     private(set) var preparedFilterMissesForTesting = 0
     func setDraggedNodesForTesting(_ nodes: [EntryNode]) { draggedNodes = nodes }
+    /// パスバーの先頭に置く書庫のアイコンを NSWorkspace に照会した回数。
+    private(set) var archiveIconLookupsForTesting = 0
     #endif
     private var unfilteredViewState: ArchiveViewState?
     private(set) var materialization: ArchiveMaterializationController?
@@ -961,6 +963,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         if let url = archiveSession?.sourceURL ?? (document as? ArchiveDocument)?.fileURL {
             archive.title = url.lastPathComponent
             archive.image = NSWorkspace.shared.icon(forFile: url.path)
+            #if DEBUG
+            archiveIconLookupsForTesting += 1
+            #endif
         } else {
             archive.title = String(localized: "アーカイブ", bundle: bundle)
             archive.image = NSWorkspace.shared.icon(for: .archive)
