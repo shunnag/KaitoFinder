@@ -1768,9 +1768,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private func captureViewState() -> ArchiveViewState {
         let visible = outlineView.rows(in: outlineView.visibleRect)
         let top = visible.location < outlineView.numberOfRows ? outlineView.item(atRow: visible.location) as? EntryNode : nil
+        let selected = selectedNodes
         var expanded = showsHiddenFiles ? [] : hiddenExpandedPaths
         var collapsed: Set<String> = []
-        for node in root.directoryNodes {
+        for node in filterQuery.isEmpty ? displayedDirectories : root.directoryNodes {
             if outlineView.isItemExpanded(node) { expanded.insert(node.path) }
             else if !filterQuery.isEmpty, outlineView.row(forItem: node) >= 0 { collapsed.insert(node.path) }
         }
@@ -1779,10 +1780,30 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 ArchivePath.components(path).contains { EntryNode.isHiddenName(String($0)) }
             })
         }
-        return ArchiveViewState(selectedPaths: Set(selectedNodes.map(\.path)), expandedPaths: expanded, topPath: top?.path,
-                                selectedEntryIndices: Set(selectedNodes.compactMap { $0.entry?.pendingID == nil ? $0.entry?.index : nil }),
-                                selectedPendingIDs: Set(selectedNodes.compactMap { $0.entry?.pendingID }), generation: generation,
+        return ArchiveViewState(selectedPaths: Set(selected.map(\.path)), expandedPaths: expanded, topPath: top?.path,
+                                selectedEntryIndices: Set(selected.compactMap { $0.entry?.pendingID == nil ? $0.entry?.index : nil }),
+                                selectedPendingIDs: Set(selected.compactMap { $0.entry?.pendingID }), generation: generation,
                                 scrollX: outlineView.enclosingScrollView?.contentView.bounds.origin.x ?? 0, collapsedPaths: collapsed)
+    }
+
+    /// displayedRoot の下にあるフォルダ。検索していない一覧に並ぶのはこの範囲だけなので、開閉もほかのフォルダには照会しない。
+    /// 部分木の項目数と書庫全体のフォルダ数のうち、少ないほうだけを辿る。
+    private var displayedDirectories: [EntryNode] {
+        guard displayedRoot !== root else { return root.directoryNodes }
+        // treeOrder は親を子より先に数えるので、部分木は displayedRoot から最後の子孫までの連続した番号になる。
+        var last = displayedRoot
+        while let child = last.children.last { last = child }
+        let descendants = displayedRoot.treeOrder + 1..<last.treeOrder + 1
+        guard descendants.count < root.directoryNodes.count else {
+            return root.directoryNodes.filter { descendants.contains($0.treeOrder) }
+        }
+        var directories: [EntryNode] = [], pending = [displayedRoot]
+        while let node = pending.popLast() {
+            let children = node.children.filter(\.isDirectory)
+            directories += children
+            pending += children
+        }
+        return directories
     }
 
     private func restoreViewState(_ state: ArchiveViewState) {
