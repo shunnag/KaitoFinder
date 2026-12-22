@@ -4,110 +4,8 @@ import UniformTypeIdentifiers
 
 /// 保存形式と圧縮設定を管理する。保存名と拡張子の表示は標準パネルに任せる。
 final class ArchiveSavePanelController {
-    nonisolated enum Level: Int, CaseIterable, Sendable {
-        case none = -1, zero = 0, fast = 1, two, three, four, five, normal, seven, high, maximum
-        case ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen
-
-        func title(bundle: Bundle = .main, startsAtZero: Bool = false, zstd: Bool = false) -> String {
-            switch self {
-            case .none: return String(localized: "圧縮しない", bundle: bundle)
-            case .zero: return String(localized: "0（最速）", bundle: bundle)
-            case .fast where !startsAtZero: return String(localized: "1（最速）", bundle: bundle)
-            case .three where zstd: return String(localized: "3（デフォルト）", bundle: bundle)
-            case .nineteen where zstd: return String(localized: "19（最高）", bundle: bundle)
-            case .normal where !zstd: return String(localized: "6（デフォルト）", bundle: bundle)
-            case .maximum where !zstd: return String(localized: "9（最高）", bundle: bundle)
-            default: return String(rawValue)
-            }
-        }
-
-        func applying(to options: WriterOptions, format: GyoshukuKit.ArchiveFormat) -> WriterOptions {
-            var options = options
-            let level = rawValue
-            switch format {
-            case .zip:
-                if self == .none { options.compressionMethod = .stored }
-                else {
-                    if options.compressionMethod == .stored { options.compressionMethod = .deflate }
-                    switch options.compressionMethod {
-                    case .deflate: options.deflateLevel = level
-                    case .bzip2: options.bzip2Level = level
-                    case .lzma, .xz: options.lzmaLevel = ArchivePreferences.lzmaOption(level, apple: options.compressionMethod == .xz)
-                    case .zstd: options.zstdLevel = level
-                    case .ppmd: options.ppmdLevel = level
-                    case .stored: break
-                    }
-                }
-            case .sevenZip:
-                if self == .none { options.sevenZipMethod = .copy }
-                else {
-                    if options.sevenZipMethod == .copy { options.sevenZipMethod = .lzma2 }
-                    switch options.sevenZipMethod {
-                    case .deflate: options.deflateLevel = level
-                    case .bzip2: options.bzip2Level = level
-                    case .lzma, .lzma2: options.lzmaLevel = ArchivePreferences.lzmaOption(level, apple: options.sevenZipMethod == .lzma2)
-                    case .ppmd: options.ppmdLevel = level
-                    case .copy: break
-                    }
-                }
-            case .lha:
-                if self == .none { options.lhaMethod = .stored }
-                else {
-                    if options.lhaMethod == .stored { options.lhaMethod = .lh5 }
-                    options.lhaLevel = level
-                }
-            case .tarZstd: options.zstdLevel = level
-            case .tarGzip: options.deflateLevel = level
-            case .tarBzip2: options.bzip2Level = level
-            case .tarXZ, .tarLZMA, .tarLzip: options.lzmaLevel = ArchivePreferences.lzmaOption(level, apple: format == .tarXZ)
-            case .tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive: break
-            }
-            return options
-        }
-    }
-
-    nonisolated enum Method: String, Sendable {
-        case deflate = "Deflate", bzip2 = "BZip2", lzma = "LZMA", xz = "XZ", lzma2 = "LZMA2"
-        case zstd = "Zstandard", ppmd = "PPMd"
-        case lh5, lh6, lh7
-
-        func title(bundle: Bundle = .main) -> String {
-            switch self {
-            case .zstd: String(localized: "Zstandard", bundle: bundle)
-            case .ppmd: String(localized: "PPMd", bundle: bundle)
-            default: rawValue
-            }
-        }
-
-        func applying(to options: WriterOptions, format: GyoshukuKit.ArchiveFormat) -> WriterOptions {
-            var options = options
-            if format == .zip {
-                options.compressionMethod = switch self {
-                case .bzip2: .bzip2
-                case .lzma: .lzma
-                case .xz: .xz
-                case .zstd: .zstd
-                case .ppmd: .ppmd
-                default: .deflate
-                }
-            } else if format == .sevenZip {
-                options.sevenZipMethod = switch self {
-                case .lzma: .lzma
-                case .deflate: .deflate
-                case .bzip2: .bzip2
-                case .ppmd: .ppmd
-                default: .lzma2
-                }
-            } else if format == .lha {
-                options.lhaMethod = switch self {
-                case .lh6: .lh6
-                case .lh7: .lh7
-                default: .lh5
-                }
-            }
-            return options
-        }
-    }
+    typealias Method = CompressionCapability.Method
+    typealias Level = CompressionCapability.Level
 
     static let formats = ArchivePreferences.formats
     static var panelContentTypes: [UTType] {
@@ -162,19 +60,12 @@ final class ArchiveSavePanelController {
     }
     var selectedMethodIndex: Int { methods.firstIndex(of: method) ?? 0 }
     var showsZipCompatibilityNote: Bool { singleStreamFormat == nil && format == .zip && method != .deflate && level != .none }
-    var isLevelEnabled: Bool { ![.tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive].contains(format) }
-    var startsAtZero: Bool {
-        [.tarXZ, .tarLZMA, .tarLzip].contains(format)
-            || format == .zip && [.lzma, .xz].contains(method)
-            || format == .sevenZip && [.lzma, .lzma2].contains(method)
-    }
-    var usesZstd: Bool { format == .tarZstd || format == .zip && method == .zstd }
+    private var capability: CompressionCapability? { .find(format, method) }
+    var isLevelEnabled: Bool { capability != nil }
+    var startsAtZero: Bool { capability?.startsAtZero == true }
+    var usesZstd: Bool { capability?.usesZstd == true }
     var showsSevenZipOptions: Bool { singleStreamFormat == nil && format == .sevenZip }
-    var levels: [Level] {
-        guard isLevelEnabled else { return [.normal] }
-        let numeric = (usesZstd ? 1...19 : startsAtZero ? 0...9 : 1...9).map { Level(rawValue: $0)! }
-        return !usesZstd && singleStreamFormat == nil && [.zip, .sevenZip, .lha].contains(format) ? [.none] + numeric : numeric
-    }
+    var levels: [Level] { capability?.levels ?? [.normal] }
     var selectedLevelIndex: Int { levels.firstIndex(of: level) ?? 0 }
     var writerOptions: WriterOptions {
         let defaults = store.preferences.writerOptions(for: format)
@@ -207,7 +98,7 @@ final class ArchiveSavePanelController {
             let value = format == .zip ? store.preferences.zipPPMdLevel : store.preferences.sevenZipPPMdLevel
             level = Level(rawValue: value) ?? .normal
         }
-        if !levels.contains(level) { level = usesZstd ? .three : .normal }
+        if let capability, !capability.levels.contains(level) { level = capability.standardLevel }
         rememberChoice()
     }
 
@@ -373,5 +264,103 @@ final class ArchiveSavePanelController {
             format = ArchiveCreationPlan.archiveFormat(for: singleStreamFormat!)
             resetChoice()
         }
+    }
+}
+
+nonisolated extension CompressionCapability.Level {
+    func title(bundle: Bundle = .main, startsAtZero: Bool = false, zstd: Bool = false) -> String {
+        switch self {
+        case .none: return String(localized: "圧縮しない", bundle: bundle)
+        case .zero: return String(localized: "0（最速）", bundle: bundle)
+        case .fast where !startsAtZero: return String(localized: "1（最速）", bundle: bundle)
+        case .three where zstd: return String(localized: "3（デフォルト）", bundle: bundle)
+        case .nineteen where zstd: return String(localized: "19（最高）", bundle: bundle)
+        case .normal where !zstd: return String(localized: "6（デフォルト）", bundle: bundle)
+        case .maximum where !zstd: return String(localized: "9（最高）", bundle: bundle)
+        default: return String(rawValue)
+        }
+    }
+
+    func applying(to options: WriterOptions, format: GyoshukuKit.ArchiveFormat) -> WriterOptions {
+        var options = options
+        let level = rawValue
+        switch format {
+        case .zip:
+            if self == .none { options.compressionMethod = .stored }
+            else {
+                if options.compressionMethod == .stored { options.compressionMethod = .deflate }
+                switch options.compressionMethod {
+                case .deflate: options.deflateLevel = level
+                case .bzip2: options.bzip2Level = level
+                case .lzma, .xz: options.lzmaLevel = ArchivePreferences.lzmaOption(level, apple: options.compressionMethod == .xz)
+                case .zstd: options.zstdLevel = level
+                case .ppmd: options.ppmdLevel = level
+                case .stored: break
+                }
+            }
+        case .sevenZip:
+            if self == .none { options.sevenZipMethod = .copy }
+            else {
+                if options.sevenZipMethod == .copy { options.sevenZipMethod = .lzma2 }
+                switch options.sevenZipMethod {
+                case .deflate: options.deflateLevel = level
+                case .bzip2: options.bzip2Level = level
+                case .lzma, .lzma2: options.lzmaLevel = ArchivePreferences.lzmaOption(level, apple: options.sevenZipMethod == .lzma2)
+                case .ppmd: options.ppmdLevel = level
+                case .copy: break
+                }
+            }
+        case .lha:
+            if self == .none { options.lhaMethod = .stored }
+            else {
+                if options.lhaMethod == .stored { options.lhaMethod = .lh5 }
+                options.lhaLevel = level
+            }
+        case .tarZstd: options.zstdLevel = level
+        case .tarGzip: options.deflateLevel = level
+        case .tarBzip2: options.bzip2Level = level
+        case .tarXZ, .tarLZMA, .tarLzip: options.lzmaLevel = ArchivePreferences.lzmaOption(level, apple: format == .tarXZ)
+        case .tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive: break
+        }
+        return options
+    }
+}
+
+nonisolated extension CompressionCapability.Method {
+    func title(bundle: Bundle = .main) -> String {
+        switch self {
+        case .zstd: String(localized: "Zstandard", bundle: bundle)
+        case .ppmd: String(localized: "PPMd", bundle: bundle)
+        default: rawValue
+        }
+    }
+
+    func applying(to options: WriterOptions, format: GyoshukuKit.ArchiveFormat) -> WriterOptions {
+        var options = options
+        if format == .zip {
+            options.compressionMethod = switch self {
+            case .bzip2: .bzip2
+            case .lzma: .lzma
+            case .xz: .xz
+            case .zstd: .zstd
+            case .ppmd: .ppmd
+            default: .deflate
+            }
+        } else if format == .sevenZip {
+            options.sevenZipMethod = switch self {
+            case .lzma: .lzma
+            case .deflate: .deflate
+            case .bzip2: .bzip2
+            case .ppmd: .ppmd
+            default: .lzma2
+            }
+        } else if format == .lha {
+            options.lhaMethod = switch self {
+            case .lh6: .lh6
+            case .lh7: .lh7
+            default: .lh5
+            }
+        }
+        return options
     }
 }
