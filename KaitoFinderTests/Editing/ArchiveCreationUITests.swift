@@ -693,7 +693,8 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
             }
             defer { destination.cancel(); save.cancel(); parent?.close() }
             try await scenarioWait { save.panel.isVisible }
-            try await Task.sleep(for: .seconds(1))
+            // 現れる動きは frame に出ない部分もあるので、作り直した後より長く落ち着くのを待つ。
+            try await waitUntilStable([save.panel, parent].compactMap { $0 }, for: .milliseconds(500))
             if parent == nil {
                 let origin = save.panel.frame.origin
                 save.panel.setFrameOrigin(NSPoint(x: origin.x + 24, y: origin.y - 16))
@@ -709,7 +710,7 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
                     try await scenarioWait { save.controller.format == to && !save.isReconfiguring && save.panel.isVisible }
                     XCTAssertFalse(returned)
                 }
-                try await Task.sleep(for: .milliseconds(400))
+                try await waitUntilStable([save.panel, parent].compactMap { $0 }, for: .milliseconds(400))
                 XCTAssertEqual(save.encryptionSettings.password, "Archive verification password")
                 XCTAssertEqual(save.passwordFields.verifyField.stringValue, "Archive verification password")
                 XCTAssertEqual(save.panel.directoryURL?.resolvingSymlinksInPath(), directory.url.resolvingSymlinksInPath())
