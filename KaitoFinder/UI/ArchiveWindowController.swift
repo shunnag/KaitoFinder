@@ -1,4 +1,5 @@
 import AppKit
+import KaitoKit
 import UniformTypeIdentifiers
 import QuickLookUI
 
@@ -75,6 +76,14 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     let pathControl = NSPathControl()
     /// パスバーの先頭に置く書庫の項目。場所が変わるまで、NSWorkspace へのアイコンの照会ごと使い回す。
     private var archivePathItem: (url: URL?, item: NSPathControlItem)?
+    /// 選択行について調べ終えた、項目を開けない理由。行の内容が変わるときは reloadOutline と選択の通知で捨てる。
+    private struct OpenRefusals {
+        let rows: IndexSet
+        let format: ArchiveFormat
+        /// フォルダを飛ばすかどうかごとの結果。開ける選択では値が nil になる。
+        var reasons: [Bool: String?] = [:]
+    }
+    private var openRefusals: OpenRefusals?
     private(set) var thumbnailProvider: ArchiveThumbnailProvider?
     private(set) var filterQuery = ""
     private(set) var requestedFilterQuery = ""
@@ -867,7 +876,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         currentFolder = node
         currentFolderPath = node.path
         displayedRoot = node
-        outlineView.reloadData()
+        reloadOutline()
         if history != .push, let state = navigationHistory.state(for: node.path) {
             navigationHistory.touch(node.path)
             applyViewState(state)
@@ -1084,7 +1093,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             if iconSizeChanged { rebuildThumbnailProvider() }
         }
         if let state {
-            outlineView.reloadData()
+            reloadOutline()
             restoreViewState(state)
         }
         if visibilityChanged {
@@ -1214,10 +1223,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         filterApplyCountForTesting += 1
         #endif
         sortedChildren.removeAll()
-        outlineView.reloadData()
+        reloadOutline()
         if expandsMatches, !filterQuery.isEmpty { outlineView.expandItem(nil, expandChildren: true) }
         applyViewState(state)
         refreshChrome()
+    }
+
+    /// 同じ行番号に別の項目が並び得るので、選択行について覚えた結果も捨てる。
+    private func reloadOutline() {
+        openRefusals = nil
+        outlineView.reloadData()
     }
 
     // MARK: - ドラッグ元（NSOutlineViewDataSource）
@@ -1300,6 +1315,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     // MARK: - メニューの検証と操作の可否
 
+    /// 項目の内容を読む操作。
+    private static let readingActions: Set<Selector> = [
+        #selector(copy(_:)), #selector(extractSelected(_:)), #selector(openEntry(_:)), #selector(openWithEntry(_:)),
+        #selector(togglePreviewPanel(_:)), #selector(extractAll(_:)), #selector(extractFromToolbar(_:))
+    ]
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         // 列の表示切替は実行中の処理と干渉しないため、処理中も選べる。
         if menuItem.action == #selector(toggleColumn(_:)) { return validateColumnMenuItem(menuItem) }
@@ -1309,10 +1330,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
         if (document as? ArchiveDocument)?.saveBehavior == .onSave {
             // 項目を読む操作は、保存後の読み直しが終わるまで止める。
-            let readingActions = [#selector(copy(_:)), #selector(extractSelected(_:)), #selector(openEntry(_:)),
-                                  #selector(openWithEntry(_:)), #selector(togglePreviewPanel(_:)),
-                                  #selector(extractAll(_:)), #selector(extractFromToolbar(_:))]
-            if readingActions.contains(where: { $0 == menuItem.action }), !canReadEntries { return false }
+            if let action = menuItem.action, Self.readingActions.contains(action), !canReadEntries { return false }
         }
         switch menuItem.action {
         case #selector(goBack(_:)), #selector(goForward(_:)), #selector(goToEnclosingFolder(_:)):
@@ -2291,10 +2309,20 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     func selectionOpenRefusal(skippingDirectories: Bool = false) -> String? {
         guard let session = archiveSession else { return nil }
-        for row in outlineView.selectedRowIndexes {
+        // ツールバーとメニューの検証のたびに、選択全体を調べ直さない。ドラッグでの選択中は通知が届かないので、行番号も比べる。
+        let rows = outlineView.selectedRowIndexes, format = session.format
+        if openRefusals?.rows != rows || openRefusals?.format != format { openRefusals = OpenRefusals(rows: rows, format: format) }
+        if let known = openRefusals?.reasons[skippingDirectories] { return known }
+        let reason = openRefusal(rows: rows, format: format, skippingDirectories: skippingDirectories)
+        openRefusals?.reasons.updateValue(reason, forKey: skippingDirectories)
+        return reason
+    }
+
+    private func openRefusal(rows: IndexSet, format: ArchiveFormat, skippingDirectories: Bool) -> String? {
+        for row in rows {
             guard let node = outlineView.item(atRow: row) as? EntryNode,
                   !skippingDirectories || !node.isDirectory else { continue }
-            let capability = EntryReadCapability(entry: node.entry, isDirectory: node.isDirectory, format: session.format)
+            let capability = EntryReadCapability(entry: node.entry, isDirectory: node.isDirectory, format: format)
             if !capability.canOpen { return capability.reason }
         }
         return nil
@@ -2495,6 +2523,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         outlineView.cancelClickRenameIfSelectionChanged()
+        openRefusals = nil
         let selected = selectedNodes
         updatePathControl(selected: selected)
         updatePreviewSidebar(selected: selected)
@@ -2556,7 +2585,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
         let state = captureViewState()
         sortedChildren.removeAll()
-        outlineView.reloadData()
+        reloadOutline()
         restoreViewState(state)
     }
 
