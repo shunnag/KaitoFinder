@@ -273,7 +273,7 @@ nonisolated final class ArchivePreviewSidebarTests: XCTestCase {
         let divider = try XCTUnwrap(split.splitView.accessibilityChildren()?.compactMap { $0 as? any NSAccessibilityProtocol }
             .first { $0.accessibilityRole() == .splitter })
         // ドラッグの始点にするので、ウインドウではなく境界そのものの位置が落ち着くのを待つ。
-        try await waitUntilStable { divider.accessibilityFrame() }
+        try await waitUntilStable(for: .milliseconds(500)) { divider.accessibilityFrame() }
         let dividerFrame = divider.accessibilityFrame()
         let start = NSPoint(x: dividerFrame.midX, y: dividerFrame.midY)
         let end = NSPoint(x: start.x - 100, y: start.y)
