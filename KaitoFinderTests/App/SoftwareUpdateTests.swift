@@ -58,7 +58,7 @@ nonisolated final class SoftwareUpdateTests: XCTestCase {
         XCTAssertNil(updater.lastUpdateCheckDate)
     }
 
-    @MainActor func testUpdateSettingsFollowLiveChangesAndManualCheckWorksWithAutomaticChecksOff() throws {
+    @MainActor func testUpdateSettingsFollowLiveChangesAndManualCheckWorksWithAutomaticChecksOff() async throws {
         preserveApplicationMenus()
         let suite = try ArchivePreferencesTestDefaults()
         let updater = TestSoftwareUpdater()
@@ -72,9 +72,8 @@ nonisolated final class SoftwareUpdateTests: XCTestCase {
             $0.identifier as? String == "preferences.arrow.triangle.2.circlepath"
         })
         controller.tabController.selectedTabViewItemIndex = updatesIndex
-        let resizeDeadline = Date().addingTimeInterval(5)
-        while controller.tabController.isResizing && Date() < resizeDeadline {
-            _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        try await waitUntil(pumpingRunLoop: .default, timeout: .seconds(5), "Settings tab resize did not settle") {
+            !controller.tabController.isResizing
         }
         XCTAssertFalse(controller.tabController.isResizing, "Settings tab resize did not settle")
         let window = try XCTUnwrap(controller.window)

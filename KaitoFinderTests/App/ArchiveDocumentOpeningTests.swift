@@ -271,11 +271,7 @@ nonisolated final class ArchiveDocumentOpeningTests: XCTestCase {
         let previewURL = try XCTUnwrap(controller.previewPanel(panel, previewItemAt: 0)?.previewItemURL)
         XCTAssertEqual(try Data(contentsOf: previewURL), expected)
         try performMenuItem(previewCommand)
-        let hideDeadline = Date().addingTimeInterval(2)
-        while panel.isVisible, Date() < hideDeadline {
-            runMainRunLoop(until: min(hideDeadline, Date().addingTimeInterval(0.01)))
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil(pumpingRunLoop: .default, timeout: .seconds(2), "プレビューのパネルが閉じること") { !panel.isVisible }
         XCTAssertFalse(panel.isVisible)
     }
 
