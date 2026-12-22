@@ -133,7 +133,7 @@ actor ArchiveSession {
             return options
         }
         self.importOptions = importOptions
-        let options = ReaderOptions.kaitoFinder(password: password)
+        let options = ReaderOptions.kaitoFinder(password: password, keyDerivationScope: .kaitoFinder())
         dictionarySizeStorage = Mutex(options.limits.maxDictionarySize)
         let original = try ArchiveSetIdentity.capture(url: url)
         let reader = try ArchiveReader.openForFinder(url: url, options: options)
@@ -251,7 +251,7 @@ actor ArchiveSession {
                     // 複数の file promise が同じシートを待っていた場合は、先に採用された値を使う。
                     if revision != passwordRevision { break }
                     do {
-                        let options = ReaderOptions.kaitoFinder(password: candidate)
+                        let options = ReaderOptions.kaitoFinder(password: candidate, keyDerivationScope: .kaitoFinder())
                         let replacement = try ArchiveReader.openForFinder(url: sourceURL, options: options)
                         guard replacement.entries == (try requireCurrentReader().entries) else {
                             throw ExtractionFailure.refused(String(localized: "アーカイブが変更されています。開き直してください。"))
@@ -625,7 +625,7 @@ actor ArchiveSession {
     /// 証明済みの rollback もフォルダの移動も、entry と予約の世代は変えない。
     private func reanchorSplitReader(at url: URL, layout: ArchiveVolumeLayout, identity: ArchiveSetIdentity) throws {
         // 証明済みの rollback を、呼び出し Task の取消しだけで回復待ちに変えない。
-        let options = ReaderOptions.kaitoFinder(password: password)
+        let options = ReaderOptions.kaitoFinder(password: password, keyDerivationScope: .kaitoFinder())
         let replacement = try ArchiveVerifiedOutput.openAfterPublication(url: url, options: options)
         let assembled = try replacement.volumeSet.map { ArchiveSetIdentity(volumeSet: $0) } ?? ArchiveSetIdentity.capture(url: url)
         guard assembled.volumes == identity.volumes,
@@ -680,7 +680,7 @@ actor ArchiveSession {
         }
         let sourcePassword = password
         let (identity, verified, publishedMode) = try publishing {
-            let verifiedOutput = ArchiveVerifiedOutputSink()
+            let verifiedOutput = ArchiveVerifiedOutputSink(keyDerivationScope: .kaitoFinder())
             func publish(_ mode: ArchiveCapabilities.Mode) throws -> ArchiveSetIdentity {
                 return try ArchiveImportTransaction.publish(archive: sourceURL, mode: mode, options: output, password: password,
                     progress: progress, ledger: ledger, willPublish: {
@@ -835,7 +835,7 @@ actor ArchiveSession {
         let ledger = ArchiveWriteProgress(progress: progress, plan: .init(counted: 1, additions: [], itemCount: 1,
             carriedBytes: ArchiveWriteProgress.carriedBytes(reader.entries), changesExisting: true))
         let (identity, verified, publishedMode) = try publishing {
-            let verifiedOutput = ArchiveVerifiedOutputSink()
+            let verifiedOutput = ArchiveVerifiedOutputSink(keyDerivationScope: .kaitoFinder())
             func publish(_ mode: ArchiveCapabilities.Mode) throws -> ArchiveSetIdentity {
                 return try ArchiveImportTransaction.publish(archive: sourceURL, mode: mode, options: options, password: password,
                     progress: progress, ledger: ledger,
@@ -886,7 +886,7 @@ actor ArchiveSession {
     private func publishVerified<T>(mode: ArchiveCapabilities.Mode,
                                     _ body: (ArchiveVerifiedOutputSink) throws -> T) throws -> (T, ArchiveVerifiedOutput?, ArchiveCapabilities.Mode) {
         try publishing {
-            let verifiedOutput = ArchiveVerifiedOutputSink()
+            let verifiedOutput = ArchiveVerifiedOutputSink(keyDerivationScope: .kaitoFinder())
             let result = try body(verifiedOutput)
             return (result, verifiedOutput.take(), verifiedOutput.publishedMode ?? mode)
         }
@@ -964,7 +964,7 @@ actor ArchiveSession {
         // fallback の open より先に staging と eager なキャッシュを解放する。
         output = nil
         let replacement = try adopted ?? ArchiveStageDiagnostics.measure(.reloadOpen) {
-            let options = ReaderOptions.kaitoFinder(password: password)
+            let options = ReaderOptions.kaitoFinder(password: password, keyDerivationScope: .kaitoFinder())
             let replacement = try ArchiveVerifiedOutput.openAfterPublication(url: sourceURL, options: options)
             dictionarySizeStorage.withLock { $0 = options.limits.maxDictionarySize }
             return replacement

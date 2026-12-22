@@ -47,8 +47,12 @@ nonisolated final class ArchiveVerifiedFileSource: ByteSourceFileIdentityProvidi
 }
 
 nonisolated final class ArchiveVerifiedOutputSink {
+    /// 出力を検証する reader の鍵の控え。その reader を session が引き継ぐので、変更ごとに新しいものを渡す。
+    let keyDerivationScope: ArchiveKeyDerivationScope?
     var output: ArchiveVerifiedOutput?
     var publishedMode: ArchiveCapabilities.Mode?
+
+    init(keyDerivationScope: ArchiveKeyDerivationScope? = nil) { self.keyDerivationScope = keyDerivationScope }
 
     func take() -> ArchiveVerifiedOutput? {
         defer { output = nil }

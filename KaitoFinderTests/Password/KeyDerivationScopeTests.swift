@@ -155,6 +155,108 @@ nonisolated final class KeyDerivationScopeTests: XCTestCase {
         await session.close()
     }
 
+    /// session が独立した open をする場面。どれも、それまでの scope を引き継がない。
+    private enum Lineage: CaseIterable { case opened, unlocked, reloaded, adopted, notAdopted, moved }
+
+    /// 指定した場面まで進める。budget は、そこで作られた scope に許す導出の回数で、それより前の scope には一回ずつ許す。
+    private func advance(to lineage: Lineage, budget: UInt64, directory: ArchiveTestDirectory, recorder: ScopeRecorder) async throws -> ArchiveSession {
+        let whole = try sevenZip(in: directory), parts = directory.url.appendingPathComponent("parts", isDirectory: true)
+        if lineage == .moved {
+            let bytes = try Data(contentsOf: whole)
+            try FileManager.default.createDirectory(at: parts, withIntermediateDirectories: false)
+            for (index, offset) in stride(from: 0, to: bytes.count, by: 512).enumerated() {
+                try bytes.subdata(in: offset..<min(offset + 512, bytes.count))
+                    .write(to: parts.appendingPathComponent(String(format: "archive.7z.%03d", index + 1)))
+            }
+        }
+        recorder.budget = lineage == .opened ? budget : 1
+        let session = try ArchiveSession(url: lineage == .moved ? parts.appendingPathComponent("archive.7z.001") : whole,
+                                         password: lineage == .unlocked ? nil : "secret", allowsSplitSave: lineage == .moved)
+        recorder.budget = lineage == .notAdopted ? 1 : budget
+        switch lineage {
+        case .opened: break
+        case .unlocked: session.setPasswordPrompt(PasswordPrompts.fixed("secret"))
+        case .reloaded: try await session.reloadAfterMutation()
+        case .adopted, .notAdopted:
+            let events = Mutex<[ArchiveReaderAdoption]>([])
+            try await ArchiveSession.readerAdoptionObserverForTesting.withValue({ event in events.withLock { $0.append(event) } }) {
+                try await ArchiveSession.willAdoptReaderForTesting.withValue({ output in
+                    guard lineage == .notAdopted else { return }
+                    output.verificationPassword = "mismatched"
+                    recorder.budget = budget
+                }) {
+                    let created = try await session.createFolder(in: "", baseName: "new", progress: Progress())
+                    XCTAssertNil(created.reloadFailure)
+                }
+            }
+            XCTAssertEqual(events.withLock { $0 }, [lineage == .adopted ? .adopted : .fallback(.password)])
+        case .moved:
+            let destination = directory.url.appendingPathComponent("moved", isDirectory: true)
+            try FileManager.default.moveItem(at: parts, to: destination)
+            let moved = try await session.followDeferredMove(to: destination.appendingPathComponent("archive.7z.001"))
+            XCTAssertTrue(moved)
+        }
+        return session
+    }
+
+    /// どの場面の reader も、並列の検証と二度の展開を一回の導出で済ませる。導出を許さない対照は必ず失敗するので、
+    /// 一回で済むのは scope を共有しているからだと分かる。
+    func testEachReaderLineageSharesOneDerivationInItsOwnScope() async throws {
+        for lineage in Lineage.allCases {
+            for budget: UInt64 in [1, 0] {
+                let directory = try ArchiveTestDirectory(), recorder = ScopeRecorder(), label = "\(lineage) budget \(budget)"
+                try await ArchiveKeyDerivationScope.makeForTesting.withValue({ recorder.make() }) {
+                    try await ArchivePasswordVerification.execution.withValue(.parallel) {
+                        let session = try await advance(to: lineage, budget: budget, directory: directory, recorder: recorder)
+                        if budget == 0 {
+                            let reason = await refusal(session, in: directory)
+                            XCTAssertTrue(reason.contains("7z book KDF work"), "\(label): \(reason)")
+                        } else {
+                            for _ in 0..<2 {
+                                let extracted = try await extract(session, in: directory)
+                                XCTAssertEqual(extracted, Self.contents, label)
+                            }
+                            XCTAssertEqual(recorder.count, [.opened: 1, .notAdopted: 3][lineage] ?? 2, label)
+                        }
+                        await session.close()
+                    }
+                }
+                // 閉じた後は、使い終えた reader とともに鍵も解放する。
+                try await recorder.waitUntilReleased(label)
+            }
+        }
+    }
+
+    /// 間違ったパスワードの導出は、採用した reader の scope を消費しない。
+    func testWrongAttemptsDoNotSpendTheAdoptedScope() async throws {
+        let directory = try ArchiveTestDirectory(), recorder = ScopeRecorder(), url = try sevenZip(in: directory)
+        try await ArchiveKeyDerivationScope.makeForTesting.withValue({ recorder.make() }) {
+            let session = try ArchiveSession(url: url)
+            let (prompt, asked) = prompting(["wrong", "also wrong", "secret"])
+            session.setPasswordPrompt(prompt)
+            for _ in 0..<2 {
+                let extracted = try await extract(session, in: directory)
+                XCTAssertEqual(extracted, Self.contents)
+            }
+            XCTAssertEqual(asked.count, 3)
+            XCTAssertEqual(recorder.count, 4, "The first open and each candidate have their own scope")
+            try await recorder.waitUntilReleased("candidates", except: [3])
+            await session.close()
+        }
+        try await recorder.waitUntilReleased("closed")
+    }
+
+    /// 展開できなかった理由。操作全体の失敗と、項目ごとの失敗のどちらでもよい。
+    private func refusal(_ session: ArchiveSession, in directory: ArchiveTestDirectory) async -> String {
+        let output = directory.url.appendingPathComponent("refused", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+            let entries = await session.entries()
+            let result = try await ExtractionService.extract(ExtractionSelection(entries: entries), from: session, to: output)
+            return result.failures.map(\.reason).joined(separator: "\n")
+        } catch { return String(describing: error) }
+    }
+
     /// 鍵の控え（64 個）に収まらない数の salt を持つ 7z。検証と展開はそれぞれ一つの reader の上限（2^28 round）を
     /// ちょうど使い切る。合計は上限を超えるが、数えるのは reader ごとなので、検証も全展開も成功する。
     func testMoreDistinctSaltsThanTheKeyCacheVerifyAndExtractInOneOperation() async throws {
@@ -167,6 +269,25 @@ nonisolated final class KeyDerivationScopeTests: XCTestCase {
         XCTAssertEqual(Set(extracted.values.map(\.count)), [16])
         XCTAssertEqual(session.entryVerification?.indices, Set(0..<count))
         await session.close()
+    }
+
+    /// 一つの reader が導出できる量は、scope を渡しても変わらない。超えたときの項目と理由も同じになる。
+    func testReaderLocalLimitRefusesTheSameEntryWithAndWithoutScope() throws {
+        let fixture = try distinctSalts(100, power: 8)
+        func firstRefusal(_ scope: ArchiveKeyDerivationScope?) throws -> (index: Int, reason: String)? {
+            var options = ReaderOptions.kaitoFinder(password: "p", keyDerivationScope: scope)
+            options.limits.maxSevenZipEntryKDFWork = 80 << 8
+            let reader = try ArchiveReader.openForFinder(url: fixture.archive, options: options)
+            for entry in reader.entries {
+                do { _ = try reader.read(entry) } catch KaitoError.limitExceeded(let reason) { return (entry.index, reason) }
+            }
+            return nil
+        }
+        for scope in [nil, ArchiveKeyDerivationScope.kaitoFinder()] {
+            let refusal = try XCTUnwrap(firstRefusal(scope))
+            XCTAssertEqual(refusal.index, 80)
+            XCTAssertEqual(refusal.reason, "7z entry KDF work")
+        }
     }
 
     /// folder ごとに違う salt を持つ 7z。中身は CRC を記録しない任意の暗号文なので、作るときに鍵を導出しない。
@@ -189,6 +310,38 @@ nonisolated final class KeyDerivationScopeTests: XCTestCase {
             start = struct.pack('<QQI', len(packed), len(header), zlib.crc32(header))
             open(p, 'wb').write(b'7z' + bytes([0xbc, 0xaf, 0x27, 0x1c, 0, 4]) + struct.pack('<I', zlib.crc32(start)) + start + packed + header)
             """, suffix: "7z", arguments: [String(count), String(power)])
+    }
+}
+
+/// session が作った scope を順に弱参照で覚える。budget は、次に作る scope が許す 7z の導出の回数。
+nonisolated private final class ScopeRecorder: Sendable {
+    private struct Scope { weak var value: ArchiveKeyDerivationScope? }
+    private struct State {
+        var budget: UInt64 = 1
+        var scopes: [Scope] = []
+    }
+    private let state = Mutex(State())
+    var budget: UInt64 {
+        get { state.withLock { $0.budget } }
+        set { state.withLock { $0.budget = newValue } }
+    }
+    var count: Int { state.withLock { $0.scopes.count } }
+
+    func make() -> ArchiveKeyDerivationScope {
+        state.withLock { state in
+            // GyoshukuKit の 7z は cycles = 19。
+            let scope = ArchiveKeyDerivationScope(limits: ReadLimits(maxSevenZipEntryKDFWork: state.budget << 19))
+            state.scopes.append(.init(value: scope))
+            return scope
+        }
+    }
+
+    /// 並列の検証・展開の worker が reader を手放すのを待つ。
+    func waitUntilReleased(_ label: String, except kept: Set<Int> = [], file: StaticString = #filePath, line: UInt = #line) async throws {
+        func alive() -> Set<Int> { state.withLock { state in Set(state.scopes.indices.filter { state.scopes[$0].value != nil }) } }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while alive() != kept, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(alive(), kept, label, file: file, line: line)
     }
 }
 
