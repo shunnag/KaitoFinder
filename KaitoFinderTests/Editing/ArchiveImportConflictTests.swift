@@ -51,6 +51,71 @@ nonisolated final class ArchiveImportConflictTests: XCTestCase {
         }
     }
 
+    @MainActor func testResolvingStampsDescribeEverySourceAndDirectPlansCarryNone() async throws {
+        let fixture = try ScenarioFixture(), sources = try importTree(fixture)
+        let resolved = try await resolvingWithoutConflicts(sources, folder: "", existing: [], archive: fixture.archive)
+        XCTAssertEqual(resolved.sourceStamps, try resolved.items.map { try ArchiveImportSourceStamp($0.url) })
+        XCTAssertEqual(resolved.sourceStamps.map(\.kind), [.file, .directory, .file, .directory, .file, .file, .file, .symlink])
+        XCTAssertNotNil(resolved.sourceStamps[2].hardLinkIdentity)
+        XCTAssertEqual(resolved.sourceStamps[6].hardLinkIdentity, resolved.sourceStamps[2].hardLinkIdentity)
+        for stamp in resolved.sourceStamps { XCTAssertNoThrow(try stamp.verify()) }
+        // 確認を挟まない追加は、計画時点の状態との照合をしない。
+        let built = try ArchiveImportPlan.build(urls: sources, folder: "", existing: [], progress: Progress())
+        XCTAssertTrue(built.sourceStamps.isEmpty)
+    }
+
+    func testFolderScanKeepsNameOrderAndExclusions() throws {
+        let fixture = try ScenarioFixture(), root = try fixture.folder("in")
+        let leaves = ["b", "a10", "a2", "A3", "é", "e\u{301}x", "Ω", "日本語", "_", "a b", "z.txt", ".hidden", ".DS_Store",
+                      WorkAreaName.add + "leftover"]
+        for parent in ["", "folder/", "folder/.secret/", "zz/"] {
+            for leaf in leaves { _ = try fixture.file("in/" + parent + leaf) }
+        }
+        // 名前を一度だけ取り出す前の列挙と同じ順・同じ除外になること。
+        func reference(_ options: ArchiveImportPlan.Options) throws -> [String] {
+            var result: [String] = [], pending = [(root, "in")]
+            while let (source, path) = pending.popLast() {
+                result.append(path)
+                guard try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
+                let children = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+                    .filter { !options.excludes($0) }
+                    .sorted { $0.lastPathComponent < $1.lastPathComponent }
+                pending.append(contentsOf: children.reversed().map { ($0, path + "/" + $0.lastPathComponent) })
+            }
+            return result.map(\.precomposedStringWithCanonicalMapping)
+        }
+        for flags in 0..<8 {
+            let options = ArchiveImportPlan.Options(excludesDSStore: flags & 1 != 0, excludesHiddenFiles: flags & 2 != 0,
+                                                    excludesStagingFiles: flags & 4 != 0)
+            let plan = try ArchiveImportPlan.build(urls: [root], folder: "", existing: [], progress: Progress(), options: options)
+            XCTAssertTrue(plan.failures.isEmpty)
+            XCTAssertEqual(plan.items.map(\.path), try reference(options))
+        }
+    }
+
+    func testCreationRefusesDestinationsReachingSourcesThroughSymlinks() throws {
+        let fixture = try ScenarioFixture(), source = try fixture.folder("in")
+        let original = try fixture.file("in/deep/existing.zip", bytes: Data("irreplaceable source".utf8))
+        let alias = fixture.root.appendingPathComponent("alias"), link = fixture.root.appendingPathComponent("link.zip")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: original.deletingLastPathComponent())
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+        for sources in [[source], [original]] {
+            for destination in [original, alias.appendingPathComponent("existing.zip"), link] {
+                XCTAssertThrowsError(try ArchiveCreationTransaction.run(
+                    plan: .init(sources: sources, destination: destination, format: .zip), progress: Progress())) {
+                    guard case ExtractionFailure.refused(let reason) = $0 else { return XCTFail("Unexpected error: \($0)") }
+                    XCTAssertEqual(reason, String(localized: "作成元の項目とは別の保存先を選んでください。",
+                                                  bundle: Bundle(for: ArchiveDocument.self)))
+                }
+                XCTAssertEqual(try Data(contentsOf: original), Data("irreplaceable source".utf8))
+            }
+        }
+        // 作成元と無関係な既存ファイルは、これまでどおり置き換える。
+        let unrelated = try fixture.file("unrelated.zip")
+        _ = try ArchiveCreationTransaction.run(plan: .init(sources: [source], destination: unrelated, format: .zip), progress: Progress())
+        XCTAssertEqual(try ScenarioFixture.contents(unrelated), ["in/deep/existing.zip": Data("irreplaceable source".utf8)])
+    }
+
     /// 通常ファイル・空のファイル・フォルダ・hard link・symlink を含む追加元。計画の順は
     /// single.bin, tree, tree/b.txt, tree/deep, tree/deep/a.txt, tree/empty.txt, tree/hard.txt, tree/link。
     private func importTree(_ fixture: ScenarioFixture) throws -> [URL] {
