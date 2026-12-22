@@ -27,9 +27,10 @@ final class ArchiveSavePanelController {
     init(store: ArchivePreferencesStore = .shared, sources: [URL] = [], allowsSingleStream: Bool = true) {
         self.store = store
         offersSingleStream = allowsSingleStream && ArchiveCreationPlan.canCompressSingleFile(sources)
-        format = store.preferences.defaultFormat
-        sevenZipSolid = store.preferences.sevenZipSolid
-        sevenZipFilter = store.preferences.sevenZipFilter
+        let preferences = store.preferences
+        format = preferences.defaultFormat
+        sevenZipSolid = preferences.sevenZipSolid
+        sevenZipFilter = preferences.sevenZipFilter
         resetChoice()
     }
 

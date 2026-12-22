@@ -6,8 +6,99 @@ private func joinedSentences(_ first: String, _ second: String) -> String {
     return first + separator + second
 }
 
+/// 一度だけ読み出した設定から、各コントロールの表示を決める。
+struct PreferencesDisplay {
+    let preferences: ArchivePreferences
+    let hardware: ArchiveHardware
+    let bundle: Bundle
+
+    var compressionThreadChoices: [Int] {
+        Array(0...min(ArchivePreferences.compressionThreadRange.upperBound,
+                      max(1, hardware.processors, preferences.compressionThreads)))
+    }
+    var compressionThreadIndex: Int { compressionThreadChoices.firstIndex(of: preferences.compressionThreads)! }
+    var compressionThreadTitles: [String] {
+        compressionThreadChoices.map {
+            $0 == 0 ? String(format: String(localized: "自動（%lld）", bundle: bundle),
+                             hardware.automaticCompressionThreads(powerPolicy: preferences.powerPolicy.writerPolicy)) : String($0)
+        }
+    }
+    var memoryNote: (text: String, warns: Bool) {
+        let threads = preferences.compressionThreads == 0
+            ? hardware.automaticCompressionThreads(powerPolicy: preferences.powerPolicy.writerPolicy) : preferences.compressionThreads
+        let warns = ArchiveHardware.estimatedLZMA2Memory(threads: threads) > hardware.memory / 4
+        return (memoryNote(threads: threads, warns: warns), warns)
+    }
+    var maximumMemoryNote: String {
+        memoryNote(threads: compressionThreadChoices.last!, warns: true)
+    }
+
+    private func memoryNote(threads: Int, warns: Bool) -> String {
+        let memory = ByteCountFormatter.string(fromByteCount: Int64(ArchiveHardware.estimatedLZMA2Memory(threads: threads)),
+                                               countStyle: .memory)
+        let estimate = String(format: String(localized: "7z・tar.xz の圧縮では、最大で約 %@ のメモリを使います。", bundle: bundle), memory)
+        return warns ? joinedSentences(estimate, String(localized: "物理メモリに対して大きいため、ほかの処理が遅くなることがあります。", bundle: bundle)) : estimate
+    }
+
+    var powerPolicyIndex: Int { PreferencesViewModel.powerPolicies.firstIndex(of: preferences.powerPolicy)! }
+    var powerPolicyTitles: [String] { PreferencesViewModel.powerPolicies.map { $0.title(bundle: bundle) } }
+
+    var dictionaryLimitChoices: [Int] { hardware.dictionaryLimitChoices }
+    var dictionaryLimitTitles: [String] { dictionaryLimitChoices.map { "\($0) GiB" } }
+    var dictionaryLimitIndex: Int {
+        dictionaryLimitChoices.firstIndex(of: hardware.dictionaryLimitGiB(for: preferences.dictionaryLimitGiB)) ?? 0
+    }
+    var dictionaryLimitNote: String {
+        joinedSentences(
+            String(localized: "物理メモリが 32 GiB以上のMacでは 8 GiBを選べます。8 GiBでは大きなRAR5アーカイブを扱えますが、展開とパスワード確認は直列になります。", bundle: bundle),
+            String(localized: "次に開くアーカイブから有効になります。", bundle: bundle))
+    }
+
+    var defaultFormatIndex: Int { ArchivePreferences.formats.firstIndex(of: preferences.defaultFormat)! }
+    var saveBehaviorIndex: Int { PreferencesViewModel.saveBehaviors.firstIndex(of: preferences.saveBehavior)! }
+    var openingBehaviorIndex: Int { PreferencesViewModel.openingBehaviors.firstIndex(of: preferences.openingBehavior)! }
+    var folderOpeningIndex: Int { PreferencesViewModel.folderOpenings.firstIndex(of: preferences.folderOpening)! }
+    var additionPositionIndex: Int { PreferencesViewModel.additionPositions.firstIndex(of: preferences.additionPosition)! }
+    var tarCarriedOwnerIDsIndex: Int { PreferencesViewModel.tarCarriedOwnerPolicies.firstIndex(of: preferences.tarCarriedOwnerIDs)! }
+    var zipMethodIndex: Int { PreferencesViewModel.zipMethods.firstIndex(of: preferences.zipMethod)! }
+    var extractionDestinationIndex: Int { PreferencesViewModel.extractionDestinations.firstIndex(of: preferences.extractionDestination)! }
+    var afterExpansionIndex: Int { preferences.trashesArchiveAfterExtraction ? 1 : 0 }
+    var folderPolicyIndex: Int { PreferencesViewModel.folderPolicies.firstIndex(of: preferences.folderPolicy)! }
+    // 無圧縮を選んでいる間は、選べないスライダーに既定の方式のレベルを示す。
+    var zipLevels: ClosedRange<Int> { compressionChoice(for: .zip).capability.codec.levels }
+    var zipLevel: Int { compressionChoice(for: .zip).capability.savedLevel(in: preferences) }
+    var zipLevelLabel: String { String(zipLevel) }
+    var showsZipCompatibilityNote: Bool {
+        let choice = compressionChoice(for: .zip)
+        return choice.capability.limitsZIPReaders && choice.level != .none
+    }
+    var tarGzipLevelLabel: String { String(preferences.tarGzipLevel) }
+    var tarBzip2LevelLabel: String { String(preferences.tarBzip2Level) }
+
+    var initialCompressionTabIndex: Int {
+        switch preferences.defaultFormat {
+        case .zip: 0
+        case .sevenZip: 1
+        case .lha: 3
+        default: 2
+        }
+    }
+
+    func compressionDefaultsAreCurrent(for tab: PreferencesViewModel.CompressionTab) -> Bool {
+        var value = preferences
+        PreferencesViewModel.applyCompressionDefaults(to: &value, for: tab)
+        return value == preferences
+    }
+
+    /// 選んでいる方式とレベル。レベルを選べる形式にだけ使う。
+    func compressionChoice(for format: GyoshukuKit.ArchiveFormat) -> (capability: CompressionCapability, level: CompressionCapability.Level) {
+        let saved = CompressionCapability.saved(for: format, in: preferences)
+        return (saved.capability!, saved.level)
+    }
+}
+
 /// 画面を出さずに、各コントロールの選択と即時保存を検証できる。
-final class PreferencesViewModel {
+@dynamicMemberLookup final class PreferencesViewModel {
     enum CompressionTab: String, CaseIterable {
         case zip, sevenZip, tar, lha
 
@@ -41,85 +132,28 @@ final class PreferencesViewModel {
     }
 
     var preferences: ArchivePreferences { store.preferences }
-    var compressionThreadChoices: [Int] {
-        Array(0...min(ArchivePreferences.compressionThreadRange.upperBound,
-                      max(1, hardware.processors, preferences.compressionThreads)))
-    }
-    var compressionThreadIndex: Int { compressionThreadChoices.firstIndex(of: preferences.compressionThreads)! }
-    var compressionThreadTitles: [String] {
-        compressionThreadChoices.map {
-            $0 == 0 ? String(format: String(localized: "自動（%lld）", bundle: bundle),
-                             hardware.automaticCompressionThreads(powerPolicy: preferences.powerPolicy.writerPolicy)) : String($0)
-        }
-    }
-    var memoryNote: (text: String, warns: Bool) {
-        let threads = preferences.compressionThreads == 0
-            ? hardware.automaticCompressionThreads(powerPolicy: preferences.powerPolicy.writerPolicy) : preferences.compressionThreads
-        let warns = ArchiveHardware.estimatedLZMA2Memory(threads: threads) > hardware.memory / 4
-        return (memoryNote(threads: threads, warns: warns), warns)
-    }
-    var maximumMemoryNote: String {
-        memoryNote(threads: compressionThreadChoices.last!, warns: true)
-    }
-
-    private func memoryNote(threads: Int, warns: Bool) -> String {
-        let memory = ByteCountFormatter.string(fromByteCount: Int64(ArchiveHardware.estimatedLZMA2Memory(threads: threads)),
-                                               countStyle: .memory)
-        let estimate = String(format: String(localized: "7z・tar.xz の圧縮では、最大で約 %@ のメモリを使います。", bundle: bundle), memory)
-        return warns ? joinedSentences(estimate, String(localized: "物理メモリに対して大きいため、ほかの処理が遅くなることがあります。", bundle: bundle)) : estimate
-    }
+    /// 読むたびに設定を読み出す。続けて使う値は、一つの display から取る。
+    var display: PreferencesDisplay { .init(preferences: preferences, hardware: hardware, bundle: bundle) }
+    subscript<Value>(dynamicMember path: KeyPath<PreferencesDisplay, Value>) -> Value { display[keyPath: path] }
 
     func selectCompressionThreads(at index: Int) {
-        let choices = compressionThreadChoices
+        let choices = display.compressionThreadChoices
         guard choices.indices.contains(index) else { return }
         store.preferences.compressionThreads = choices[index]
     }
-
-    var powerPolicyIndex: Int { Self.powerPolicies.firstIndex(of: preferences.powerPolicy)! }
-    var powerPolicyTitles: [String] { Self.powerPolicies.map { $0.title(bundle: bundle) } }
 
     func selectPowerPolicy(at index: Int) {
         guard Self.powerPolicies.indices.contains(index) else { return }
         store.preferences.powerPolicy = Self.powerPolicies[index]
     }
 
-    var dictionaryLimitChoices: [Int] { hardware.dictionaryLimitChoices }
-    var dictionaryLimitTitles: [String] { dictionaryLimitChoices.map { "\($0) GiB" } }
-    var dictionaryLimitIndex: Int {
-        dictionaryLimitChoices.firstIndex(of: hardware.dictionaryLimitGiB(for: preferences.dictionaryLimitGiB)) ?? 0
-    }
-    var dictionaryLimitNote: String {
-        joinedSentences(
-            String(localized: "物理メモリが 32 GiB以上のMacでは 8 GiBを選べます。8 GiBでは大きなRAR5アーカイブを扱えますが、展開とパスワード確認は直列になります。", bundle: bundle),
-            String(localized: "次に開くアーカイブから有効になります。", bundle: bundle))
-    }
-
     func selectDictionaryLimit(at index: Int) {
-        guard dictionaryLimitChoices.indices.contains(index) else { return }
-        store.preferences.dictionaryLimitGiB = dictionaryLimitChoices[index]
+        guard hardware.dictionaryLimitChoices.indices.contains(index) else { return }
+        store.preferences.dictionaryLimitGiB = hardware.dictionaryLimitChoices[index]
     }
 
     func changePrefersSpeed(to enabled: Bool) { store.preferences.prefersSpeed = enabled }
 
-    var defaultFormatIndex: Int { ArchivePreferences.formats.firstIndex(of: preferences.defaultFormat)! }
-    var saveBehaviorIndex: Int { Self.saveBehaviors.firstIndex(of: preferences.saveBehavior)! }
-    var openingBehaviorIndex: Int { Self.openingBehaviors.firstIndex(of: preferences.openingBehavior)! }
-    var folderOpeningIndex: Int { Self.folderOpenings.firstIndex(of: preferences.folderOpening)! }
-    var additionPositionIndex: Int { Self.additionPositions.firstIndex(of: preferences.additionPosition)! }
-    var tarCarriedOwnerIDsIndex: Int { Self.tarCarriedOwnerPolicies.firstIndex(of: preferences.tarCarriedOwnerIDs)! }
-    var zipMethodIndex: Int { Self.zipMethods.firstIndex(of: preferences.zipMethod)! }
-    var extractionDestinationIndex: Int { Self.extractionDestinations.firstIndex(of: preferences.extractionDestination)! }
-    var afterExpansionIndex: Int { preferences.trashesArchiveAfterExtraction ? 1 : 0 }
-    var folderPolicyIndex: Int { Self.folderPolicies.firstIndex(of: preferences.folderPolicy)! }
-    // 無圧縮を選んでいる間は、選べないスライダーに既定の方式のレベルを示す。
-    private var zipCapability: CompressionCapability { CompressionCapability.saved(for: .zip, in: preferences).capability! }
-    var zipLevels: ClosedRange<Int> { zipCapability.codec.levels }
-    var zipLevel: Int { zipCapability.savedLevel(in: preferences) }
-    var zipLevelLabel: String { String(zipLevel) }
-    var showsZipCompatibilityNote: Bool {
-        let saved = CompressionCapability.saved(for: .zip, in: preferences)
-        return saved.capability?.limitsZIPReaders == true && saved.level != .none
-    }
     static let additionalFormats: [GyoshukuKit.ArchiveFormat] = [.tarXZ, .tarZstd, .tarLzip, .tarLZMA, .sevenZip, .lha]
 
     func compressionController(for format: GyoshukuKit.ArchiveFormat) -> ArchiveSavePanelController {
@@ -128,28 +162,16 @@ final class PreferencesViewModel {
         return controller
     }
 
-    var initialCompressionTabIndex: Int {
-        switch preferences.defaultFormat {
-        case .zip: 0
-        case .sevenZip: 1
-        case .lha: 3
-        default: 2
-        }
-    }
     // 一つの形式だけをコピーし、通知も一度の保存にまとめる。
     func resetCompressionDefaults(for tab: CompressionTab) {
         var value = preferences
-        applyCompressionDefaults(to: &value, for: tab)
+        Self.applyCompressionDefaults(to: &value, for: tab)
         store.preferences = value
     }
 
-    func compressionDefaultsAreCurrent(for tab: CompressionTab) -> Bool {
-        var value = preferences
-        applyCompressionDefaults(to: &value, for: tab)
-        return value == preferences
-    }
+    func compressionDefaultsAreCurrent(for tab: CompressionTab) -> Bool { display.compressionDefaultsAreCurrent(for: tab) }
 
-    private func applyCompressionDefaults(to value: inout ArchivePreferences, for tab: CompressionTab) {
+    fileprivate static func applyCompressionDefaults(to value: inout ArchivePreferences, for tab: CompressionTab) {
         let defaults = ArchivePreferences()
         switch tab {
         case .zip:
@@ -229,8 +251,6 @@ final class PreferencesViewModel {
         }
         store.preferences = value
     }
-    var tarGzipLevelLabel: String { String(preferences.tarGzipLevel) }
-    var tarBzip2LevelLabel: String { String(preferences.tarBzip2Level) }
 
     func selectDefaultFormat(at index: Int) {
         guard ArchivePreferences.formats.indices.contains(index) else { return }
@@ -1251,54 +1271,54 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
 
     private func refreshControls() {
         refreshUpdateControls()
+        let display = viewModel.display, preferences = display.preferences
         for (tab, button) in compressionResetButtons {
-            button.isEnabled = !viewModel.compressionDefaultsAreCurrent(for: tab)
+            button.isEnabled = !display.compressionDefaultsAreCurrent(for: tab)
         }
-        let preferences = viewModel.preferences
         showsWelcomeWindowAtLaunchCheckbox.state = preferences.showsWelcomeWindowAtLaunch ? .on : .off
         keepsFoldersOnTopCheckbox.state = preferences.keepsFoldersOnTop ? .on : .off
         showsHiddenFilesCheckbox.state = preferences.showsHiddenFiles ? .on : .off
         renamesOnClickCheckbox.state = preferences.renamesOnClick ? .on : .off
         excludesDSStoreCheckbox.state = preferences.excludesDSStore ? .on : .off
         excludesHiddenFilesCheckbox.state = preferences.excludesHiddenFiles ? .on : .off
-        defaultFormatPopup.selectItem(at: viewModel.defaultFormatIndex)
-        saveBehaviorPopup.selectItem(at: viewModel.saveBehaviorIndex)
-        openingBehaviorPopup.selectItem(at: viewModel.openingBehaviorIndex)
-        folderOpeningPopup.selectItem(at: viewModel.folderOpeningIndex)
-        additionPositionPopup.selectItem(at: viewModel.additionPositionIndex)
-        tarCarriedOwnerIDsPopup.selectItem(at: viewModel.tarCarriedOwnerIDsIndex)
-        let threadTitles = viewModel.compressionThreadTitles
+        defaultFormatPopup.selectItem(at: display.defaultFormatIndex)
+        saveBehaviorPopup.selectItem(at: display.saveBehaviorIndex)
+        openingBehaviorPopup.selectItem(at: display.openingBehaviorIndex)
+        folderOpeningPopup.selectItem(at: display.folderOpeningIndex)
+        additionPositionPopup.selectItem(at: display.additionPositionIndex)
+        tarCarriedOwnerIDsPopup.selectItem(at: display.tarCarriedOwnerIDsIndex)
+        let threadTitles = display.compressionThreadTitles
         if compressionThreadsPopup.itemTitles != threadTitles {
             compressionThreadsPopup.removeAllItems()
             compressionThreadsPopup.addItems(withTitles: threadTitles)
         }
-        compressionThreadsPopup.selectItem(at: viewModel.compressionThreadIndex)
-        powerPolicyPopup.selectItem(at: viewModel.powerPolicyIndex)
-        dictionaryLimitPopup.selectItem(at: viewModel.dictionaryLimitIndex)
+        compressionThreadsPopup.selectItem(at: display.compressionThreadIndex)
+        powerPolicyPopup.selectItem(at: display.powerPolicyIndex)
+        dictionaryLimitPopup.selectItem(at: display.dictionaryLimitIndex)
         prefersSpeedCheckbox.state = preferences.prefersSpeed ? .on : .off
-        let memoryNote = viewModel.memoryNote
+        let memoryNote = display.memoryNote
         compressionMemoryNote.stringValue = memoryNote.text
         compressionMemoryNote.textColor = memoryNote.warns ? .systemOrange : .secondaryLabelColor
-        zipMethodPopup.selectItem(at: viewModel.zipMethodIndex)
-        let zipLevels = viewModel.zipLevels
+        zipMethodPopup.selectItem(at: display.zipMethodIndex)
+        let zipLevels = display.zipLevels
         zipLevelSlider.minValue = Double(zipLevels.lowerBound)
         zipLevelSlider.maxValue = Double(zipLevels.upperBound)
         zipLevelSlider.numberOfTickMarks = zipLevels.count
-        zipLevelSlider.integerValue = viewModel.zipLevel
-        zipLevelLabel.stringValue = viewModel.zipLevelLabel
+        zipLevelSlider.integerValue = display.zipLevel
+        zipLevelLabel.stringValue = display.zipLevelLabel
         zipLevelSlider.isEnabled = preferences.zipMethod != .stored
         zipLevelLabel.textColor = zipLevelSlider.isEnabled ? .secondaryLabelColor : .disabledControlTextColor
-        zipCompatibilityNote.isHidden = !viewModel.showsZipCompatibilityNote
-        refreshCompressionFormats()
+        zipCompatibilityNote.isHidden = !display.showsZipCompatibilityNote
+        refreshCompressionFormats(display)
         zipSkipsCompressedTypesCheckbox.state = preferences.zipSkipsCompressedTypes ? .on : .off
         tarGzipLevelSlider.integerValue = preferences.tarGzipLevel
-        tarGzipLevelLabel.stringValue = viewModel.tarGzipLevelLabel
+        tarGzipLevelLabel.stringValue = display.tarGzipLevelLabel
         tarBzip2LevelSlider.integerValue = preferences.tarBzip2Level
-        tarBzip2LevelLabel.stringValue = viewModel.tarBzip2LevelLabel
+        tarBzip2LevelLabel.stringValue = display.tarBzip2LevelLabel
         tarPreservesOwnerIDsCheckbox.state = preferences.tarPreservesOwnerIDs ? .on : .off
-        extractionDestinationPopup.selectItem(at: viewModel.extractionDestinationIndex)
-        folderPolicyPopup.selectItem(at: viewModel.folderPolicyIndex)
-        afterExpansionPopup.selectItem(at: viewModel.afterExpansionIndex)
+        extractionDestinationPopup.selectItem(at: display.extractionDestinationIndex)
+        folderPolicyPopup.selectItem(at: display.folderPolicyIndex)
+        afterExpansionPopup.selectItem(at: display.afterExpansionIndex)
         revealsExtractedItemsInFinderCheckbox.state = preferences.revealsExtractedItemsInFinder ? .on : .off
     }
 
@@ -1307,33 +1327,31 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
          (tarZstdLevelPopup, .tarZstd), (tarLzipLevelPopup, .tarLzip), (tarLZMALevelPopup, .tarLZMA)]
     }
 
-    private func refreshCompressionFormats() {
+    private func refreshCompressionFormats(_ display: PreferencesDisplay) {
         for (popup, format) in compressionLevelPopups {
-            let controller = viewModel.compressionController(for: format)
-            let titles = controller.levels.map {
-                $0.title(bundle: bundle, startsAtZero: controller.startsAtZero, zstd: controller.usesZstd)
+            let choice = display.compressionChoice(for: format), capability = choice.capability
+            let titles = capability.levels.map {
+                $0.title(bundle: bundle, startsAtZero: capability.startsAtZero, zstd: capability.usesZstd)
             }
             if popup.itemTitles != titles {
                 popup.removeAllItems()
                 popup.addItems(withTitles: titles)
             }
-            popup.selectItem(at: controller.selectedLevelIndex)
-            popup.isEnabled = controller.isLevelEnabled
+            popup.selectItem(at: capability.levels.firstIndex(of: choice.level) ?? 0)
         }
-        let sevenZip = viewModel.compressionController(for: .sevenZip)
-        sevenZipMethodPopup.selectItem(at: sevenZip.selectedMethodIndex)
-        sevenZipSolidCheckbox.state = sevenZip.sevenZipSolid ? .on : .off
-        sevenZipSolidCheckbox.isEnabled = sevenZip.showsSevenZipOptions
-        sevenZipFilterPopup.isEnabled = sevenZip.showsSevenZipOptions
-        sevenZipFilterPopup.selectItem(at: ArchivePreferences.SevenZipFilter.allCases.firstIndex(of: sevenZip.sevenZipFilter)!)
-        sevenZipSolidNote.isHidden = !sevenZip.sevenZipSolid
-        let lha = viewModel.compressionController(for: .lha)
-        lhaMethodPopup.selectItem(at: lha.selectedMethodIndex)
+        let methodPopups = [(sevenZipMethodPopup, GyoshukuKit.ArchiveFormat.sevenZip), (lhaMethodPopup, .lha)]
+        for (popup, format) in methodPopups {
+            let method = display.compressionChoice(for: format).capability.method
+            popup.selectItem(at: CompressionCapability.methods(for: format).firstIndex { $0 == method } ?? 0)
+        }
+        sevenZipSolidCheckbox.state = display.preferences.sevenZipSolid ? .on : .off
+        sevenZipFilterPopup.selectItem(at: ArchivePreferences.SevenZipFilter.allCases.firstIndex(of: display.preferences.sevenZipFilter)!)
+        sevenZipSolidNote.isHidden = !display.preferences.sevenZipSolid
         updateMethodHelp(zipMethodPopup, texts: PreferencesViewModel.zipMethods.map { CompressionOptionHelp.zip($0, bundle: bundle) },
                          description: zipMethodDescription)
-        updateMethodHelp(sevenZipMethodPopup, texts: sevenZip.methods.map { CompressionOptionHelp.sevenZip($0, bundle: bundle) },
+        updateMethodHelp(sevenZipMethodPopup, texts: CompressionCapability.methods(for: .sevenZip).map { CompressionOptionHelp.sevenZip($0, bundle: bundle) },
                          description: sevenZipMethodDescription)
-        updateMethodHelp(lhaMethodPopup, texts: lha.methods.map { CompressionOptionHelp.lha($0, bundle: bundle) },
+        updateMethodHelp(lhaMethodPopup, texts: CompressionCapability.methods(for: .lha).map { CompressionOptionHelp.lha($0, bundle: bundle) },
                          description: lhaMethodDescription)
         updateMethodHelp(sevenZipFilterPopup, texts: ArchivePreferences.SevenZipFilter.allCases.map {
             CompressionOptionHelp.filter($0, bundle: bundle)
