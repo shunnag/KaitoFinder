@@ -3,8 +3,9 @@ import AppKit
 @MainActor final class ArchiveSplitSaveSheet: NSObject {
     let alert = NSAlert()
     let choices = NSPopUpButton(frame: .zero, pullsDown: false)
-    let number = NSTextField(string: "10")
-    let units = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let sizeField = ArchiveVolumeSizeField()
+    var number: NSTextField { sizeField.number }
+    var units: NSPopUpButton { sizeField.units }
 
     init(tooManyVolumes: Bool = false, bundle: Bundle = .main) {
         super.init()
@@ -15,11 +16,7 @@ import AppKit
         choices.addItems(withTitles: [String(localized: "元の巻サイズを再現する", bundle: bundle),
             String(localized: "最も多い巻サイズにそろえる", bundle: bundle), String(localized: "1つのファイルにする", bundle: bundle),
             String(localized: "サイズを指定…", bundle: bundle)])
-        units.addItems(withTitles: ["KB", "MB", "GB"])
-        units.selectItem(at: 1)
-        number.widthAnchor.constraint(equalToConstant: 120).isActive = true
-        let row = NSStackView(views: [number, units]); row.spacing = 8
-        let view = ArchiveAccessoryLayout.stack([choices, row,
+        let view = ArchiveAccessoryLayout.stack([choices, sizeField.view,
             NSTextField(labelWithString: String(localized: "64 KB以上のサイズを指定してください。", bundle: bundle))])
         ArchiveAccessoryLayout.size(view)
         alert.accessoryView = view
@@ -32,8 +29,7 @@ import AppKit
     }
 
     @objc private func changeChoice(_ sender: Any?) {
-        number.isEnabled = choices.indexOfSelectedItem == 3
-        units.isEnabled = number.isEnabled
+        sizeField.isEnabled = choices.indexOfSelectedItem == 3
     }
     func choice() throws -> ArchiveSplitScheduleChoice {
         switch choices.indexOfSelectedItem {
@@ -41,18 +37,8 @@ import AppKit
         case 1: return .mostCommon
         case 2: return .single
         default:
-            return .size(try Self.volumeSize(number: number.stringValue, unit: units.indexOfSelectedItem))
+            return .size(try sizeField.value())
         }
-    }
-    static func volumeSize(number: String, unit: Int) throws -> UInt64 {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        guard (0...2).contains(unit), let value = formatter.number(from: number)?.doubleValue, value.isFinite, value > 0 else {
-            throw VolumePublishError.invalidPlan
-        }
-        let bytes = value * pow(1024, Double(unit + 1))
-        guard bytes >= Double(ArchiveSplitScheduleChoice.minimumVolumeSize), bytes < Double(Int64.max) else { throw VolumePublishError.invalidPlan }
-        return UInt64(bytes)
     }
 
     func choose(on window: NSWindow?) async throws -> ArchiveSplitScheduleChoice {

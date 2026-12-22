@@ -287,6 +287,24 @@ nonisolated final class AppShellTidyTests: XCTestCase {
         check("64", -1, nil)
     }
 
+    @MainActor func testVolumeSizeFieldParsesTheSameInputs() {
+        let field = ArchiveVolumeSizeField()
+        XCTAssertEqual(try field.value(), 10 * 1_048_576)
+        for (text, unit, bytes) in Self.volumeSizes {
+            field.number.stringValue = text
+            field.units.selectItem(at: unit)
+            if let bytes {
+                XCTAssertEqual(try field.value(), bytes, "\(text) / \(unit)")
+            } else {
+                XCTAssertThrowsError(try field.value(), "\(text) / \(unit)") { XCTAssertEqual($0 as? VolumePublishError, .invalidPlan) }
+            }
+        }
+        for enabled in [false, true] {
+            field.isEnabled = enabled
+            XCTAssertEqual([field.isEnabled, field.number.isEnabled, field.units.isEnabled], [enabled, enabled, enabled])
+        }
+    }
+
     // MARK: - 進捗シート
 
     /// 作ったばかりのシートは、前の表示を持たずにすべてを描く。同じ進捗から作ったものと比べる。
