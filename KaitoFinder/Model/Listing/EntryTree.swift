@@ -14,7 +14,10 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
     private(set) var visibleSize: UInt64?
     private(set) var editOccupancy: ArchivePathOccupancy.Overlay?
     private(set) var treeOrder = 0
-    private var entriesAreOrdered = true
+    // archiveEntries と同じ並びで、それぞれの項目を表す node。root になる項目（"./" など）は、循環参照を避けて nil にする。
+    private var entryNodes: [EntryNode?] = []
+    // 番号が昇順でない一覧でだけ作る、番号から最初の位置への対応。
+    private var entryPositions: [Int: Int]?
     let name: String
     private(set) var path: String = ""
     let isDirectory: Bool
@@ -78,7 +81,11 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
         ArchiveReservationDiagnostics.record(.tree)
         let root = EntryNode(name: "", isDirectory: true)
         root.archiveEntries = entries
-        root.entriesAreOrdered = zip(entries, entries.dropFirst()).allSatisfy { $0.index < $1.index }
+        if !zip(entries, entries.dropFirst()).allSatisfy({ $0.index < $1.index }) {
+            root.entryPositions = Dictionary(zip(entries.lazy.map(\.index), entries.indices), uniquingKeysWith: { first, _ in first })
+        }
+        var entryNodes: [EntryNode?] = []
+        entryNodes.reserveCapacity(entries.count)
         var nodes: [EntryNode] = []
         nodes.reserveCapacity(entries.count + 1)
         nodes.append(root)
@@ -87,6 +94,7 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
             let components = entry.pathComponents.drop(while: { $0 == "." })
             guard let leaf = components.last else {
                 root.representedEntries.append(entry)
+                entryNodes.append(nil)
                 continue
             }
             var parent = root
@@ -97,6 +105,7 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
                 let directory = parent.directory(named: leaf, nodes: &nodes)
                 directory.entry = entry
                 directory.representedEntries.append(entry)
+                entryNodes.append(directory)
             } else {
                 // 同名ファイルや、ファイルとフォルダの衝突も消さずに表示する。
                 let node = EntryNode(name: leaf, isDirectory: false, entry: entry)
@@ -105,8 +114,10 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
                 node.isHidden = parent.isHidden || Self.isHiddenComponent(leaf)
                 parent.children.append(node)
                 nodes.append(node)
+                entryNodes.append(node)
             }
         }
+        root.entryNodes = entryNodes
         // 子から親へ集計し、ディレクトリ自体の記録サイズは加算しない。
         for node in nodes.reversed() where node.isDirectory {
             node.size = sum(node.children.lazy.map(\.size))
@@ -148,30 +159,65 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
     func nodes(at path: String) -> [EntryNode] {
         let parts = ArchivePath.components(path)
         guard let leaf = parts.last else { return [self] }
-        var parent = self
-        for part in parts.dropLast() {
-            guard let child = parent.directories[part] else { return [] }
-            parent = child
-        }
-        return parent.children.filter { $0.name == leaf }
+        return directory(components: parts.dropLast())?.children.filter { $0.name == leaf } ?? []
     }
 
+    /// `paths` のどれかにある node。同じ名前の項目はすべて含み、同じ親の中では children の順に並ぶ。
+    /// 一件ずつ nodes(at:) で探すと選択数と兄弟の数の積の時間がかかるので、親ごとに名前をまとめ、その子を一度だけ調べる。
+    func nodes(atPaths paths: Set<String>) -> [EntryNode] {
+        var result: [EntryNode] = [], namesByParent: [ArraySlice<String>: Set<String>] = [:]
+        for path in paths {
+            let parts = ArchivePath.components(path)
+            if let leaf = parts.last { namesByParent[parts.dropLast(), default: []].insert(leaf) } else { result.append(self) }
+        }
+        for (parent, names) in namesByParent {
+            guard let children = directory(components: parent)?.children else { continue }
+            // 一件だけなら、すべての兄弟の名前から hash を作るより直接比べる方が軽い。
+            if names.count == 1, let name = names.first {
+                result += children.filter { $0.name == name }
+            } else {
+                result += children.filter { names.contains($0.name) }
+            }
+        }
+        return result
+    }
+
+    /// `path` のフォルダ。同じ親の中で、フォルダの node は名前ごとに一つしかない。
+    func directory(at path: String) -> EntryNode? { directory(components: ArchivePath.components(path)) }
+
+    private func directory(components: some Sequence<String>) -> EntryNode? {
+        var node = self
+        for name in components {
+            guard let child = node.directories[name] else { return nil }
+            node = child
+        }
+        return node
+    }
+
+    /// 番号が `index` の項目を持つ node。root になる項目と、同じフォルダの後の項目に置き換えられた項目では nil。
     func node(forEntryIndex index: Int) -> EntryNode? {
+        guard let position = position(ofEntryIndex: index) else { return nil }
+        let components = archiveEntries[position].pathComponents.drop(while: { $0 == "." })
+        if let entryPositions, entryPositions.count < archiveEntries.count {
+            // 同じ番号が重なる一覧では、最初の項目と同じパスの中で、並びの最初のものを選ぶ。
+            return nodes(at: components.joined(separator: "/")).first { $0.entry?.index == index }
+        }
+        // 区切りを含む名前や空の名前の項目は、パスで引けないので番号でも引かない。
+        guard let node = entryNodes[position], node.entry?.index == index,
+              components.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(47) }) else { return nil }
+        return node
+    }
+
+    private func position(ofEntryIndex index: Int) -> Int? {
+        if let entryPositions { return entryPositions[index] }
+        // 読み込んだままの一覧では番号と位置が一致する。項目を除いた一覧では、番号の昇順を使って探す。
+        if archiveEntries.indices.contains(index), archiveEntries[index].index == index { return index }
         var low = 0, high = archiveEntries.count
         while low < high {
             let middle = (low + high) / 2
             if archiveEntries[middle].index < index { low = middle + 1 } else { high = middle }
         }
-        let entry: ArchiveEntry
-        if entriesAreOrdered {
-            guard low < archiveEntries.count, archiveEntries[low].index == index else { return nil }
-            entry = archiveEntries[low]
-        } else {
-            guard let found = archiveEntries.first(where: { $0.index == index }) else { return nil }
-            entry = found
-        }
-        let path = entry.pathComponents.drop(while: { $0 == "." }).joined(separator: "/")
-        return nodes(at: path).first { $0.entry?.index == index }
+        return low < archiveEntries.count && archiveEntries[low].index == index ? low : nil
     }
 
     private func directory(named name: String, nodes: inout [EntryNode]) -> EntryNode {
