@@ -125,6 +125,11 @@ nonisolated final class StagingSnapshotCloneTests: XCTestCase {
         try assertReadOnlyFileKeepsAttributes(quarantined: false)
     }
 
+    /// clone へ quarantine を付け直すと、書き込みを許さない mode では EACCES になり、予約全体が失敗していた。
+    func testReadOnlyQuarantinedFileIsStagedInBothRoutes() throws {
+        try assertReadOnlyFileKeepsAttributes(quarantined: true)
+    }
+
     func testFoldersAndSymlinksStillReceiveExtendedAttributes() throws {
         let directory = try ArchiveTestDirectory(), folder = directory.url.appendingPathComponent("folder")
         let link = directory.url.appendingPathComponent("link")
