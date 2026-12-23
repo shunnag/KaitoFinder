@@ -1,5 +1,27 @@
 import Foundation
 
+/// 文書で進んでいる作業から、undo/redo を止めるかを決める。どれか一つでも当てはまる間は止める。
+nonisolated struct ArchiveUndoSuspension {
+    /// 文書を閉じた。
+    var isClosed = false
+    /// 保存前モードの保存・別名保存・戻し込み。
+    var isSavingDeferred = false
+    /// 予約の計算と公開。
+    var isReserving = false
+    /// 即時モードの変更。
+    var isMutating = false
+    /// 即時モードの取り消しによる原本の置換。
+    var isRestoringArchive = false
+    /// 別の書庫への切り替え。
+    var isSwitchingBackingFile = false
+    /// 分割書庫の公開が途中で止まり、復旧を待っている。
+    var requiresSplitRecovery = false
+
+    var isSuspended: Bool {
+        isClosed || isSavingDeferred || isReserving || isMutating || isRestoringArchive || isSwitchingBackingFile || requiresSplitRecovery
+    }
+}
+
 /// 非同期の置換中に二つ目の undo が同期の履歴だけを進めないようにする。
 final class ArchiveUndoManager: UndoManager {
     var isSuspended = false
