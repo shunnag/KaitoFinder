@@ -1,9 +1,41 @@
 import AppKit
 import GyoshukuKit
 import KaitoKit
+import ObjectiveC
 import Synchronization
 import XCTest
 @testable import KaitoFinder
+
+/// 文書が presentError に渡すエラーを記録し、テスト中のアプリ全体のモーダルを防ぐ。
+@MainActor private final class PresentedDocumentErrors {
+    private var method: Method?
+    private var original: IMP?
+    private var replacement: IMP?
+    private(set) var errors: [NSError] = []
+
+    init() throws {
+        let method = try XCTUnwrap(class_getInstanceMethod(NSDocument.self, #selector(NSDocument.presentError(_:))))
+        let record: @convention(block) (NSDocument, NSError) -> Bool = { [weak self] _, error in
+            MainActor.assumeIsolated { self?.errors.append(error) }
+            return false
+        }
+        let replacement = imp_implementationWithBlock(record)
+        original = method_setImplementation(method, replacement)
+        self.method = method
+        self.replacement = replacement
+    }
+
+    func restore() {
+        guard let method, let original, let replacement else { return }
+        method_setImplementation(method, original)
+        imp_removeBlock(replacement)
+        self.method = nil
+        self.original = nil
+        self.replacement = nil
+    }
+
+    isolated deinit { restore() }
+}
 
 /// 別名で保存した後の一覧と、文書を開いた直後の最初の一覧を、ArchiveDocument がどの順で何回組み立てるかを確かめる。
 /// DeferredSaveFixture と ScenarioGate を使い、段階は ArchiveStageDiagnostics・ArchiveReservationDiagnostics で数える。
@@ -269,6 +301,42 @@ nonisolated final class SaveAsSingleDisplayTests: XCTestCase {
         XCTAssertEqual(controller.displayedPaths, ["a.txt", "b.txt", "direct", "folder"])
         XCTAssertNil(controller.listLoadingTokenForTesting)
     }
+
+    #if DEBUG
+    @MainActor func testFirstDisplayIgnoresPostPublicationFailureHook() async throws {
+        let fixture = try DeferredSaveFixture(), document = fixture.document
+        defer { document.close() }
+        var observed = 0
+        document.presentedErrorObserverForTesting = { _ in observed += 1 }
+        // 差し込む失敗は公開後の編集の準備だけが受け取る。最初の一覧の準備は、そのまま終わりまで進む。
+        ArchiveDocument.preparationFailureForTesting.withValue(CocoaError(.fileReadUnknown)) { document.makeWindowControllers() }
+        await document.waitForDeferredPreparationForTesting()
+        XCTAssertEqual(observed, 0)
+        XCTAssertEqual(try controller(document).displayedPaths, ["a.txt", "b.txt", "folder"])
+        XCTAssertEqual(document.pendingEditor?.baseGeneration, document.generation)
+        XCTAssertNotNil(document.pendingEditor?.prepared)
+    }
+
+    @MainActor func testFirstDisplayFailureIsPresentedByDocumentItself() async throws {
+        let fixture = try DeferredSaveFixture(), document = fixture.document, presented = try PresentedDocumentErrors()
+        defer { document.close(); presented.restore() }
+        var observed = 0
+        document.presentedErrorObserverForTesting = { _ in observed += 1 }
+        // 書庫に無い項目を指す予約は、編集の準備の検査で失敗する。
+        var changes = ArchivePendingChanges()
+        changes.removals = [.init(index: 99, expectedName: "missing.txt", baseGeneration: document.generation)]
+        document.pendingEditor?.replace(changes)
+        document.makeWindowControllers()
+        await document.waitForDeferredPreparationForTesting()
+        // 公開後の失敗と違い、presentedErrorObserverForTesting を通さず presentError に渡す。
+        XCTAssertEqual(presented.errors.map { $0 as? ArchiveEditError }, [.indexMismatch(99)])
+        XCTAssertEqual(observed, 0)
+        let controller = try controller(document)
+        XCTAssertEqual(controller.outlineView.numberOfRows, 0)
+        XCTAssertNil(controller.listLoadingTokenForTesting)
+        XCTAssertFalse(controller.isListLoadingVisible)
+    }
+    #endif
 }
 
 // MARK: - 性能計測
