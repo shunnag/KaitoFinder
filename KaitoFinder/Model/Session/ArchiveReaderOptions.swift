@@ -11,31 +11,10 @@ nonisolated enum FinderArchiveLimits {
     static var readLimits: ReadLimits { ReadLimits(maxEntrySize: entry, maxTotalUncompressedSize: total) }
 }
 
-nonisolated extension ArchiveKeyDerivationScope {
-    #if DEBUG
-    /// テストが、作られた数と寿命を観測し、導出できる回数を絞るために差し替える。
-    static let makeForTesting = TaskLocal<(@Sendable () -> ArchiveKeyDerivationScope)?>(wrappedValue: nil)
-    #endif
-
-    /// 独立した open 一回と、その reader からの reopen だけが共有する、7z・RAR5 の導出済みの鍵の控え。
-    /// 別の open やパスワードの候補には必ず新しいものを渡す。鍵は、共有する reader がなくなるまでメモリに残る。
-    /// scope の予算は使った分が戻らない累計なので、控えに収まらない数の salt を持つ書庫では、検証の後の展開や二度目の展開を
-    /// 拒んでしまう。導出の量は、これまでどおり reader ごとの上限だけで制限する。
-    static func kaitoFinder() -> ArchiveKeyDerivationScope {
-        #if DEBUG
-        if let make = makeForTesting.get() { return make() }
-        #endif
-        var limits = FinderArchiveLimits.readLimits
-        limits.maxSevenZipEntryKDFWork = .max
-        limits.maxRAR5EntryKDFWork = .max
-        return ArchiveKeyDerivationScope(limits: limits)
-    }
-}
-
 nonisolated extension ReaderOptions {
-    static func kaitoFinderVerification(password: String? = nil, keyDerivationScope: ArchiveKeyDerivationScope? = nil,
-                                        defaults: UserDefaults = .standard, hardware: ArchiveHardware = .current) -> ReaderOptions {
-        var options = kaitoFinder(password: password, keyDerivationScope: keyDerivationScope, defaults: defaults, hardware: hardware)
+    static func kaitoFinderVerification(password: String? = nil, defaults: UserDefaults = .standard,
+                                        hardware: ArchiveHardware = .current) -> ReaderOptions {
+        var options = kaitoFinder(password: password, defaults: defaults, hardware: hardware)
         options.lazyLocalHeaders = false
         return options
     }
@@ -49,8 +28,8 @@ nonisolated extension ReaderOptions {
     /// 圧縮 tar の一時展開は KaitoKit の inMemorySingleFileLimit（既定 64 MiB）で
     /// メモリからディスクへ切り替わり、stagingFreeSpaceReserve（既定 1 GiB）を残す。
     /// stagingFreeSpaceReserve は既定を保ち、辞書上限だけは展開設定を適用する。
-    static func kaitoFinder(password: String? = nil, keyDerivationScope: ArchiveKeyDerivationScope? = nil,
-                            defaults: UserDefaults = .standard, hardware: ArchiveHardware = .current) -> ReaderOptions {
+    static func kaitoFinder(password: String? = nil, defaults: UserDefaults = .standard,
+                            hardware: ArchiveHardware = .current) -> ReaderOptions {
         #if DEBUG
         kaitoFinderOpenCount.withLock { $0 += 1 }
         #endif
@@ -60,7 +39,6 @@ nonisolated extension ReaderOptions {
         // 表示と編集を .expose に統一し、Finder 製 ZIP の __MACOSX も一覧にそのまま見せる。
         var options = ReaderOptions(limits: FinderArchiveLimits.readLimits,
                                     password: password, appleDoublePolicy: .expose)
-        options.keyDerivationScope = keyDerivationScope
         options.expansionLimit = FinderArchiveLimits.expansion
         options.limits.maxDictionarySize = ArchivePreferencesStore.effectiveDictionarySize(defaults: defaults, hardware: hardware)
         // 圧縮と共通の「電力の使用方針」は、自動の復号並列数だけに適用する。
