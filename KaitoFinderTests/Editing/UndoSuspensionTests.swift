@@ -225,6 +225,30 @@ nonisolated final class UndoSuspensionTests: XCTestCase {
         XCTAssertTrue(manager.canUndo)
     }
 
+    @MainActor func testSaveAsKeepsUndoSuspendedAfterInnerSwitchEnds() async throws {
+        let fixture = try DeferredSaveFixture(), document = fixture.document, gate = ScenarioGate()
+        defer { gate.release(); document.close() }
+        let manager = try manager(document), destination = fixture.directory.url.appendingPathComponent("saved.zip")
+        _ = try await document.createFolder(in: "", baseName: "new", progress: Progress())
+        let creator = ArchiveCreationController(store: fixture.store)
+        creator.destinationHandler = { _, _ in destination }
+        let save = Task {
+            try await ArchiveReservationDiagnostics.observer.withValue({ event, main in
+                if event == .tree && !main { gate.pauseOnce() }
+            }) { try await document.savePendingAs(using: creator, on: nil, progress: Progress()) }
+        }
+        try await scenarioWait { gate.isEntered }
+        // 一覧は切り替えの後で一度だけ組み立てるので、ここでは内側の切り替えが終わり、外側の別名保存が続いている。
+        XCTAssertEqual(document.fileURL, destination)
+        XCTAssertTrue(document.pendingChanges.isEmpty)
+        XCTAssertTrue(document.isDeferredSaveRunning)
+        XCTAssertTrue(manager.isSuspended)
+        gate.release()
+        try await save.value
+        XCTAssertFalse(document.isDeferredSaveRunning)
+        XCTAssertFalse(manager.isSuspended)
+    }
+
     // MARK: - 終了・close・分割書庫
 
     @MainActor func testCloseAndTerminationLeaveUndoSuspended() async throws {
