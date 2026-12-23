@@ -2,6 +2,7 @@ import CoreFoundation
 import Foundation
 import GyoshukuKit
 import KaitoKit
+import Synchronization
 
 /// 書き込み処理へ安全に渡せる設定値。展開設定は一括展開の入口から参照する。
 nonisolated struct ArchivePreferences: Sendable, Equatable {
@@ -134,87 +135,41 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
             options.preserveOwnerIDs = tarPreservesOwnerIDs
             options.carriedTarOwnerIDs = owners
         }
-        switch format {
-        case .zip:
-            options.compressionMethod = switch zipMethod {
-            case .stored: .stored
-            case .deflate: .deflate
-            case .bzip2: .bzip2
-            case .lzma: .lzma
-            case .xz: .xz
-            case .zstd: .zstd
-            case .ppmd: .ppmd
-            }
-            options.deflateLevel = Self.clampedLevel(zipLevel)
-            if zipMethod == .bzip2 { options.bzip2Level = Self.clampedLevel(zipLevel) }
-            if zipMethod == .lzma || zipMethod == .xz {
-                options.lzmaLevel = Self.lzmaOption(zipLZMALevel, apple: zipMethod == .xz)
-            }
-            options.zstdLevel = Self.validLevel(zipZstdLevel, range: 1...19, fallback: 3)
-            options.ppmdLevel = Self.validLevel(zipPPMdLevel, range: 1...9, fallback: 6)
-            options.useCompressionHeuristic = zipSkipsCompressedTypes
-        case .tarGzip: options.deflateLevel = Self.clampedLevel(tarGzipLevel)
-        case .tarBzip2: options.bzip2Level = Self.clampedLevel(tarBzip2Level)
-        case .tarZstd: options.zstdLevel = Self.validLevel(tarZstdLevel, range: 1...19, fallback: 3)
-        case .tarXZ: options.lzmaLevel = Self.lzmaOption(tarXZLevel, apple: true)
-        case .tarLzip: options.lzmaLevel = Self.lzmaOption(tarLzipLevel)
-        case .tarLZMA: options.lzmaLevel = Self.lzmaOption(tarLZMALevel)
-        case .sevenZip:
-            options.sevenZipMethod = switch sevenZipMethod {
-            case .lzma2: .lzma2
-            case .lzma: .lzma
-            case .deflate: .deflate
-            case .bzip2: .bzip2
-            case .ppmd: .ppmd
-            case .copy: .copy
-            }
-            options.ppmdLevel = Self.validLevel(sevenZipPPMdLevel, range: 1...9, fallback: 6)
+        CompressionCapability.apply(self, to: &options, for: format)
+        if format == .zip { options.useCompressionHeuristic = zipSkipsCompressedTypes }
+        if format == .sevenZip {
             options.sevenZipSolid = sevenZipSolid ? .on(blockSize: nil, filesPerBlock: nil) : .off
             options.sevenZipFilter = sevenZipFilter.writerMode
-            if sevenZipLevel == -1 { options.sevenZipMethod = .copy }
-            switch options.sevenZipMethod {
-            case .lzma2, .lzma: options.lzmaLevel = Self.lzmaOption(sevenZipLevel, apple: options.sevenZipMethod == .lzma2)
-            case .deflate: options.deflateLevel = Self.clampedLevel(sevenZipLevel)
-            case .bzip2: options.bzip2Level = Self.clampedLevel(sevenZipLevel)
-            case .ppmd, .copy: break
-            }
-        case .lha:
-            options.lhaMethod = switch lhaMethod {
-            case .lh5: .lh5
-            case .lh6: .lh6
-            case .lh7: .lh7
-            case .stored: .stored
-            }
-            if lhaLevel == -1 { options.lhaMethod = .stored }
-            options.lhaLevel = Self.clampedLevel(lhaLevel)
-        case .tar, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress, .appleArchive: break
         }
         if compressionThreads != 0 { options.compressionThreads = compressionThreads }
         return options
     }
-
-    static func lzmaOption(_ level: Int, apple: Bool = false) -> Int? {
-        let level = min(9, max(0, level))
-        return apple && level == 6 ? nil : level
-    }
-
-    static func validLevel(_ level: Int, range: ClosedRange<Int>, fallback: Int) -> Int {
-        range.contains(level) ? level : fallback
-    }
-
-    static func clampedLevel(_ level: Int) -> Int { min(9, max(1, level)) }
 }
 
 @MainActor final class ArchivePreferencesStore {
+    #if DEBUG
+    /// テストは、設定を読む前に差し替えて、プロセス全体の設定を一つの suite へ移せる。
+    /// 差し替える前に `shared` を受け取った側は、元の保存先を使い続ける。
+    static var shared = ArchivePreferencesStore(defaults: .standard) {
+        didSet { replacementDefaults.withLock { $0 = SharedDefaults(value: shared.defaults) } }
+    }
+    // UserDefaults はどのスレッドからも使えるが、Sendable とは宣言されていない。
+    nonisolated private struct SharedDefaults: @unchecked Sendable { let value: UserDefaults }
+    nonisolated private static let replacementDefaults = Mutex<SharedDefaults?>(nil)
+    /// MainActor の外から読む設定も、`shared` と同じ保存先から読む。
+    nonisolated static var sharedDefaults: UserDefaults { replacementDefaults.withLock { $0 }?.value ?? .standard }
+    #else
     static let shared = ArchivePreferencesStore(defaults: .standard)
+    nonisolated static var sharedDefaults: UserDefaults { .standard }
+    #endif
     static let didChange = Notification.Name("ArchivePreferencesDidChange")
 
-    enum Key {
+    nonisolated enum Key {
         // 保存パネルと同じキーと拡張子の表現を使う。
         static let defaultFormat = "ArchiveCreationFormat"
         static let compressionThreads = "ArchiveCompressionThreads"
-        nonisolated static let powerPolicy = "ArchiveCompressionPowerPolicy"
-        nonisolated static let dictionaryLimit = "ArchiveExtractionDictionaryLimitGiB"
+        static let powerPolicy = "ArchiveCompressionPowerPolicy"
+        static let dictionaryLimit = "ArchiveExtractionDictionaryLimitGiB"
         static let prefersSpeed = "ArchiveCompressionPrefersSpeed"
         static let sevenZipMethod = "ArchiveSevenZipMethod"
         static let lhaMethod = "ArchiveLhaMethod"
@@ -259,162 +214,130 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
 
     init(defaults: UserDefaults) { self.defaults = defaults }
 
-    nonisolated static func storedPowerPolicy(defaults: UserDefaults = .standard) -> ArchivePreferences.PowerPolicy {
-        defaults.string(forKey: Key.powerPolicy)
-            .flatMap(ArchivePreferences.PowerPolicy.init(rawValue:)) ?? .reduceInLowPowerMode
+    nonisolated static func storedPowerPolicy(defaults: UserDefaults = ArchivePreferencesStore.sharedDefaults) -> ArchivePreferences.PowerPolicy {
+        stored(.powerPolicy, in: defaults).powerPolicy
     }
 
-    nonisolated static func storedDictionaryLimitGiB(defaults: UserDefaults = .standard) -> Int {
-        guard let number = defaults.object(forKey: Key.dictionaryLimit) as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue == Double(number.intValue),
-              ArchivePreferences.dictionaryLimitChoices.contains(number.intValue) else { return 1 }
-        return number.intValue
+    nonisolated static func storedDictionaryLimitGiB(defaults: UserDefaults = ArchivePreferencesStore.sharedDefaults) -> Int {
+        stored(.dictionaryLimit, in: defaults).dictionaryLimitGiB
     }
 
-    nonisolated static func effectiveDictionarySize(defaults: UserDefaults = .standard,
+    nonisolated static func effectiveDictionarySize(defaults: UserDefaults = ArchivePreferencesStore.sharedDefaults,
                                                      hardware: ArchiveHardware = .current) -> UInt64 {
         hardware.dictionarySize(for: storedDictionaryLimitGiB(defaults: defaults))
+    }
+
+    private nonisolated static func stored(_ field: ArchivePreferenceField, in defaults: UserDefaults) -> ArchivePreferences {
+        var value = ArchivePreferences()
+        field.load(defaults, &value)
+        return value
     }
 
     var preferences: ArchivePreferences {
         get {
             var value = ArchivePreferences()
-            let savedFormat = defaults.string(forKey: Key.defaultFormat)
-            value.defaultFormat = ArchivePreferences.formats.first {
-                ArchiveCreationPlan.filenameExtension(for: $0) == savedFormat
-            } ?? value.defaultFormat
-            value.compressionThreads = threads(forKey: Key.compressionThreads)
-            value.powerPolicy = Self.storedPowerPolicy(defaults: defaults)
-            value.dictionaryLimitGiB = Self.storedDictionaryLimitGiB(defaults: defaults)
-            value.prefersSpeed = boolean(forKey: Key.prefersSpeed, fallback: value.prefersSpeed)
-            value.zipMethod = defaults.string(forKey: Key.zipMethod).flatMap(ArchivePreferences.ZipMethod.init(rawValue:))
-                ?? value.zipMethod
-            value.zipLZMALevel = level(forKey: Key.zipLZMALevel, range: 0...9)
-            value.zipZstdLevel = level(forKey: Key.zipZstdLevel, fallback: 3, range: 1...19)
-            value.zipPPMdLevel = level(forKey: Key.zipPPMdLevel, fallback: 6, range: 1...9)
-            value.tarZstdLevel = level(forKey: Key.tarZstdLevel, fallback: 3, range: 1...19)
-            value.sevenZipPPMdLevel = level(forKey: Key.sevenZipPPMdLevel, fallback: 6, range: 1...9)
-            value.sevenZipSolid = boolean(forKey: Key.sevenZipSolid, fallback: false)
-            value.sevenZipFilter = defaults.string(forKey: Key.sevenZipFilter)
-                .flatMap(ArchivePreferences.SevenZipFilter.init(rawValue:)) ?? .none
-            value.tarXZLevel = level(forKey: Key.tarXZLevel, range: 0...9)
-            value.tarLzipLevel = level(forKey: Key.tarLzipLevel, range: 0...9)
-            value.tarLZMALevel = level(forKey: Key.tarLZMALevel, range: 0...9)
-            value.sevenZipLevel = level(forKey: Key.sevenZipLevel, range: -1...9)
-            value.lhaLevel = level(forKey: Key.lhaLevel, range: -1...9)
-            if value.lhaLevel == 0 { value.lhaLevel = 6 }
-            value.sevenZipMethod = defaults.string(forKey: Key.sevenZipMethod).flatMap(ArchivePreferences.SevenZipMethod.init(rawValue:)) ?? value.sevenZipMethod
-            if value.sevenZipLevel == 0, [.deflate, .bzip2].contains(value.sevenZipMethod) { value.sevenZipLevel = 6 }
-            value.lhaMethod = defaults.string(forKey: Key.lhaMethod).flatMap(ArchivePreferences.LhaMethod.init(rawValue:)) ?? value.lhaMethod
-            value.zipLevel = level(forKey: Key.zipLevel)
-            value.zipSkipsCompressedTypes = boolean(forKey: Key.zipSkipsCompressedTypes, fallback: value.zipSkipsCompressedTypes)
-            value.tarGzipLevel = level(forKey: Key.tarGzipLevel)
-            value.tarBzip2Level = level(forKey: Key.tarBzip2Level, fallback: 9)
-            value.tarPreservesOwnerIDs = boolean(forKey: Key.tarPreservesOwnerIDs, fallback: value.tarPreservesOwnerIDs)
-            value.additionPosition = defaults.string(forKey: Key.additionPosition)
-                .flatMap(ArchivePreferences.AdditionPosition.init(rawValue:)) ?? value.additionPosition
-            value.tarCarriedOwnerIDs = defaults.string(forKey: Key.tarCarriedOwnerIDs)
-                .flatMap(ArchivePreferences.CarriedOwnerIDPolicy.init(rawValue:)) ?? value.tarCarriedOwnerIDs
-            value.extractionDestination = defaults.string(forKey: Key.extractionDestination)
-                .flatMap(ArchivePreferences.ExtractionDestination.init(rawValue:)) ?? value.extractionDestination
-            value.folderPolicy = defaults.string(forKey: Key.folderPolicy)
-                .flatMap(ArchivePreferences.FolderPolicy.init(rawValue:)) ?? value.folderPolicy
-            value.trashesArchiveAfterExtraction = boolean(forKey: Key.trashesArchiveAfterExtraction,
-                                                         fallback: value.trashesArchiveAfterExtraction)
-            value.revealsExtractedItemsInFinder = boolean(forKey: Key.revealsExtractedItemsInFinder,
-                                                        fallback: value.revealsExtractedItemsInFinder)
-            value.keepsFoldersOnTop = boolean(forKey: Key.keepsFoldersOnTop, fallback: value.keepsFoldersOnTop)
-            value.showsHiddenFiles = boolean(forKey: Key.showsHiddenFiles, fallback: value.showsHiddenFiles)
-            value.showsWelcomeWindowAtLaunch = boolean(forKey: Key.showsWelcomeWindowAtLaunch,
-                                                      fallback: value.showsWelcomeWindowAtLaunch)
-            value.renamesOnClick = boolean(forKey: Key.renamesOnClick, fallback: value.renamesOnClick)
-            value.saveBehavior = defaults.string(forKey: Key.saveBehavior)
-                .flatMap(ArchivePreferences.SaveBehavior.init(rawValue:)) ?? value.saveBehavior
-            value.openingBehavior = defaults.string(forKey: Key.openingBehavior)
-                .flatMap(ArchivePreferences.OpeningBehavior.init(rawValue:)) ?? value.openingBehavior
-            value.folderOpening = defaults.string(forKey: Key.folderOpening)
-                .flatMap(ArchivePreferences.FolderOpening.init(rawValue:)) ?? value.folderOpening
-            value.listIconSize = defaults.string(forKey: Key.listIconSize)
-                .flatMap(ArchivePreferences.ListIconSize.init(rawValue:)) ?? value.listIconSize
-            if let number = defaults.object(forKey: Key.listTextSize) as? NSNumber,
-               CFGetTypeID(number) != CFBooleanGetTypeID(),
-               number.doubleValue == Double(number.intValue), ArchivePreferences.listTextSizeRange.contains(number.intValue) {
-                value.listTextSize = number.intValue
-            }
-            value.excludesDSStore = boolean(forKey: Key.excludesDSStore, fallback: value.excludesDSStore)
-            value.excludesHiddenFiles = boolean(forKey: Key.excludesHiddenFiles, fallback: value.excludesHiddenFiles)
+            for field in ArchivePreferenceField.all { field.load(defaults, &value) }
             return value
         }
         set {
-            defaults.set(ArchiveCreationPlan.filenameExtension(for: newValue.defaultFormat), forKey: Key.defaultFormat)
-            defaults.set(ArchivePreferences.compressionThreadRange.contains(newValue.compressionThreads)
-                         ? newValue.compressionThreads : 0, forKey: Key.compressionThreads)
-            defaults.set(newValue.powerPolicy.rawValue, forKey: Key.powerPolicy)
-            defaults.set(ArchivePreferences.dictionaryLimitChoices.contains(newValue.dictionaryLimitGiB)
-                         ? newValue.dictionaryLimitGiB : 1, forKey: Key.dictionaryLimit)
-            defaults.set(newValue.prefersSpeed, forKey: Key.prefersSpeed)
-            defaults.set((0...9).contains(newValue.zipLZMALevel) ? newValue.zipLZMALevel : 6, forKey: Key.zipLZMALevel)
-            defaults.set(ArchivePreferences.validLevel(newValue.zipZstdLevel, range: 1...19, fallback: 3), forKey: Key.zipZstdLevel)
-            defaults.set(ArchivePreferences.validLevel(newValue.zipPPMdLevel, range: 1...9, fallback: 6), forKey: Key.zipPPMdLevel)
-            defaults.set(ArchivePreferences.validLevel(newValue.tarZstdLevel, range: 1...19, fallback: 3), forKey: Key.tarZstdLevel)
-            defaults.set(ArchivePreferences.validLevel(newValue.sevenZipPPMdLevel, range: 1...9, fallback: 6), forKey: Key.sevenZipPPMdLevel)
-            defaults.set(newValue.sevenZipSolid, forKey: Key.sevenZipSolid)
-            defaults.set(newValue.sevenZipFilter.rawValue, forKey: Key.sevenZipFilter)
-            defaults.set((0...9).contains(newValue.tarXZLevel) ? newValue.tarXZLevel : 6, forKey: Key.tarXZLevel)
-            defaults.set((0...9).contains(newValue.tarLzipLevel) ? newValue.tarLzipLevel : 6, forKey: Key.tarLzipLevel)
-            defaults.set((0...9).contains(newValue.tarLZMALevel) ? newValue.tarLZMALevel : 6, forKey: Key.tarLZMALevel)
-            defaults.set((-1...9).contains(newValue.sevenZipLevel) && (newValue.sevenZipLevel != 0 || ![.deflate, .bzip2].contains(newValue.sevenZipMethod)) ? newValue.sevenZipLevel : 6, forKey: Key.sevenZipLevel)
-            defaults.set((newValue.lhaLevel == -1 || (1...9).contains(newValue.lhaLevel)) ? newValue.lhaLevel : 6, forKey: Key.lhaLevel)
-            defaults.set(newValue.sevenZipMethod.rawValue, forKey: Key.sevenZipMethod)
-            defaults.set(newValue.lhaMethod.rawValue, forKey: Key.lhaMethod)
-            defaults.set(newValue.zipMethod.rawValue, forKey: Key.zipMethod)
-            defaults.set(ArchivePreferences.clampedLevel(newValue.zipLevel), forKey: Key.zipLevel)
-            defaults.set(newValue.zipSkipsCompressedTypes, forKey: Key.zipSkipsCompressedTypes)
-            defaults.set(ArchivePreferences.clampedLevel(newValue.tarGzipLevel), forKey: Key.tarGzipLevel)
-            defaults.set(ArchivePreferences.clampedLevel(newValue.tarBzip2Level), forKey: Key.tarBzip2Level)
-            defaults.set(newValue.tarPreservesOwnerIDs, forKey: Key.tarPreservesOwnerIDs)
-            defaults.set(newValue.additionPosition.rawValue, forKey: Key.additionPosition)
-            defaults.set(newValue.tarCarriedOwnerIDs.rawValue, forKey: Key.tarCarriedOwnerIDs)
-            defaults.set(newValue.extractionDestination.rawValue, forKey: Key.extractionDestination)
-            defaults.set(newValue.folderPolicy.rawValue, forKey: Key.folderPolicy)
-            defaults.set(newValue.trashesArchiveAfterExtraction, forKey: Key.trashesArchiveAfterExtraction)
-            defaults.set(newValue.revealsExtractedItemsInFinder, forKey: Key.revealsExtractedItemsInFinder)
-            defaults.set(newValue.keepsFoldersOnTop, forKey: Key.keepsFoldersOnTop)
-            defaults.set(newValue.showsHiddenFiles, forKey: Key.showsHiddenFiles)
-            defaults.set(newValue.showsWelcomeWindowAtLaunch, forKey: Key.showsWelcomeWindowAtLaunch)
-            defaults.set(newValue.renamesOnClick, forKey: Key.renamesOnClick)
-            defaults.set(newValue.saveBehavior.rawValue, forKey: Key.saveBehavior)
-            defaults.set(newValue.openingBehavior.rawValue, forKey: Key.openingBehavior)
-            defaults.set(newValue.folderOpening.rawValue, forKey: Key.folderOpening)
-            defaults.set(newValue.listIconSize.rawValue, forKey: Key.listIconSize)
-            defaults.set(ArchivePreferences.listTextSizeRange.contains(newValue.listTextSize) ? newValue.listTextSize : 13,
-                         forKey: Key.listTextSize)
-            defaults.set(newValue.excludesDSStore, forKey: Key.excludesDSStore)
-            defaults.set(newValue.excludesHiddenFiles, forKey: Key.excludesHiddenFiles)
+            for field in ArchivePreferenceField.all { field.save(newValue, defaults) }
             // 全キーの保存後に同期通知し、次の書き込みが必ず新しい値を読むようにする。
             NotificationCenter.default.post(name: Self.didChange, object: self)
         }
     }
+}
 
-    private func threads(forKey key: String) -> Int {
-        guard let number = defaults.object(forKey: key) as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue == Double(number.intValue),
-              number.intValue == 0 || ArchivePreferences.compressionThreadRange.contains(number.intValue) else { return 0 }
-        return number.intValue
+/// 設定の一項目と、保存するキー・値の対応。読み取りと保存の規則を、項目ごとに一度だけ書く。
+/// 使えない保存値は既定値として読む。既定値は ArchivePreferences の初期値だけに置く。
+nonisolated private struct ArchivePreferenceField: Sendable {
+    typealias Key = ArchivePreferencesStore.Key
+    typealias Path<Value> = WritableKeyPath<ArchivePreferences, Value> & Sendable
+
+    let load: @Sendable (UserDefaults, inout ArchivePreferences) -> Void
+    let save: @Sendable (ArchivePreferences, UserDefaults) -> Void
+
+    static let powerPolicy = choice(Key.powerPolicy, \.powerPolicy)
+    static let dictionaryLimit = integer(Key.dictionaryLimit, \.dictionaryLimitGiB) { value, _ in
+        ArchivePreferences.dictionaryLimitChoices.contains(value)
     }
 
-    private func level(forKey key: String, fallback: Int = 6, range: ClosedRange<Int> = 1...9) -> Int {
-        guard let number = defaults.object(forKey: key) as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              range.contains(number.intValue), number.doubleValue == Double(number.intValue) else { return fallback }
-        return number.intValue
+    /// 使えるレベルは方式で変わるため、方式をレベルより先に読む。
+    static let all = choices + CompressionCapability.LevelField.all.map(level)
+
+    private static let choices: [Self] = [
+        text(Key.defaultFormat, \.defaultFormat, encode: { ArchiveCreationPlan.filenameExtension(for: $0) }, decode: { name in
+            ArchivePreferences.formats.first { ArchiveCreationPlan.filenameExtension(for: $0) == name }
+        }),
+        integer(Key.compressionThreads, \.compressionThreads) { value, _ in
+            value == 0 || ArchivePreferences.compressionThreadRange.contains(value)
+        },
+        powerPolicy,
+        dictionaryLimit,
+        flag(Key.prefersSpeed, \.prefersSpeed),
+        choice(Key.zipMethod, \.zipMethod),
+        choice(Key.sevenZipMethod, \.sevenZipMethod),
+        choice(Key.lhaMethod, \.lhaMethod),
+        flag(Key.sevenZipSolid, \.sevenZipSolid),
+        choice(Key.sevenZipFilter, \.sevenZipFilter),
+        flag(Key.zipSkipsCompressedTypes, \.zipSkipsCompressedTypes),
+        flag(Key.tarPreservesOwnerIDs, \.tarPreservesOwnerIDs),
+        choice(Key.additionPosition, \.additionPosition),
+        choice(Key.tarCarriedOwnerIDs, \.tarCarriedOwnerIDs),
+        choice(Key.extractionDestination, \.extractionDestination),
+        choice(Key.folderPolicy, \.folderPolicy),
+        flag(Key.trashesArchiveAfterExtraction, \.trashesArchiveAfterExtraction),
+        flag(Key.revealsExtractedItemsInFinder, \.revealsExtractedItemsInFinder),
+        flag(Key.keepsFoldersOnTop, \.keepsFoldersOnTop),
+        flag(Key.showsHiddenFiles, \.showsHiddenFiles),
+        flag(Key.showsWelcomeWindowAtLaunch, \.showsWelcomeWindowAtLaunch),
+        flag(Key.renamesOnClick, \.renamesOnClick),
+        choice(Key.saveBehavior, \.saveBehavior),
+        choice(Key.openingBehavior, \.openingBehavior),
+        choice(Key.folderOpening, \.folderOpening),
+        choice(Key.listIconSize, \.listIconSize),
+        integer(Key.listTextSize, \.listTextSize) { value, _ in ArchivePreferences.listTextSizeRange.contains(value) },
+        flag(Key.excludesDSStore, \.excludesDSStore),
+        flag(Key.excludesHiddenFiles, \.excludesHiddenFiles)
+    ]
+
+    private static func text<Value: Sendable>(_ key: String, _ path: Path<Value>, encode: @escaping @Sendable (Value) -> String,
+                                              decode: @escaping @Sendable (String) -> Value?) -> Self {
+        .init(load: { defaults, preferences in
+            if let value = defaults.string(forKey: key).flatMap(decode) { preferences[keyPath: path] = value }
+        }, save: { preferences, defaults in
+            defaults.set(encode(preferences[keyPath: path]), forKey: key)
+        })
     }
 
-    private func boolean(forKey key: String, fallback: Bool) -> Bool {
-        guard let number = defaults.object(forKey: key) as? NSNumber,
-              CFGetTypeID(number) == CFBooleanGetTypeID() else { return fallback }
-        return number.boolValue
+    private static func choice<Value: RawRepresentable & Sendable>(_ key: String, _ path: Path<Value>) -> Self where Value.RawValue == String {
+        text(key, path, encode: { $0.rawValue }, decode: { Value(rawValue: $0) })
+    }
+
+    private static func flag(_ key: String, _ path: Path<Bool>) -> Self {
+        .init(load: { defaults, preferences in
+            guard let number = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return }
+            preferences[keyPath: path] = number.boolValue
+        }, save: { preferences, defaults in
+            defaults.set(preferences[keyPath: path], forKey: key)
+        })
+    }
+
+    /// 真偽値と、整数で表せない数は読まない。`clampingTo` があれば、保存するときに範囲外の値を近い端へ寄せる。
+    private static func integer(_ key: String, _ path: Path<Int>, clampingTo range: ClosedRange<Int>? = nil,
+                                accepts: @escaping @Sendable (Int, ArchivePreferences) -> Bool) -> Self {
+        let standard = ArchivePreferences()[keyPath: path]
+        return .init(load: { defaults, preferences in
+            guard let number = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue == Double(number.intValue), accepts(number.intValue, preferences) else { return }
+            preferences[keyPath: path] = number.intValue
+        }, save: { preferences, defaults in
+            let value = preferences[keyPath: path]
+            let replacement = range.map { min($0.upperBound, max($0.lowerBound, value)) } ?? standard
+            defaults.set(accepts(value, preferences) ? value : replacement, forKey: key)
+        })
+    }
+
+    private static func level(_ field: CompressionCapability.LevelField) -> Self {
+        integer(field.key, field.path, clampingTo: field.clampsOnSave ? field.levels : nil) { field.accepts($0, in: $1) }
     }
 }
