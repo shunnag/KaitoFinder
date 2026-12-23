@@ -275,7 +275,7 @@ nonisolated final class VolumePublishRecoveryTests: XCTestCase {
         let delegate = AppDelegate()
         delegate.pendingWorkRegistry = PendingWorkRegistry(fileURL: fixture.directory.url.appendingPathComponent("pending.json"))
         delegate.recoverableWorkIndex = fixture.index
-        delegate.sweepsPendingWorkAtLaunch = true
+        delegate.recoversPendingWork = true
         await delegate.startLaunchSweeps().value
         try fixture.assertNew()
         XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))

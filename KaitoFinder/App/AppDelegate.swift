@@ -3,7 +3,9 @@ import Darwin
 
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
-    private var documentController: NSDocumentController!
+    /// アプリに一つの文書コントローラ。最初に作った instance が NSDocumentController.shared になるため、main() が真っ先に作る。
+    static let sharedDocumentController = ArchiveDocumentController()
+    private let documentController: ArchiveDocumentController
     private let passwordVault: ArchivePasswordVault
     private var columnsMenu: NSMenu?
     // bundle を注入するのはメニューの文言だけ（WordingAcceptanceTests が言語ごとに検証する）。
@@ -16,6 +18,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     #if DEBUG
     // 非アクティブな test host でも、メニューとパネルに同じ main window を渡す。
     var mainWindowForTesting: (() -> NSWindow?)?
+    // Servicesの入力経路をパネルなしで検証するための実行境界。
+    var batchExtractionHandler: (([URL]) async -> Void)?
+    // 終了の確認と返答を、実際のアラートやプロセス終了なしで検証するための境界。
+    var terminationDocuments: (() -> [ArchiveDocument])?
+    var quitConfirmation: (() -> Bool)?
+    var terminationReply: ((Bool) -> Void)?
     #endif
     private var archiveMenuMainWindow: NSWindow? {
         #if DEBUG
@@ -33,21 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private(set) var batchExtractionTask: Task<Void, Never>?
     private(set) var batchExtractionOpenPanel: NSOpenPanel?
     private(set) var batchExtractionController: ArchiveBatchExtractionController?
-    // Servicesの入力経路をパネルなしで検証するための実行境界。
-    var batchExtractionHandler: (([URL]) async -> Void)?
-    // 終了の確認と返答を、実際のアラートやプロセス終了なしで検証するための境界。
-    var terminationDocuments: (() -> [ArchiveDocument])?
     var terminationPromiseRegistry: FilePromiseRegistry = .shared
     var stagingRegistry: StagingRegistry = .shared
     var cleanupRegistry: DocumentCleanupRegistry = .shared
     var pendingWorkRegistry: PendingWorkRegistry = .shared
     var recoverableWorkIndex: RecoverableWorkIndex = .shared
     var volumePublishCriticalSection: VolumePublishCriticalSection = .shared
-    // テストホストでは台帳の注入前に実ユーザーの作業領域を回収しない。
-    var sweepsPendingWorkAtLaunch: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
-        && ProcessInfo.processInfo.environment["XCTestBundlePath"] == nil
-    var quitConfirmation: (() -> Bool)?
-    var terminationReply: ((Bool) -> Void)?
+    // 起動時とボリュームのマウント時の回収。テストホストでは台帳の注入前に実ユーザーの作業領域を回収しない。
+    var recoversPendingWork = !AppEnvironment.isTestHost
     var terminationGracePeriod: Duration = .seconds(10)
     private(set) var terminationTask: Task<Void, Never>?
     private var terminationDeadline: Task<Void, Never>?
@@ -58,10 +59,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     override convenience init() { self.init(passwordVault: .shared) }
 
     init(passwordVault: ArchivePasswordVault = .shared, preferencesStore: ArchivePreferencesStore = .shared,
-         softwareUpdater: any SoftwareUpdating = SoftwareUpdateController.shared) {
+         softwareUpdater: any SoftwareUpdating = SoftwareUpdateController.shared,
+         documentController: ArchiveDocumentController = AppDelegate.sharedDocumentController) {
         self.passwordVault = passwordVault
         self.preferencesStore = preferencesStore
         self.softwareUpdater = softwareUpdater
+        self.documentController = documentController
         super.init()
     }
 
@@ -89,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !flag else { return true }
-        if (NSDocumentController.shared as? ArchiveDocumentController)?.hasPendingDisplayRequests == true { return false }
+        if documentController.hasPendingDisplayRequests { return false }
         showWelcome(sender)
         return false
     }
@@ -180,10 +183,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // umask の取得中に他の worker がファイルを作らないよう、AppKit 起動前に確定する。
         _ = ExtractionPermissions.processMask
         // 最初の instance が shared になるため、NSApplication やメニューの生成より先に置く。
-        let documentController = ArchiveDocumentController()
+        let documentController = sharedDocumentController
         precondition(NSDocumentController.shared === documentController)
         let application = NSApplication.shared
-        let delegate = AppDelegate()
+        let delegate = AppDelegate(documentController: documentController)
         application.delegate = delegate
         application.setActivationPolicy(.regular)
         withExtendedLifetime((delegate, documentController)) {
@@ -196,7 +199,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         startLaunchSweeps()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(volumeDidMount(_:)),
             name: NSWorkspace.didMountNotification, object: nil)
-        documentController = NSDocumentController.shared
         NSApp.servicesProvider = self
         NSApp.mainMenu = makeMenu()
     }
@@ -218,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @discardableResult func startLaunchSweeps() -> Task<Void, Never> {
         let extractionSweep = ExtractionTemporaryDirectory().startLaunchSweep()
-        guard sweepsPendingWorkAtLaunch else { return extractionSweep }
+        guard recoversPendingWork else { return extractionSweep }
         let pending = pendingWorkRegistry.startLaunchSweep(), index = recoverableWorkIndex, staging = stagingRegistry
         return Task { @MainActor in
             await VolumePublishRecoveryQueue.shared.recover(index: index)
@@ -240,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc private func volumeDidMount(_ notification: Notification) {
-        guard sweepsPendingWorkAtLaunch, let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+        guard recoversPendingWork, let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
         let index = recoverableWorkIndex
         VolumePublishRecoveryQueue.shared.schedule(index: index, mountedVolume: volume)
     }
@@ -248,13 +250,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let documents = terminationDocuments?()
-            ?? NSDocumentController.shared.documents.compactMap { $0 as? ArchiveDocument }
+        let documents = documentsToTerminate
         let promises = terminationPromiseRegistry
         let busy = documents.contains(where: \.hasWorkInFlight) || archiveCreationTask != nil
             || (batchExtractionTask != nil && batchExtractionController?.destinationPanel == nil)
             || promises.hasActiveWrites || volumePublishCriticalSection.count > 0
-        if busy, !(quitConfirmation ?? Self.confirmQuit)() { return .terminateCancel }
+        if busy, !confirmsQuit() { return .terminateCancel }
         let needsCleanup = busy || documents.contains(where: \.needsTerminationCleanup) || cleanupRegistry.hasPendingCleanup
         if !needsCleanup, volumePublishCriticalSection.closeIfIdle() { return .terminateNow }
 
@@ -302,13 +303,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.criticalSectionObserver = nil
         }
         terminationDeadline?.cancel()
-        (terminationReply ?? { NSApp.reply(toApplicationShouldTerminate: $0) })(true)
+        #if DEBUG
+        if let terminationReply { terminationReply(true); return }
+        #endif
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 
-    @MainActor static func confirmQuit() -> Bool {
+    private var documentsToTerminate: [ArchiveDocument] {
+        #if DEBUG
+        if let terminationDocuments { return terminationDocuments() }
+        #endif
+        return documentController.documents.compactMap { $0 as? ArchiveDocument }
+    }
+
+    private func confirmsQuit() -> Bool {
+        #if DEBUG
+        if let quitConfirmation { return quitConfirmation() }
+        #endif
+        return Self.confirmQuit(volumePublications: volumePublishCriticalSection.count)
+    }
+
+    /// volumePublications は、途中で打ち切れない分割巻の公開の数。
+    @MainActor static func confirmQuit(volumePublications: Int) -> Bool {
         let alert = NSAlert()
         alert.messageText = String(localized: "KaitoFinderを終了してもよろしいですか？")
-        alert.informativeText = ArchiveAlertText.informativeText(VolumePublishCriticalSection.shared.count > 0
+        alert.informativeText = ArchiveAlertText.informativeText(volumePublications > 0
             ? String(localized: "分割アーカイブを書き込み中です。書き込みが完了してから終了します。その他の進行中の操作は取り消されます。")
             : String(localized: "操作が進行中です。終了すると進行中の展開や変更は取り消され、途中まで書き出した項目は削除されます。"))
         alert.addButton(withTitle: String(localized: "終了"))
@@ -404,22 +423,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func startBatchExtraction(archives: [URL]) {
         guard !archives.isEmpty, batchExtractionTask == nil else { return }
         batchExtractionTask = Task {
-            if let batchExtractionHandler {
-                await batchExtractionHandler(archives)
-                batchExtractionTask = nil
-                return
-            }
+            defer { batchExtractionTask = nil; batchExtractionController = nil }
+            #if DEBUG
+            if let batchExtractionHandler { await batchExtractionHandler(archives); return }
+            #endif
             let controller = ArchiveBatchExtractionController(store: preferencesStore, passwordVault: passwordVault)
             batchExtractionController = controller
-            defer { batchExtractionTask = nil; batchExtractionController = nil }
             await controller.extract(archives: archives)
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 実行ファイルへ直接渡したパスも、通常の文書オープン経路へ流す。
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-              ProcessInfo.processInfo.environment["XCTestBundlePath"] == nil else { return }
+        guard !AppEnvironment.isTestHost else { return }
         softwareUpdater.start()
         let hadFiles = openLaunchArguments(Array(CommandLine.arguments.dropFirst())) { NSApp.presentError($0) }
         showWelcomeForLaunch(notification, argumentsHadFiles: hadFiles)
@@ -429,8 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // 文書の登録は非同期。関連付け起動は AppKit が通知する起動理由で判別する。
         guard notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true,
               !argumentsHadFiles, preferencesStore.preferences.showsWelcomeWindowAtLaunch,
-              NSDocumentController.shared.documents.isEmpty,
-              (NSDocumentController.shared as? ArchiveDocumentController)?.hasPendingDisplayRequests != true else { return }
+              documentController.documents.isEmpty, !documentController.hasPendingDisplayRequests else { return }
         showWelcome(nil)
     }
 
@@ -444,176 +459,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 continue
             }
             argumentsHadFiles = true
-            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
+            documentController.openDocument(withContentsOf: url, display: true) { _, _, error in
                 if let error { NSApp.presentError(error) }
             }
         }
         return argumentsHadFiles
     }
 
-    private func makeRecentDocumentsMenu(bundle: Bundle) -> NSMenu {
-        // タイトルと「メニューを消去」だけでは履歴メニューとして認識されない。
-        // Xcode 標準の recentDocuments 接続を nib から読み込み、履歴の更新・再オープンを
-        // NSDocumentController に任せる。リソースの所在と言語選択の bundle は分ける。
-        var objects: NSArray?
-        guard let nib = NSNib(nibNamed: "RecentDocumentsMenu", bundle: Bundle(for: AppDelegate.self)),
-              nib.instantiate(withOwner: nil, topLevelObjects: &objects),
-              let menu = objects?.compactMap({ $0 as? NSMenu }).first,
-              let clear = menu.items.first(where: { $0.action == #selector(NSDocumentController.clearRecentDocuments(_:)) }) else {
-            preconditionFailure("RecentDocumentsMenu.nib is missing or invalid")
-        }
-        menu.title = String(localized: "最近使った項目を開く", bundle: bundle)
-        clear.title = String(localized: "メニューを消去", bundle: bundle)
-        return menu
-    }
-
     func makeMenu(bundle: Bundle = .main) -> NSMenu {
-        let menu = NSMenu()
-        let appMenu = NSMenu(title: String(localized: "KaitoFinder", bundle: bundle))
-        appMenu.addItem(withTitle: String(localized: "KaitoFinderについて", bundle: bundle),
-                        action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        appMenu.addItem(.separator())
-        let preferences = appMenu.addItem(withTitle: String(localized: "設定…", bundle: bundle),
-                                          action: #selector(showPreferences(_:)), keyEquivalent: ",")
-        preferences.target = self
-        let updates = appMenu.addItem(withTitle: String(localized: "アップデートを確認…", bundle: bundle),
-                                     action: #selector(checkForUpdates(_:)), keyEquivalent: "")
-        updates.target = self
-        appMenu.addItem(.separator())
-        let services = appMenu.addItem(withTitle: String(localized: "サービス", bundle: bundle), action: nil, keyEquivalent: "")
-        let servicesMenu = NSMenu(title: services.title)
-        services.submenu = servicesMenu
-        NSApp.servicesMenu = servicesMenu
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: String(localized: "KaitoFinderを非表示", bundle: bundle),
-                        action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let hideOthers = appMenu.addItem(withTitle: String(localized: "ほかを非表示", bundle: bundle),
-                                         action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
-        hideOthers.keyEquivalentModifierMask = [.command, .option]
-        appMenu.addItem(withTitle: String(localized: "すべてを表示", bundle: bundle),
-                        action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: String(localized: "KaitoFinderを終了", bundle: bundle),
-                        action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        let fileMenu = NSMenu(title: String(localized: "ファイル", bundle: bundle))
-        let create = fileMenu.addItem(withTitle: String(localized: "新規アーカイブ…", bundle: bundle),
-                                     action: #selector(newArchive(_:)), keyEquivalent: "n")
-        create.target = self
-        let extract = fileMenu.addItem(withTitle: String(localized: "アーカイブを展開…", bundle: bundle),
-                                      action: #selector(extractArchivesFromMenu(_:)), keyEquivalent: "")
-        extract.target = self
-        let open = fileMenu.addItem(withTitle: String(localized: "開く…", bundle: bundle),
-                                   action: #selector(NSDocumentController.openDocument(_:)), keyEquivalent: "O")
-        open.target = documentController
-        let recent = fileMenu.addItem(withTitle: String(localized: "最近使った項目を開く", bundle: bundle), action: nil, keyEquivalent: "")
-        recent.submenu = makeRecentDocumentsMenu(bundle: bundle)
-        fileMenu.addItem(withTitle: String(localized: "開く", bundle: bundle),
-                         action: #selector(ArchiveWindowController.openEntry(_:)), keyEquivalent: "o")
-        fileMenu.addItem(withTitle: String(localized: "クイックルック", bundle: bundle),
-                         action: #selector(ArchiveWindowController.togglePreviewPanel(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: String(localized: "閉じる", bundle: bundle),
-                         action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        fileMenu.addItem(withTitle: String(localized: "保存", bundle: bundle),
-                         action: #selector(ArchiveDocument.saveArchiveDocument(_:)), keyEquivalent: "s")
-        let saveAs = fileMenu.addItem(withTitle: String(localized: "別名で保存…", bundle: bundle),
-                                      action: #selector(ArchiveWindowController.saveArchiveAs(_:)), keyEquivalent: "S")
-        saveAs.keyEquivalentModifierMask = [.command, .shift]
-        fileMenu.addItem(withTitle: String(localized: "最後に保存した状態に戻す", bundle: bundle),
-                         action: #selector(NSDocument.revertToSaved(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: String(localized: "パスワードを設定…", bundle: bundle),
-                         action: #selector(ArchiveWindowController.setArchivePassword(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: String(localized: "パスワードを変更…", bundle: bundle),
-                         action: #selector(ArchiveWindowController.changeArchivePassword(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: String(localized: "パスワードを削除", bundle: bundle),
-                         action: #selector(ArchiveWindowController.removeArchivePassword(_:)), keyEquivalent: "")
-        fileMenu.addItem(.separator())
-        let newFolder = fileMenu.addItem(withTitle: String(localized: "新規フォルダ", bundle: bundle),
-                                         action: #selector(ArchiveWindowController.newFolder(_:)), keyEquivalent: "n")
-        newFolder.keyEquivalentModifierMask = [.command, .shift]
-        fileMenu.addItem(.separator())
-        fileMenu.addItem(withTitle: String(localized: "選択した項目を展開…", bundle: bundle),
-                         action: #selector(ArchiveWindowController.extractSelected(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: String(localized: "すべて展開…", bundle: bundle),
-                         action: #selector(ArchiveWindowController.extractAll(_:)), keyEquivalent: "")
-        let editMenu = NSMenu(title: String(localized: "編集", bundle: bundle))
-        editMenu.addItem(withTitle: String(localized: "取り消す", bundle: bundle), action: #selector(ArchiveDocument.undo(_:)), keyEquivalent: "z")
-        editMenu.addItem(withTitle: String(localized: "やり直す", bundle: bundle), action: #selector(ArchiveDocument.redo(_:)), keyEquivalent: "Z")
-        editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: String(localized: "コピー", bundle: bundle),
-                         action: #selector(ArchiveWindowController.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: String(localized: "ペースト", bundle: bundle),
-                         action: #selector(ArchiveWindowController.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: String(localized: "すべてを選択", bundle: bundle),
-                         action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        editMenu.addItem(withTitle: String(localized: "削除", bundle: bundle),
-                         action: #selector(ArchiveWindowController.deleteEntries(_:)), keyEquivalent: "\u{7f}")
-        editMenu.addItem(withTitle: String(localized: "名称変更", bundle: bundle),
-                         action: #selector(ArchiveWindowController.renameEntry(_:)), keyEquivalent: "")
-        editMenu.addItem(.separator())
-        let forget = editMenu.addItem(withTitle: String(localized: "記憶したパスワードをすべて削除", bundle: bundle),
-                                      action: #selector(forgetArchivePasswords(_:)), keyEquivalent: "")
-        // 文書がないときや保管庫が読めないときも、アプリ全体の削除を利用できる。
-        forget.target = self
-        let viewMenu = NSMenu(title: String(localized: "表示", bundle: bundle))
-        let preview = viewMenu.addItem(withTitle: String(localized: "プレビューを表示", bundle: bundle),
-                                      action: #selector(ArchiveWindowController.togglePreviewSidebar(_:)), keyEquivalent: "p")
-        preview.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(.separator())
-        let hidden = viewMenu.addItem(withTitle: String(localized: "隠しファイルを表示", bundle: bundle),
-                                      action: #selector(toggleHiddenFiles(_:)), keyEquivalent: ".")
-        hidden.keyEquivalentModifierMask = [.command, .shift]
-        hidden.target = self
-        hidden.state = preferencesStore.preferences.showsHiddenFiles ? .on : .off
-        viewMenu.addItem(.separator())
-        let columns = NSMenu(title: String(localized: "列", bundle: bundle))
-        columnsMenu = columns
+        let menus = MainMenuBuilder(bundle: bundle, delegate: self, documentController: documentController,
+                                    preferences: preferencesStore.preferences).build()
+        columnsMenu = menus.columns
         columnsMenuBundle = bundle
-        columns.delegate = self
-        menuNeedsUpdate(columns)
-        viewMenu.addItem(withTitle: columns.title, action: nil, keyEquivalent: "").submenu = columns
-        let folders = viewMenu.addItem(withTitle: String(localized: "フォルダを常に先頭に表示", bundle: bundle),
-                                      action: #selector(toggleFoldersOnTop(_:)), keyEquivalent: "")
-        folders.target = self
-        folders.state = preferencesStore.preferences.keepsFoldersOnTop ? .on : .off
-        viewMenu.addItem(.separator())
-        let options = viewMenu.addItem(withTitle: String(localized: "表示オプションを表示", bundle: bundle),
-                                      action: #selector(toggleViewOptions(_:)), keyEquivalent: "j")
-        options.target = self
-        let goMenu = NSMenu(title: String(localized: "移動", table: "GoMenu", bundle: bundle))
-        goMenu.addItem(withTitle: String(localized: "戻る", bundle: bundle),
-                       action: #selector(ArchiveWindowController.goBack(_:)), keyEquivalent: "[")
-        goMenu.addItem(withTitle: String(localized: "進む", bundle: bundle),
-                       action: #selector(ArchiveWindowController.goForward(_:)), keyEquivalent: "]")
-        goMenu.addItem(.separator())
-        goMenu.addItem(withTitle: String(localized: "内包フォルダ", bundle: bundle),
-                       action: #selector(ArchiveWindowController.goToEnclosingFolder(_:)), keyEquivalent: "\u{f700}")
-        let windowMenu = NSMenu(title: String(localized: "ウインドウ", bundle: bundle))
-        let welcome = windowMenu.addItem(withTitle: String(localized: "ようこそKaitoFinderへ", bundle: bundle),
-                                        action: #selector(showWelcome(_:)), keyEquivalent: "1")
-        welcome.keyEquivalentModifierMask = [.command, .shift]
-        welcome.target = self
-        windowMenu.addItem(.separator())
-        windowMenu.addItem(withTitle: String(localized: "しまう", bundle: bundle),
-                           action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windowMenu.addItem(withTitle: String(localized: "拡大/縮小", bundle: bundle),
-                           action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        windowMenu.addItem(withTitle: String(localized: "すべてを手前に移動", bundle: bundle),
-                           action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
-        let helpMenu = NSMenu(title: String(localized: "ヘルプ", bundle: bundle))
-        let help = helpMenu.addItem(withTitle: String(localized: "KaitoFinderヘルプ", bundle: bundle),
-                                    action: #selector(showHelp(_:)), keyEquivalent: "")
-        help.target = self
-        ArchiveMenuSymbols.apply(to: fileMenu)
-        ArchiveMenuSymbols.apply(to: editMenu)
-        ArchiveMenuSymbols.apply(to: viewMenu)
-        ArchiveMenuSymbols.apply(to: goMenu)
-        for submenu in [appMenu, fileMenu, editMenu, viewMenu, goMenu, windowMenu, helpMenu] {
-            let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
-            item.submenu = submenu
-            menu.addItem(item)
-        }
-        NSApp.windowsMenu = windowMenu
-        NSApp.helpMenu = helpMenu
-        return menu
+        menus.columns.delegate = self
+        menuNeedsUpdate(menus.columns)
+        NSApp.servicesMenu = menus.services
+        NSApp.windowsMenu = menus.windows
+        NSApp.helpMenu = menus.help
+        return menus.menu
     }
 }
