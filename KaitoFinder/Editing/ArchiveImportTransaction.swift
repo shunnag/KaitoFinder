@@ -141,7 +141,8 @@ nonisolated enum ArchiveImportTransaction {
         let outputFormat = mode.outputFormat
         let context = PublishContext(archive: archive,
             work: directory.appendingPathComponent("archive." + ArchiveCreationPlan.filenameExtension(for: outputFormat)),
-            outputFormat: outputFormat, password: password, options: options, progress: progress, ledger: ledger,
+            outputFormat: outputFormat, password: password, keyDerivationScope: verifiedOutput?.keyDerivationScope,
+            options: options, progress: progress, ledger: ledger,
             archiveBytes: archiveBytes, deferredPlan: deferredPlan, expectedOutput: expectedOutput)
         let produced = try produceWork(mode: mode, context: context,
                                        willOpenUpdater: willOpenUpdater, sessionReader: sessionReader, mutate: mutate)
@@ -169,6 +170,8 @@ nonisolated enum ArchiveImportTransaction {
         let work: URL
         let outputFormat: GyoshukuKit.ArchiveFormat
         let password: String?
+        /// 検証する reader だけに渡す。原本を読む updater・rewriter には渡さない。
+        var keyDerivationScope: ArchiveKeyDerivationScope? = nil
         let options: WriterOptions
         let progress: Progress
         let ledger: ArchiveWriteProgress
@@ -429,7 +432,7 @@ nonisolated enum ArchiveImportTransaction {
                     TarUpdaterError.outputVerificationFailed(reason: "output identity"))).reported(file: archive)
             }
         }
-        let verificationOptions = ReaderOptions.kaitoFinderVerification(password: options.password)
+        let verificationOptions = ReaderOptions.kaitoFinderVerification(password: options.password, keyDerivationScope: context.keyDerivationScope)
         do {
             verified = try ArchiveStageDiagnostics.measure(.verificationOpen) {
                 guard let spliced = produced.spliced, let spliceBase = produced.spliceBase else {
