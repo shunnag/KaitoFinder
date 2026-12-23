@@ -375,7 +375,7 @@ import Synchronization
             if self.saveBehavior == .onSave {
                 _ = await self.displayDeferred(snapshot, session: session, loading: loading, options: .opening)
             } else {
-                await self.displayImmediate(snapshot, session: session, loading: loading, honorsCancellation: true)
+                await self.displayImmediate(snapshot, session: session, loading: loading, isFirstDisplay: true)
             }
         }
     }
@@ -812,13 +812,14 @@ import Synchronization
     }
 
     /// 即時モードの表示。一覧と検索を組み立て、その loading をまだ待っている窓だけに表示する。
-    /// - Parameter honorsCancellation: 表示の前に呼び出し元の Task の取消しを見る。公開後の一覧は取消しに左右されないので、開いた直後だけ true にする。
+    /// - Parameter isFirstDisplay: 文書を開いた直後の最初の一覧。表示の前に呼び出し元の Task の取消しを見て（公開後の一覧は取消しに左右されない）、
+    ///   作るフィルタが無ければ prepareFilters のために main actor を離れない。
     private func displayImmediate(_ snapshot: (entries: [ArchiveEntry], generation: UInt64),
-                                  session: ArchiveSession, loading: ListLoading, honorsCancellation: Bool = false) async {
+                                  session: ArchiveSession, loading: ListLoading, isFirstDisplay: Bool = false) async {
         let configurations = Set(loading.map { $0.controller.filterConfiguration }.filter { !$0.query.isEmpty })
         let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
-        let filters = await Self.prepareFilters(tree, configurations: configurations)
-        guard !(honorsCancellation && Task.isCancelled), !closed, self.session === session,
+        let filters = isFirstDisplay && configurations.isEmpty ? [:] : await Self.prepareFilters(tree, configurations: configurations)
+        guard !(isFirstDisplay && Task.isCancelled), !closed, self.session === session,
               session.generation == snapshot.generation else { return }
         for (controller, token) in loading where controller.isCurrentListLoading(token) {
             controller.display(tree, session: session, generation: snapshot.generation,
@@ -833,7 +834,7 @@ import Synchronization
         var honorsCancellation = false
         /// 窓の読み込みが新しいものに替わっていたら、編集の準備もせずに終える。
         var requiresCurrentLoading = false
-        /// 検索していない窓のフィルタも作り、編集の準備の結果にも含める。
+        /// 検索していない窓のフィルタも作り、編集の準備の結果にも含める。false で作るフィルタが無ければ、prepareFilters のために main actor を離れない。
         var preparesAllFilters = true
         /// 編集の準備が終わるまで読み込み中のままにする。false なら表示した時点で終える。
         var loadsUntilPrepared = true
@@ -859,7 +860,8 @@ import Synchronization
                     .filter { options.preparesAllFilters || !$0.query.isEmpty })
                 // 変更のない一覧を先に表示し、編集用の全件検査は表示後に進める。
                 let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
-                let filters = await Self.prepareFilters(tree, configurations: configurations)
+                let filters = !options.preparesAllFilters && configurations.isEmpty
+                    ? [:] : await Self.prepareFilters(tree, configurations: configurations)
                 guard !isCancelled(), isSameArchive(),
                       !options.requiresCurrentLoading || loading.contains(where: { $0.controller.isCurrentListLoading($0.token) })
                 else { return false }
@@ -928,13 +930,7 @@ import Synchronization
         session.setPendingReadSnapshot(prepared.reading)
     }
 
-    private static func prepareFilters(_ tree: EntryNode, configurations: Set<EntryTreeFilter.Configuration>) async
-        -> [EntryTreeFilter.Configuration: EntryTreeFilter] {
-        // 作るフィルタが無ければ main actor を離れない。
-        configurations.isEmpty ? [:] : await buildFilters(tree, configurations: configurations)
-    }
-
-    @concurrent private static func buildFilters(_ tree: EntryNode, configurations: Set<EntryTreeFilter.Configuration>) async
+    @concurrent private static func prepareFilters(_ tree: EntryNode, configurations: Set<EntryTreeFilter.Configuration>) async
         -> [EntryTreeFilter.Configuration: EntryTreeFilter] {
         Dictionary(uniqueKeysWithValues: configurations.map {
             ($0, EntryTreeFilter(root: tree, query: $0.query, showsHiddenFiles: $0.showsHiddenFiles))
