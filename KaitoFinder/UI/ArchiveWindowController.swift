@@ -1,4 +1,5 @@
 import AppKit
+import KaitoKit
 import UniformTypeIdentifiers
 import QuickLookUI
 
@@ -73,6 +74,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private let searchItem = NSSearchToolbarItem(itemIdentifier: ArchiveToolbarItem.search.identifier)
     var searchField: NSSearchField { searchItem.searchField }
     let pathControl = NSPathControl()
+    /// パスバーの先頭に置く書庫の項目。場所が変わるまで、NSWorkspace へのアイコンの照会ごと使い回す。
+    private var archivePathItem: (url: URL?, item: NSPathControlItem)?
+    /// 選択行について調べ終えた、項目を開けない理由。行の内容が変わるときは reloadOutline と選択の通知で捨てる。
+    private struct OpenRefusals {
+        let rows: IndexSet
+        let format: ArchiveFormat
+        /// フォルダを飛ばすかどうかごとの結果。開ける選択では値が nil になる。
+        var reasons: [Bool: String?] = [:]
+    }
+    private var openRefusals: OpenRefusals?
     private(set) var thumbnailProvider: ArchiveThumbnailProvider?
     private(set) var filterQuery = ""
     private(set) var requestedFilterQuery = ""
@@ -108,6 +119,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private(set) var filterApplyCountForTesting = 0
     private(set) var preparedFilterMissesForTesting = 0
     func setDraggedNodesForTesting(_ nodes: [EntryNode]) { draggedNodes = nodes }
+    /// パスバーの先頭に置く書庫のアイコンを NSWorkspace に照会した回数。
+    private(set) var archiveIconLookupsForTesting = 0
     #endif
     private var unfilteredViewState: ArchiveViewState?
     private(set) var materialization: ArchiveMaterializationController?
@@ -446,10 +459,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         window?.toolbar?.validateVisibleItems()
     }
 
-    private func updatePreviewSidebar() {
+    private func updatePreviewSidebar(selected: [EntryNode]? = nil) {
         guard showsPreviewSidebar, !isLocked, let session = archiveSession else { return }
         if !canReadEntries { previewSidebar.reset(); return }
-        previewSidebar.display(selectedNodes, session: session, generation: generation)
+        previewSidebar.display(selected ?? selectedNodes, session: session, generation: generation)
     }
 
     // MARK: - ウインドウの表示
@@ -630,11 +643,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             materializationController ?? (document as? ArchiveDocument)?.materializationController()
                 ?? ArchiveMaterializationController(session: session)
         }
-        previewSidebar.reset()
-        if materialization !== nextMaterialization {
-            previewSidebar.configure(materialization: nextMaterialization?.makeIndependentController())
-            materialization?.close()
-        }
+        retireMaterialization(replacedBy: nextMaterialization)
         archiveSession = session
         isLocked = false
         lockedPlaceholder.isHidden = true
@@ -652,19 +661,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         resolveCurrentFolder()
         kindResolver.resetNodes()
         refreshCapabilityNotice(session: session)
-        if let session, let controller = nextMaterialization {
-            installSessionCallbacks(session, controller: controller)
-            materialization = controller
-            rebuildThumbnailProvider()
-        } else { materialization = nil }
+        adoptMaterialization(nextMaterialization, session: session)
         let prepared = preparedFilter.flatMap { $0.isBuilt(for: root, configuration: filterConfiguration) ? $0 : nil }
         #if DEBUG
         if prepared == nil, preparedFilter != nil || !requestedFilterQuery.isEmpty { preparedFilterMissesForTesting += 1 }
         #endif
         reloadFilteredEntries(restoring: state, prepared: prepared, collapsesExistingItems: false, applying: requestedFilterQuery)
-        updatePathControl()
-        updatePreviewSidebar()
-        window?.toolbar?.validateVisibleItems()
         #if DEBUG
         treeDisplayedAt = .now
         #endif
@@ -677,24 +679,32 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     func refreshAfterDocumentMove(session: ArchiveSession, materializationController: ArchiveMaterializationController?) {
         guard archiveSession === session, !isLocked else { return }
         closePreview()
+        retireMaterialization(replacedBy: materializationController)
+        adoptMaterialization(materializationController, session: session)
+        refreshCapabilityNotice(session: session)
+        refreshChrome()
+    }
+
+    /// 取り出しを受け持つ controller が替わる前に、サイドバーを次の controller へつなぎ、これまでのものを閉じる。
+    /// archiveSession と generation を差し替える前に呼ぶ。
+    private func retireMaterialization(replacedBy next: ArchiveMaterializationController?) {
         previewSidebar.reset()
-        if materialization !== materializationController {
-            previewSidebar.configure(materialization: materializationController?.makeIndependentController())
-            materialization?.close()
-        }
-        if let materializationController {
-            installSessionCallbacks(session, controller: materializationController)
-            materialization = materializationController
-            rebuildThumbnailProvider()
-        } else {
+        guard materialization !== next else { return }
+        previewSidebar.configure(materialization: next?.makeIndependentController())
+        materialization?.close()
+    }
+
+    /// 取り出しを受け持つ controller を据え、通知とサムネールをつなぐ。サムネールは現在の archiveSession と generation で作る。
+    private func adoptMaterialization(_ controller: ArchiveMaterializationController?, session: ArchiveSession?) {
+        guard let session, let controller else {
             thumbnailProvider?.cancelAll()
             thumbnailProvider = nil
             materialization = nil
+            return
         }
-        refreshCapabilityNotice(session: session)
-        updatePathControl()
-        updatePreviewSidebar()
-        window?.toolbar?.validateVisibleItems()
+        installSessionCallbacks(session, controller: controller)
+        materialization = controller
+        rebuildThumbnailProvider()
     }
 
     /// 表示するセッションと、その取り出しを受け持つ controller の通知を、このウインドウにつなぐ。
@@ -866,20 +876,18 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         currentFolder = node
         currentFolderPath = node.path
         displayedRoot = node
-        outlineView.reloadData()
+        reloadOutline()
         if history != .push, let state = navigationHistory.state(for: node.path) {
             navigationHistory.touch(node.path)
-            restoreViewState(state)
+            applyViewState(state)
         } else {
             outlineView.deselectAll(nil)
             outlineView.scroll(.zero)
             if let selecting, outlineAncestors(of: selecting) != nil {
-                restoreViewState(ArchiveViewState(selectedPaths: [selecting.path], expandedPaths: [], topPath: selecting.path))
+                applyViewState(ArchiveViewState(selectedPaths: [selecting.path], expandedPaths: [], topPath: selecting.path))
             }
         }
-        updatePathControl()
-        updatePreviewSidebar()
-        window?.toolbar?.validateVisibleItems()
+        refreshChrome()
         #if DEBUG
         Self.navigationObserver.get()?(.navigated(from: from, to: node.path, history: history))
         #endif
@@ -955,18 +963,20 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     // MARK: - パスバーとステータスバー
 
-    private func updatePathControl() {
-        updateStatusBar()
-        let archive = NSPathControlItem()
-        if let url = archiveSession?.sourceURL ?? (document as? ArchiveDocument)?.fileURL {
-            archive.title = url.lastPathComponent
-            archive.image = NSWorkspace.shared.icon(forFile: url.path)
-        } else {
-            archive.title = String(localized: "アーカイブ", bundle: bundle)
-            archive.image = NSWorkspace.shared.icon(for: .archive)
-        }
-        let components = pathNodes(to: selectedNodes.first ?? displayedRoot)
-        pathControl.pathItems = [archive] + components.map { node in
+    /// 一覧の内容や書庫の場所を差し替え、状態を復元し終えてから一度だけ呼び、選択に連動する表示とツールバーを揃える。
+    private func refreshChrome() {
+        let selected = selectedNodes
+        updatePathControl(selected: selected)
+        updatePreviewSidebar(selected: selected)
+        window?.toolbar?.validateVisibleItems()
+    }
+
+    /// 大量の選択を何度も集め直さないよう、選択を調べ終えた呼び出し側は selected で渡す。
+    private func updatePathControl(selected: [EntryNode]? = nil) {
+        let selected = selected ?? selectedNodes
+        updateStatusBar(selected: selected)
+        let components = pathNodes(to: selected.first ?? displayedRoot)
+        pathControl.pathItems = [currentArchivePathItem()] + components.map { node in
             let item = NSPathControlItem()
             item.title = node.name
             item.representedObject = node
@@ -975,7 +985,26 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
     }
 
-    private func updateStatusBar() {
+    /// 書庫の改名・移動や別の書庫への切り替えには、場所を毎回比べて追従する。
+    private func currentArchivePathItem() -> NSPathControlItem {
+        let url = archiveSession?.sourceURL ?? (document as? ArchiveDocument)?.fileURL
+        if let archivePathItem, archivePathItem.url == url { return archivePathItem.item }
+        let item = NSPathControlItem()
+        if let url {
+            item.title = url.lastPathComponent
+            item.image = NSWorkspace.shared.icon(forFile: url.path)
+            #if DEBUG
+            archiveIconLookupsForTesting += 1
+            #endif
+        } else {
+            item.title = String(localized: "アーカイブ", bundle: bundle)
+            item.image = NSWorkspace.shared.icon(for: .archive)
+        }
+        archivePathItem = (url, item)
+        return item
+    }
+
+    private func updateStatusBar(selected: [EntryNode]? = nil) {
         if isListLoadingVisible {
             statusBar.stringValue = String(localized: "項目を読み込んでいます…", bundle: bundle)
             return
@@ -984,9 +1013,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             statusBar.stringValue = String(localized: "検索しています…", bundle: bundle)
             return
         }
-        let selected = selectedNodes
+        let selected = selected ?? selectedNodes
         // 親と子を同時に選択しても、展開後のサイズは二重に加算しない。
-        let selectedRoots = selectionRoots(selected)
+        let selectedRoots = selected.count > 1 ? selectionRoots(selected) : selected
         var size: UInt64? = 0
         for node in selectedRoots {
             guard let total = size, let bytes = node.size else { size = nil; break }
@@ -1064,7 +1093,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             if iconSizeChanged { rebuildThumbnailProvider() }
         }
         if let state {
-            outlineView.reloadData()
+            reloadOutline()
             restoreViewState(state)
         }
         if visibilityChanged {
@@ -1194,11 +1223,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         filterApplyCountForTesting += 1
         #endif
         sortedChildren.removeAll()
-        outlineView.reloadData()
+        reloadOutline()
         if expandsMatches, !filterQuery.isEmpty { outlineView.expandItem(nil, expandChildren: true) }
-        restoreViewState(state)
-        updatePreviewSidebar()
-        window?.toolbar?.validateVisibleItems()
+        applyViewState(state)
+        refreshChrome()
+    }
+
+    /// 同じ行番号に別の項目が並び得るので、選択行について覚えた結果も捨てる。
+    private func reloadOutline() {
+        openRefusals = nil
+        outlineView.reloadData()
     }
 
     // MARK: - ドラッグ元（NSOutlineViewDataSource）
@@ -1281,19 +1315,23 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     // MARK: - メニューの検証と操作の可否
 
+    /// 項目の内容を読む操作。
+    private static let readingActions: Set<Selector> = [
+        #selector(copy(_:)), #selector(extractSelected(_:)), #selector(openEntry(_:)), #selector(openWithEntry(_:)),
+        #selector(togglePreviewPanel(_:)), #selector(extractAll(_:)), #selector(extractFromToolbar(_:))
+    ]
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         // 列の表示切替は実行中の処理と干渉しないため、処理中も選べる。
         if menuItem.action == #selector(toggleColumn(_:)) { return validateColumnMenuItem(menuItem) }
+        // 以下の判定は、実行中の操作がないことを前提にする。
         guard !operationInFlight else {
             menuItem.toolTip = String(localized: "別の操作が完了するまでお待ちください。", bundle: bundle)
             return false
         }
         if (document as? ArchiveDocument)?.saveBehavior == .onSave {
             // 項目を読む操作は、保存後の読み直しが終わるまで止める。
-            let readingActions = [#selector(copy(_:)), #selector(extractSelected(_:)), #selector(openEntry(_:)),
-                                  #selector(openWithEntry(_:)), #selector(togglePreviewPanel(_:)),
-                                  #selector(extractAll(_:)), #selector(extractFromToolbar(_:))]
-            if readingActions.contains(where: { $0 == menuItem.action }), !canReadEntries { return false }
+            if let action = menuItem.action, Self.readingActions.contains(action), !canReadEntries { return false }
         }
         switch menuItem.action {
         case #selector(goBack(_:)), #selector(goForward(_:)), #selector(goToEnclosingFolder(_:)):
@@ -1303,7 +1341,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 : String(localized: "プレビューを表示", bundle: bundle)
             menuItem.state = showsPreviewSidebar ? .on : .off
             menuItem.toolTip = menuItem.title
-            return archiveSession != nil && !isLocked && !operationInFlight
+            return archiveSession != nil && !isLocked
         case #selector(setArchivePassword(_:)), #selector(changeArchivePassword(_:)), #selector(removeArchivePassword(_:)):
             guard let session = archiveSession, !isLocked else { menuItem.toolTip = nil; return false }
             // 既存の Apple Archive は変換元にできないため、別名で保存を勧めずに読み取り専用の理由を示す。
@@ -1311,8 +1349,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 : session.passwordFormat == nil
                 ? String(localized: "この形式は暗号化できません。別名で保存で ZIP か 7z にしてください。", bundle: bundle)
                 : session.capabilities.readOnlyReason
-            guard document is ArchiveDocument, !operationInFlight, session.passwordFormat != nil,
-                  session.capabilities.canEdit else { return false }
+            guard document is ArchiveDocument, session.passwordFormat != nil, session.capabilities.canEdit else { return false }
             if let document = document as? ArchiveDocument, document.saveBehavior == .onSave,
                let output = document.pendingChanges.outputEncryption {
                 return menuItem.action == #selector(setArchivePassword(_:)) ? output.password == nil : output.password != nil
@@ -1324,7 +1361,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             let convertible = archiveSession?.format != .appleArchive
             menuItem.toolTip = convertible ? nil : archiveSession?.capabilities.readOnlyReason(bundle: bundle)
             return archiveSession != nil && convertible && archiveSession?.requiresSplitRecovery != true && !isLocked
-                && document is ArchiveDocument && !operationInFlight
+                && document is ArchiveDocument
         case #selector(newFolder(_:)):
             menuItem.toolTip = editRefusal
             return archiveSession != nil && document is ArchiveDocument && editRefusal == nil && !outlineView.isRenaming
@@ -1336,24 +1373,22 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 && (menuItem.action != #selector(renameEntry(_:)) || count == 1)
         case #selector(paste(_:)):
             menuItem.toolTip = archiveSession?.capabilities.readOnlyReason
-            return archiveSession != nil && !operationInFlight
-                && ArchiveIncomingPasteboard.canPaste(AppKitArchivePasteboard(pasteboard: .general))
+            return archiveSession != nil && ArchiveIncomingPasteboard.canPaste(AppKitArchivePasteboard(pasteboard: .general))
         case #selector(addFiles(_:)):
             menuItem.toolTip = archiveSession?.capabilities.readOnlyReason
-            return archiveSession != nil && !operationInFlight
+            return archiveSession != nil
         case #selector(openEntry(_:)):
             let reason = selectionOpenRefusal(skippingDirectories: true)
             menuItem.toolTip = reason
-            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && reason == nil
-                && !operationInFlight && !outlineView.isRenaming
+            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && reason == nil && !outlineView.isRenaming
         case #selector(openWithEntry(_:)), #selector(togglePreviewPanel(_:)):
             let reason = selectionOpenRefusal()
             menuItem.toolTip = reason
-            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && reason == nil && extractionTask == nil
+            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && reason == nil
         case #selector(copy(_:)), #selector(extractSelected(_:)):
-            return archiveSession != nil && outlineView.numberOfSelectedRows > 0 && extractionTask == nil
+            return archiveSession != nil && outlineView.numberOfSelectedRows > 0
         case #selector(extractAll(_:)), #selector(extractFromToolbar(_:)):
-            return archiveSession != nil && !root.children.isEmpty && extractionTask == nil
+            return archiveSession != nil && !root.children.isEmpty
         case #selector(revealArchiveInFinder(_:)):
             return archiveURL != nil
         default: return true
@@ -1397,7 +1432,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let folder = fromBlankArea ? displayedFolder
             : ArchiveDropTarget.folder(for: selectedNodes.first.map(ArchiveDropTarget.Row.init), blankArea: displayedFolder)
         guard folder.isEmpty || directoryNode(at: folder) != nil else {
-            reportEditFailure(missingImportFolderReason(folder))
+            reportFailure(missingImportFolderReason(folder), .edit())
             return
         }
         closePreview()
@@ -1419,12 +1454,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 let result = try await document.createFolder(in: folder, progress: progress)
                 if let reason = result.reloadFailure {
                     sheet.finish()
-                    self?.reportEditFailure(reason, published: true)
+                    self?.reportFailure(reason, .edit(published: true))
                 } else { createdPath = result.addedPaths.first.map { String($0.dropLast()) } }
             } catch {
                 sheet.finish()
                 if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportEditFailure(self.editFailureReason(error))
+                    self.reportFailure(self.editFailureReason(error), .edit())
                 }
             }
         }
@@ -1559,12 +1594,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 }
                 if let reason = result.reloadFailure {
                     sheet.finish()
-                    self?.reportEditFailure(reason, published: true)
+                    self?.reportFailure(reason, .edit(published: true))
                 }
             } catch {
                 sheet.finish()
                 if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportEditFailure(self.editFailureReason(error))
+                    self.reportFailure(self.editFailureReason(error), .edit())
                 }
             }
         }
@@ -1624,12 +1659,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 }
                 if let reason = result.reloadFailure {
                     sheet.finish()
-                    self?.reportEditFailure(reason, published: true)
+                    self?.reportFailure(reason, .edit(published: true))
                 }
             } catch {
                 sheet.finish()
                 if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportEditFailure(self.editFailureReason(error))
+                    self.reportFailure(self.editFailureReason(error), .edit())
                 }
             }
         }
@@ -1663,21 +1698,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
     }
 
-    private func reportEditFailure(_ reason: String, published: Bool = false) {
-        guard let window else { return }
-        let alert = Self.makeEditFailureAlert(reason, published: published, bundle: bundle)
-        alert.beginSheetModal(for: window, completionHandler: nil)
-    }
-
-    func reportDeferredReloadFailure(_ reason: String) { reportEditFailure(reason, published: true) }
-
-    static func makeEditFailureAlert(_ reason: String, published: Bool = false, bundle: Bundle = .main) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = published ? String(localized: "項目を変更しましたが、アーカイブを読み直せませんでした", bundle: bundle)
-            : String(localized: "項目を変更できませんでした", bundle: bundle)
-        alert.informativeText = ArchiveAlertText.informativeText(reason, bundle: bundle)
-        return alert
-    }
+    func reportDeferredReloadFailure(_ reason: String) { reportFailure(reason, .edit(published: true)) }
 
     // MARK: - 表示状態の保存と復元
 
@@ -1731,9 +1752,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private func captureViewState() -> ArchiveViewState {
         let visible = outlineView.rows(in: outlineView.visibleRect)
         let top = visible.location < outlineView.numberOfRows ? outlineView.item(atRow: visible.location) as? EntryNode : nil
+        let selected = selectedNodes
         var expanded = showsHiddenFiles ? [] : hiddenExpandedPaths
         var collapsed: Set<String> = []
-        for node in root.directoryNodes {
+        for node in filterQuery.isEmpty ? displayedDirectories : root.directoryNodes {
             if outlineView.isItemExpanded(node) { expanded.insert(node.path) }
             else if !filterQuery.isEmpty, outlineView.row(forItem: node) >= 0 { collapsed.insert(node.path) }
         }
@@ -1742,13 +1764,40 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 ArchivePath.components(path).contains { EntryNode.isHiddenName(String($0)) }
             })
         }
-        return ArchiveViewState(selectedPaths: Set(selectedNodes.map(\.path)), expandedPaths: expanded, topPath: top?.path,
-                                selectedEntryIndices: Set(selectedNodes.compactMap { $0.entry?.pendingID == nil ? $0.entry?.index : nil }),
-                                selectedPendingIDs: Set(selectedNodes.compactMap { $0.entry?.pendingID }), generation: generation,
+        return ArchiveViewState(selectedPaths: Set(selected.map(\.path)), expandedPaths: expanded, topPath: top?.path,
+                                selectedEntryIndices: Set(selected.compactMap { $0.entry?.pendingID == nil ? $0.entry?.index : nil }),
+                                selectedPendingIDs: Set(selected.compactMap { $0.entry?.pendingID }), generation: generation,
                                 scrollX: outlineView.enclosingScrollView?.contentView.bounds.origin.x ?? 0, collapsedPaths: collapsed)
     }
 
+    /// displayedRoot の下にあるフォルダ。検索していない一覧に並ぶのはこの範囲だけなので、開閉もほかのフォルダには照会しない。
+    /// 部分木の項目数と書庫全体のフォルダ数のうち、少ないほうだけを辿る。
+    private var displayedDirectories: [EntryNode] {
+        guard displayedRoot !== root else { return root.directoryNodes }
+        // treeOrder は親を子より先に数えるので、部分木は displayedRoot から最後の子孫までの連続した番号になる。
+        var last = displayedRoot
+        while let child = last.children.last { last = child }
+        let descendants = displayedRoot.treeOrder + 1..<last.treeOrder + 1
+        guard descendants.count < root.directoryNodes.count else {
+            return root.directoryNodes.filter { descendants.contains($0.treeOrder) }
+        }
+        var directories: [EntryNode] = [], pending = [displayedRoot]
+        while let node = pending.popLast() {
+            let children = node.children.filter(\.isDirectory)
+            directories += children
+            pending += children
+        }
+        return directories
+    }
+
     private func restoreViewState(_ state: ArchiveViewState) {
+        applyViewState(state)
+        // 行番号の集合が同じでも、ソート後は先頭の選択項目が変わり得る。
+        updatePathControl()
+    }
+
+    /// 展開・選択・スクロール位置だけを戻す。選択の通知が届かない場合もあるので、呼び出し側は続けて選択に連動する表示を更新する。
+    private func applyViewState(_ state: ArchiveViewState) {
         let resolved = state.resolve(in: root, currentGeneration: generation)
         for node in resolved.expanded where outlineAncestors(of: node) != nil && entryFilter?.contains(node) != false {
             outlineView.expandItem(node)
@@ -1768,8 +1817,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             let row = outlineView.row(forItem: top)
             if row >= 0 { outlineView.scroll(NSPoint(x: state.scrollX, y: outlineView.rect(ofRow: row).minY)) }
         }
-        // 行番号の集合が同じでも、ソート後は先頭の選択項目が変わり得る。
-        updatePathControl()
     }
 
     // MARK: - 追加とドロップ先（NSOutlineViewDataSource）
@@ -1868,7 +1915,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             case .none: return false
             }
             return true
-        } catch { reportImportFailure(ArchiveErrorText.describe(error, bundle: bundle)); return false }
+        } catch { reportFailure(ArchiveErrorText.describe(error, bundle: bundle), .importing()); return false }
     }
 
     // MARK: - 追加の実行と形式の変換
@@ -1877,13 +1924,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard let window, let session = archiveSession, !operationInFlight,
               incoming != nil || !urls.isEmpty else { return }
         guard folder.isEmpty || directoryNode(at: folder) != nil else {
-            reportImportFailure(missingImportFolderReason(folder))
+            reportFailure(missingImportFolderReason(folder), .importing())
             return
         }
         if !session.capabilities.canEdit {
             // 既存の Apple Archive は変換の入力にも使えないため、新しいアーカイブの作成を勧めずに理由だけを示す。
             if session.format == .appleArchive {
-                reportImportFailure(session.capabilities.readOnlyReason(bundle: bundle) ?? ArchiveErrorText.describe(session.capabilities.editRefusal, bundle: bundle))
+                reportFailure(session.capabilities.readOnlyReason(bundle: bundle) ?? ArchiveErrorText.describe(session.capabilities.editRefusal, bundle: bundle), .importing())
             } else {
                 offerConversion(urls: urls, incoming: incoming, session: session)
             }
@@ -1919,13 +1966,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 withExtendedLifetime(incoming) {}
                 sheet.finish()
                 if let reason = result.reloadFailure {
-                    self?.reportImportFailure(reason, added: true)
+                    self?.reportFailure(reason, .importing(added: true))
                 } else if !result.failures.isEmpty {
-                    self?.reportImportFailure(ArchiveFailureReport.describe(result.failures, name: \.name, reason: \.reason))
+                    self?.reportFailure(ArchiveFailureReport.describe(result.failures, name: \.name, reason: \.reason), .importing())
                 }
             } catch {
                 sheet.finish()
-                if !(error is CancellationError), let self { self.reportImportFailure(ArchiveErrorText.describe(error, bundle: self.bundle)) }
+                if !(error is CancellationError), let self { self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle), .importing()) }
             }
         }
         extractionCancellation = watchCancellation(progress, task: extractionTask)
@@ -2079,10 +2126,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 sheet.begin(on: window)
                 let result = try await document.updatePassword(action, settings: settings, progress: progress)
                 sheet.finish()
-                if let reason = result.reloadFailure { reportEditFailure(reason, published: true) }
+                if let reason = result.reloadFailure { reportFailure(reason, .edit(published: true)) }
             } catch {
                 editProgressSheet?.finish()
-                if !(error is CancellationError), !Task.isCancelled { reportEditFailure(editFailureReason(error)) }
+                if !(error is CancellationError), !Task.isCancelled { reportFailure(editFailureReason(error), .edit()) }
             }
         }
         extractionCancellation = watchCancellation(progress, task: extractionTask)
@@ -2117,20 +2164,53 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         thumbnailProvider = nil
     }
 
-    // MARK: - 追加の失敗の報告
+    // MARK: - 失敗の報告
 
-    private func reportImportFailure(_ reason: String, added: Bool = false) {
+    private enum FailureKind {
+        case extraction(title: String? = nil)
+        /// published は、変更を公開した後の読み直しだけが失敗したことを表す。
+        case edit(published: Bool = false)
+        /// added は、追加を公開した後の読み直しだけが失敗したことを表す。
+        case importing(added: Bool = false)
+    }
+
+    private func reportFailure(_ reason: String, _ kind: FailureKind = .extraction()) {
         guard let window else { return }
-        let alert = Self.makeImportFailureAlert(reason, added: added, bundle: bundle)
-        alert.beginSheetModal(for: window, completionHandler: nil)
+        let alert = Self.makeFailureAlert(reason, kind: kind, bundle: bundle)
+        // failureAlert で追うのは、取り出しと項目を開く操作の失敗だけ。
+        guard case .extraction = kind else {
+            alert.beginSheetModal(for: window, completionHandler: nil)
+            return
+        }
+        failureAlert = alert
+        alert.beginSheetModal(for: window) { [weak self] _ in
+            if self?.failureAlert === alert { self?.failureAlert = nil }
+        }
+    }
+
+    private static func makeFailureAlert(_ reason: String, kind: FailureKind, bundle: Bundle) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = switch kind {
+        case .extraction(let title): title ?? String(localized: "項目を展開できませんでした", bundle: bundle)
+        case .edit(published: true): String(localized: "項目を変更しましたが、アーカイブを読み直せませんでした", bundle: bundle)
+        case .edit(published: false): String(localized: "項目を変更できませんでした", bundle: bundle)
+        case .importing(added: true): String(localized: "項目を追加しましたが、アーカイブを読み直せませんでした", bundle: bundle)
+        case .importing(added: false): String(localized: "項目を追加できませんでした", bundle: bundle)
+        }
+        alert.informativeText = ArchiveAlertText.informativeText(reason, bundle: bundle)
+        return alert
+    }
+
+    static func makeFailureAlert(_ reason: String, title: String? = nil, bundle: Bundle = .main) -> NSAlert {
+        makeFailureAlert(reason, kind: .extraction(title: title), bundle: bundle)
+    }
+
+    static func makeEditFailureAlert(_ reason: String, published: Bool = false, bundle: Bundle = .main) -> NSAlert {
+        makeFailureAlert(reason, kind: .edit(published: published), bundle: bundle)
     }
 
     static func makeImportFailureAlert(_ reason: String, added: Bool = false, bundle: Bundle = .main) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = added ? String(localized: "項目を追加しましたが、アーカイブを読み直せませんでした", bundle: bundle)
-            : String(localized: "項目を追加できませんでした", bundle: bundle)
-        alert.informativeText = ArchiveAlertText.informativeText(reason, bundle: bundle)
-        return alert
+        makeFailureAlert(reason, kind: .importing(added: added), bundle: bundle)
     }
 
     // MARK: - コピーと展開
@@ -2247,30 +2327,24 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         creationController?.progressSheet?.finish()
     }
 
-    private func reportFailure(_ reason: String, title: String? = nil) {
-        guard let window else { return }
-        let alert = Self.makeFailureAlert(reason, title: title, bundle: bundle)
-        failureAlert = alert
-        alert.beginSheetModal(for: window) { [weak self] _ in
-            if self?.failureAlert === alert { self?.failureAlert = nil }
-        }
-    }
-
-    static func makeFailureAlert(_ reason: String, title: String? = nil, bundle: Bundle = .main) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = title ?? String(localized: "項目を展開できませんでした", bundle: bundle)
-        alert.informativeText = ArchiveAlertText.informativeText(reason, bundle: bundle)
-        return alert
-    }
-
     // MARK: - 開く
 
     func selectionOpenRefusal(skippingDirectories: Bool = false) -> String? {
         guard let session = archiveSession else { return nil }
-        for row in outlineView.selectedRowIndexes {
+        // ツールバーとメニューの検証のたびに、選択全体を調べ直さない。ドラッグでの選択中は通知が届かないので、行番号も比べる。
+        let rows = outlineView.selectedRowIndexes, format = session.format
+        if openRefusals?.rows != rows || openRefusals?.format != format { openRefusals = OpenRefusals(rows: rows, format: format) }
+        if let known = openRefusals?.reasons[skippingDirectories] { return known }
+        let reason = openRefusal(rows: rows, format: format, skippingDirectories: skippingDirectories)
+        openRefusals?.reasons.updateValue(reason, forKey: skippingDirectories)
+        return reason
+    }
+
+    private func openRefusal(rows: IndexSet, format: ArchiveFormat, skippingDirectories: Bool) -> String? {
+        for row in rows {
             guard let node = outlineView.item(atRow: row) as? EntryNode,
                   !skippingDirectories || !node.isDirectory else { continue }
-            let capability = EntryReadCapability(entry: node.entry, isDirectory: node.isDirectory, format: session.format)
+            let capability = EntryReadCapability(entry: node.entry, isDirectory: node.isDirectory, format: format)
             if !capability.canOpen { return capability.reason }
         }
         return nil
@@ -2350,7 +2424,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     if let error {
                         let reason = ArchiveErrorText.describe(error, bundle: bundle)
                         Task { @MainActor [weak self] in
-                            self?.reportFailure(reason, title: String(localized: "項目を開けませんでした", bundle: bundle))
+                            self?.reportFailure(reason, .extraction(title: String(localized: "項目を開けませんでした", bundle: bundle)))
                         }
                     }
                 }
@@ -2360,12 +2434,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { [weak self] _, _, error in
                     if let error, let self {
                         self.reportFailure(error.localizedDescription,
-                                           title: String(localized: "項目を開けませんでした", bundle: self.bundle))
+                                           .extraction(title: String(localized: "項目を開けませんでした", bundle: self.bundle)))
                     }
                 }
             } else if !NSWorkspace.shared.open(url) {
                 self.reportFailure(String(localized: "この項目を開くアプリケーションが見つからないか、起動できませんでした。", bundle: self.bundle),
-                                   title: String(localized: "項目を開けませんでした", bundle: self.bundle))
+                                   .extraction(title: String(localized: "項目を開けませんでした", bundle: self.bundle)))
             }
             self.openNext(index: index + 1, application: application)
         }
@@ -2377,6 +2451,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard let column = toggleableColumn(for: sender) else { return }
         column.isHidden.toggle()
         sender.state = column.isHidden ? .off : .on
+        NotificationCenter.default.post(name: Self.viewOptionsDidChange, object: self)
+    }
+
+    /// 名前の列は常に表示する。
+    func setColumn(_ column: ArchiveColumn, hidden: Bool) {
+        guard column != .name, let tableColumn = outlineView.tableColumn(withIdentifier: .init(column.rawValue)) else { return }
+        tableColumn.isHidden = hidden
         NotificationCenter.default.post(name: Self.viewOptionsDidChange, object: self)
     }
 
@@ -2471,8 +2552,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         outlineView.cancelClickRenameIfSelectionChanged()
-        updatePathControl()
-        updatePreviewSidebar()
+        openRefusals = nil
+        let selected = selectedNodes
+        updatePathControl(selected: selected)
+        updatePreviewSidebar(selected: selected)
         materialization?.cancel()
         quickLook.selectionDidChange()
     }
@@ -2531,7 +2614,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
         let state = captureViewState()
         sortedChildren.removeAll()
-        outlineView.reloadData()
+        reloadOutline()
         restoreViewState(state)
     }
 

@@ -98,6 +98,34 @@ nonisolated final class ArchiveViewOptionsTests: XCTestCase {
         XCTAssertEqual(panel.orderPopup.indexOfSelectedItem, 1)
     }
 
+    @MainActor func testColumnCheckboxesShowAndHideOnlyTheTargetColumns() async throws {
+        let (fixture, first, second) = try await interface()
+        let panel = ArchiveViewOptionsController(store: fixture.store, mainWindow: { first.window })
+        defer { panel.close() }
+        func isHidden(_ column: ArchiveColumn, in controller: ArchiveWindowController) throws -> Bool {
+            try XCTUnwrap(controller.outlineView.tableColumn(withIdentifier: .init(column.rawValue))).isHidden
+        }
+        for column in ArchiveColumn.allCases where column != .name {
+            let button = try XCTUnwrap(panel.columnCheckboxes[column])
+            let before = try isHidden(column, in: first), other = try isHidden(column, in: second)
+            for expected in [!before, before] {
+                button.performClick(nil)
+                XCTAssertEqual(try isHidden(column, in: first), expected, column.rawValue)
+                XCTAssertEqual(button.state, expected ? .off : .on, column.rawValue)
+                XCTAssertEqual(try isHidden(column, in: second), other, column.rawValue)
+            }
+        }
+        let changed = expectation(forNotification: ArchiveWindowController.viewOptionsDidChange, object: first)
+        changed.expectedFulfillmentCount = 2
+        first.setColumn(.name, hidden: true)
+        XCTAssertFalse(try isHidden(.name, in: first))
+        first.setColumn(.crc32, hidden: false)
+        XCTAssertEqual(panel.columnCheckboxes[.crc32]?.state, .on)
+        first.setColumn(.crc32, hidden: true)
+        XCTAssertEqual(panel.columnCheckboxes[.crc32]?.state, .off)
+        await fulfillment(of: [changed], timeout: 1)
+    }
+
     @MainActor func testRejectedRenameRestoresSortAndPanelSelection() async throws {
         let (fixture, first, _) = try await interface()
         let panel = ArchiveViewOptionsController(store: fixture.store, mainWindow: { first.window })
