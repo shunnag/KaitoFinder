@@ -14,6 +14,20 @@ nonisolated enum ArchivePath {
         text.utf8.allSatisfy { $0 < 0x80 } ? text : text.precomposedStringWithCanonicalMapping
     }
 
+    /// 親フォルダのパス。最上位の項目では空文字列を返す。
+    static func parent(of path: String) -> String { components(path).dropLast().joined(separator: "/") }
+
+    /// `parent` の中の `name` のパスを NFC で返す。空の `parent` は最上位を表す。
+    static func joined(_ parent: String, _ name: String) -> String {
+        precomposed(parent.isEmpty ? name : parent + "/" + name)
+    }
+
+    /// 最上位から親フォルダまでのパス。`path` 自身は含めない。
+    static func ancestorPaths(of path: String) -> [String] {
+        let parents = components(path).dropLast()
+        return (1..<(parents.count + 1)).map { parents.prefix($0).joined(separator: "/") }
+    }
+
     /// ASCII のみの経路では Foundation の Locale / CFString 変換を避け、非 ASCII だけ正規の case-folding と NFC を行う。
     static func posixFoldedPrecomposed(_ text: String) -> String {
         if text.utf8.allSatisfy({ $0 < 0x80 }) {
