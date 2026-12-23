@@ -445,6 +445,40 @@ nonisolated final class AppShellTidyTests: XCTestCase {
         assertMatchesFreshRendering(sheet, bundle: bundle, "force")
     }
 
+    /// 総数も項目名も変わらない「開いています…」のような表示でも、画面に出た時点ですべてを描き直す。
+    @MainActor func testUnchangedIndeterminateProgressSheetIsFullyRenderedAtReveal() throws {
+        let bundle = try LocalizationAcceptance.bundle("ja")
+        for standalone in [true, false] {
+            let label = standalone ? "単独のパネル" : "シート"
+            let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            parent.isReleasedWhenClosed = false
+            let sheet = ExtractionProgressSheet(progress: Progress(totalUnitCount: 0), detail: "photos.zip", bundle: bundle, revealDelay: .zero)
+            defer { sheet.finish(); parent.close() }
+            // 見える前の表示を外から崩し、進捗を変えずに出す。
+            sheet.statusLabel.stringValue = "status"
+            sheet.statusLabel.isHidden = false
+            sheet.detailLabel.stringValue = "detail"
+            sheet.window?.setContentSize(NSSize(width: 420, height: 300))
+            if standalone { sheet.beginStandalone() } else { sheet.begin(on: parent) }
+            XCTAssertEqual(sheet.window?.alphaValue, 1, label)
+            assertMatchesFreshRendering(sheet, bundle: bundle, label)
+        }
+    }
+
+    /// 棒の状態とアニメーションの開始は、ほかの表示に変化がなくても毎回伝え直す。開始の呼び出し自体は外から
+    /// 見えないため、同じ場所で設定する isIndeterminate で確かめる。
+    @MainActor func testProgressSheetReappliesTheIndicatorStateOnEveryRefresh() throws {
+        for total in [Int64(0), 4] {
+            let sheet = ExtractionProgressSheet(progress: Progress(totalUnitCount: total), revealDelay: .zero)
+            defer { sheet.finish() }
+            sheet.beginStandalone()
+            sheet.indicator.isIndeterminate.toggle()
+            sheet.refresh()
+            XCTAssertEqual(sheet.indicator.isIndeterminate, total == 0, "\(total)")
+        }
+    }
+
     @MainActor func testProgressSheetUpdatesPeriodicallyOnlyAfterReveal() async throws {
         let bundle = try LocalizationAcceptance.bundle("ja")
         let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),

@@ -200,13 +200,15 @@ final class ExtractionProgressSheet: NSWindowController {
         guard isPresenting, let window else { return }
         guard standalone || parentWindow != nil else { finish(); return }
         stopBlockingInput()
-        // 待っている間は定期的な更新をしない。最初に見える内容をここで合わせる。
+        // 待っている間は定期的な更新をしない。出す位置が大きさで決まるため、先に内容を合わせる。
         refresh()
         (window as? Panel)?.isRevealed = true
         window.setAccessibilityElement(true)
         window.alphaValue = 1
         if standalone { showWindow(nil) }
         else { parentWindow?.beginSheet(window); window.makeKey() }
+        // 画面に出る前の描画に頼らず、大きさとアニメーションも含めて一度すべてを描き直す。
+        refresh(force: true)
         startUpdating()
     }
 
@@ -230,8 +232,6 @@ final class ExtractionProgressSheet: NSWindowController {
         updateTask?.cancel()
         updateTask = nil
         indicator.stopAnimation(nil)
-        // 止めたアニメーションを、開き直したときの refresh() で必ず再開させる。
-        rendered = nil
         if let window {
             (window as? Panel)?.isRevealed = false
             window.alphaValue = 0
@@ -242,6 +242,7 @@ final class ExtractionProgressSheet: NSWindowController {
     }
 
     /// 前回の表示から変わったところだけを描き直す。force は変化がなくてもすべてを描き直す。
+    /// 棒の状態とアニメーションは、画面に出る前の開始に頼らないよう、変化がなくても毎回伝える。
     func refresh(force: Bool = false) {
         let next = Rendering(
             isIndeterminate: progress.totalUnitCount <= 0 || progress.isIndeterminate,
@@ -249,12 +250,12 @@ final class ExtractionProgressSheet: NSWindowController {
             completed: (progress.userInfo[.fileCompletedCountKey] as? NSNumber)?.int64Value ?? progress.completedUnitCount,
             total: (progress.userInfo[.fileTotalCountKey] as? NSNumber)?.int64Value ?? progress.totalUnitCount,
             detail: detail)
-        let previous = force ? nil : rendered
-        guard next != previous else { return }
-        rendered = next
         indicator.isIndeterminate = next.isIndeterminate
         if next.isIndeterminate { indicator.startAnimation(nil) }
         else { indicator.stopAnimation(nil) }
+        let previous = force ? nil : rendered
+        guard next != previous else { return }
+        rendered = next
         indicator.doubleValue = next.fraction
         if previous?.completed != next.completed || previous?.total != next.total {
             statusLabel.stringValue = String(localized: "\(next.completed) / \(next.total)項目", bundle: bundle)
