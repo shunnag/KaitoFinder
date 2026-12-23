@@ -857,10 +857,7 @@ nonisolated final class PerformanceProbeTests: XCTestCase {
     }
 
     @MainActor private func waitForRenameIndex(_ controller: ArchiveWindowController) async throws {
-        let deadline = ContinuousClock.now + .seconds(120)
-        while !controller.renameIndexIsReady, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        try await waitUntil(timeout: .seconds(120), "名前の索引の準備が終わること") { controller.renameIndexIsReady }
         XCTAssertTrue(controller.renameIndexIsReady)
     }
 

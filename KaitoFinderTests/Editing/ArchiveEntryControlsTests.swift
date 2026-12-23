@@ -187,13 +187,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
     @MainActor private func makeKeyWindow(_ window: NSWindow) async throws {
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-        let activationDeadline = ContinuousClock.now + .seconds(5)
-        while !NSApp.isActive, ContinuousClock.now < activationDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        guard NSApp.isActive else {
-            throw XCTSkip("テスト host が前面になれない環境では key window と入力遮断を検証できない")
-        }
+        try await requireActiveApplication("テスト host が前面になれない環境では key window と入力遮断を検証できない")
         try await waitUntil { window.isKeyWindow }
     }
 

@@ -135,7 +135,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
         XCTAssertTrue(document.session!.requiresSplitRecovery)
         document.checkDeferredIdentityWhenKey()
         // Let the actor task that used to present the bogus external-change sheet run.
-        try await Task.sleep(for: .milliseconds(150))
+        try await assertStays({ window.attachedSheet == nil }, for: .milliseconds(150))
         XCTAssertNil(window.attachedSheet)
         let controller = try XCTUnwrap(document.windowControllers.first as? ArchiveWindowController)
         let item = NSMenuItem(title: "Save As", action: #selector(ArchiveWindowController.saveArchiveAs(_:)), keyEquivalent: "")
