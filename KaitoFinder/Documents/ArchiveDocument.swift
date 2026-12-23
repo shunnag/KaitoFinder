@@ -842,9 +842,14 @@ import Synchronization
         var yieldsToNewReservations = true
         /// 編集の準備を新しい loadingTask に渡して戻る。false なら呼び出し元の Task のまま終わりまで進める。
         var preparesInBackground = true
+        /// 失敗を presentPreparationError で知らせる（DEBUG では presentedErrorObserverForTesting が先に受け取る）。false なら presentError に直接渡す。
+        var presentsAsPreparationError = true
+        /// DEBUG で、テストが差し込む編集の準備の失敗（preparationFailureForTesting）を見る。
+        var consultsPreparationFailureForTesting = true
 
         static let opening = Self(honorsCancellation: true, requiresCurrentLoading: true, preparesAllFilters: false,
-                                  loadsUntilPrepared: false, yieldsToNewReservations: false, preparesInBackground: false)
+                                  loadsUntilPrepared: false, yieldsToNewReservations: false, preparesInBackground: false,
+                                  presentsAsPreparationError: false, consultsPreparationFailureForTesting: false)
     }
 
     /// 保存前モードの表示。予約が空なら公開後の一覧を先に表示し、編集の準備は背景の Task に渡す
@@ -875,7 +880,8 @@ import Synchronization
                     }
                     let preparedFilters = options.preparesAllFilters ? configurations : []
                     guard options.preparesInBackground else {
-                        try await prepareEditing(editor, base: snapshot, tree: tree, session: session, filters: preparedFilters, isCurrent: isSameArchive)
+                        try await prepareEditing(editor, base: snapshot, tree: tree, session: session, filters: preparedFilters,
+                                                 options: options, isCurrent: isSameArchive)
                         return false
                     }
                     let previous = loadingTask
@@ -890,7 +896,8 @@ import Synchronization
                         do {
                             await previous?.value
                             guard !Task.isCancelled, isCurrent() else { return }
-                            try await prepareEditing(editor, base: snapshot, tree: tree, session: session, filters: preparedFilters, isCurrent: isCurrent)
+                            try await prepareEditing(editor, base: snapshot, tree: tree, session: session, filters: preparedFilters,
+                                                     options: options, isCurrent: isCurrent)
                         } catch {
                             finishListLoading(loading)
                             if isCurrent(), !(error is CancellationError) { presentPreparationError(error) }
@@ -910,18 +917,21 @@ import Synchronization
             try await displayPending(checksCancellation: options.honorsCancellation)
         } catch {
             finishListLoading(loading)
-            if !closed, !(options.honorsCancellation && error is CancellationError) { presentPreparationError(error) }
+            if !closed, !(options.honorsCancellation && error is CancellationError) {
+                if options.presentsAsPreparationError { presentPreparationError(error) } else { presentError(error) }
+            }
         }
         return false
     }
 
     /// 表示した木を使って、予約を受け付けるための検査と読み出しの投影を準備する。取り消されるか `isCurrent` が偽になれば、そこで終える。
     private func prepareEditing(_ editor: ArchivePendingEditor, base snapshot: (entries: [ArchiveEntry], generation: UInt64), tree: EntryNode,
-                                session: ArchiveSession, filters: Set<EntryTreeFilter.Configuration>, isCurrent: @MainActor () -> Bool) async throws {
+                                session: ArchiveSession, filters: Set<EntryTreeFilter.Configuration>, options: DeferredDisplayOptions,
+                                isCurrent: @MainActor () -> Bool) async throws {
         await session.prepareDeferredEditing()
         guard !Task.isCancelled, isCurrent() else { return }
         #if DEBUG
-        if let error = Self.preparationFailureForTesting.get() { throw error }
+        if options.consultsPreparationFailureForTesting, let error = Self.preparationFailureForTesting.get() { throw error }
         #endif
         try await installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session)
         guard !Task.isCancelled, isCurrent() else { return }
