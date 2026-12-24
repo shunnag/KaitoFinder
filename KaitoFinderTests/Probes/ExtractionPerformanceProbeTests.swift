@@ -43,8 +43,8 @@ nonisolated final class ExtractionPerformanceProbeTests: XCTestCase {
                 try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
                 let reader = try ArchiveReader.open(url: fixture.archive), progress = Progress()
                 let start = Date(), before = Self.processorTimes()
-                let result = try ExtractionService.extractResolved(reader.entries, reader: reader, to: destination,
-                    quarantine: nil, progress: progress, execution: execution)
+                let result = try ExtractionService.extractResolved(reader.entries, reader: reader, to: destination, progress: progress,
+                    request: .init(quarantine: nil, execution: execution), environment: .testing)
                 let elapsed = Date().timeIntervalSince(start), after = Self.processorTimes()
                 durations.append(elapsed)
                 XCTAssertFalse(result.cancelled)

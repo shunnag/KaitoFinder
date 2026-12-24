@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import GyoshukuKit
 import KaitoKit
 import Synchronization
 
@@ -88,12 +87,9 @@ nonisolated enum ExtractionService {
         progress.setUserInfoObject(0, forKey: .fileCompletedCountKey)
         let snapshot = try await session.extractionSnapshot(entries: selection.entries, progress: progress)
         // この同期呼出しの中で reader と全 stream の寿命が閉じる。
-        return try run(selection.entries, reader: snapshot.reader, destination: destination,
-                       quarantine: snapshot.quarantine, progress: progress,
-                       mapping: .init(scope: .archive, syntax: .init(snapshot.reader.format)),
-                       didWrite: didWrite, didProcess: didProcess,
-                       powerPolicy: session.writerOptions(session.passwordFormat ?? .zip).powerPolicy,
-            dictionarySize: session.dictionarySizeLimit)
+        return try extractResolved(selection.entries, reader: snapshot.reader, to: destination, progress: progress,
+            request: .init(quarantine: snapshot.quarantine, didWrite: didWrite, didProcess: didProcess),
+            environment: .init(session: session))
     }
 
     /// 世代の再解決と reader の取得は session 内で不可分に行う。
@@ -109,19 +105,12 @@ nonisolated enum ExtractionService {
                 promisedItem: promisedItem, readOnly: readOnly, didWrite: didWrite, didProcess: didProcess)
         }
         let snapshot = try await session.resolveForExtraction(payloads, progress: progress)
-        if readOnly {
-            for entry in snapshot.selection.entries {
-                let capability = EntryReadCapability(entry: entry, isDirectory: entry.kind == .directory,
-                                                     format: snapshot.reader.format)
-                if let reason = capability.reason { throw ExtractionFailure.refused(reason) }
-            }
-        }
+        if readOnly { try requireReadable(snapshot.selection.entries, format: snapshot.reader.format) }
         progress.beginFileCopy(to: destination)
         return try extractResolved(snapshot.selection.entries, reader: snapshot.reader, to: destination,
-            quarantine: snapshot.quarantine, progress: progress, promisedItem: promisedItem,
-            readOnly: readOnly, didWrite: didWrite, didProcess: didProcess,
-            powerPolicy: session.writerOptions(session.passwordFormat ?? .zip).powerPolicy,
-            dictionarySize: session.dictionarySizeLimit)
+            progress: progress, promisedItem: promisedItem,
+            request: .init(quarantine: snapshot.quarantine, readOnly: readOnly, didWrite: didWrite, didProcess: didProcess),
+            environment: .init(session: session))
     }
 
     @concurrent private static func extractPending(
@@ -132,31 +121,29 @@ nonisolated enum ExtractionService {
         let snapshot = try await session.resolvePendingForExtraction(payloads, progress: progress)
         defer { withExtendedLifetime(snapshot.lease) {} }
         let entries = snapshot.selection.entries
-        if readOnly {
-            for entry in entries {
-                if let reason = EntryReadCapability(entry: entry, isDirectory: entry.kind == .directory,
-                                                    format: snapshot.reader.format).reason { throw ExtractionFailure.refused(reason) }
-            }
-        }
+        if readOnly { try requireReadable(entries, format: snapshot.reader.format) }
         progress.beginFileCopy(to: destination)
         if let promisedItem {
             guard payloads.contains(promisedItem), destination.isFileURL else { throw ArchiveEntryPayload.staleSelection }
         }
-        return try extractResolved(entries, reader: snapshot.reader, to: destination, quarantine: snapshot.quarantine,
-            progress: progress, promisedItem: promisedItem, readOnly: readOnly, didWrite: didWrite,
-            didProcess: didProcess, sources: snapshot.snapshot.sources,
-            powerPolicy: session.writerOptions(session.passwordFormat ?? .zip).powerPolicy,
-            dictionarySize: session.dictionarySizeLimit)
+        return try extractResolved(entries, reader: snapshot.reader, to: destination, progress: progress, promisedItem: promisedItem,
+            request: .init(quarantine: snapshot.quarantine, readOnly: readOnly, didWrite: didWrite, didProcess: didProcess,
+                           sources: snapshot.snapshot.sources),
+            environment: .init(session: session))
     }
 
+    /// 読み取り専用の書き出しでは、読めない項目を含む選択を、出力を作る前に断る。
+    private static func requireReadable(_ entries: [ArchiveEntry], format: ArchiveFormat) throws {
+        for entry in entries {
+            let capability = EntryReadCapability(entry: entry, isDirectory: entry.kind == .directory, format: format)
+            if let reason = capability.reason { throw ExtractionFailure.refused(reason) }
+        }
+    }
+
+    /// 解決済みの entry を、与えられた reader で展開する。promise の行では、範囲をその行の部分木か一つの file に絞る。
     static func extractResolved(
-        _ entries: [ArchiveEntry], reader: ArchiveReader, to destination: URL, quarantine: Data?,
-        progress: Progress, promisedItem: ArchiveEntryPayload? = nil, readOnly: Bool = false,
-        didWrite: (@Sendable (Int) -> Void)? = nil, didProcess: (@Sendable (Int) -> Void)? = nil,
-        sources: ArchivePendingReadSnapshot.Sources? = nil,
-        execution: ExtractionExecution = .automatic,
-        powerPolicy: CompressionPowerPolicy = .reduceInLowPowerMode,
-        dictionarySize: UInt64 = ArchivePreferencesStore.effectiveDictionarySize()
+        _ entries: [ArchiveEntry], reader: ArchiveReader, to destination: URL, progress: Progress,
+        promisedItem: ArchiveEntryPayload? = nil, request: ExtractionRequest, environment: ExtractionEnvironment
     ) throws -> ExtractionResult {
         let syntax = ExtractionPath.NameSyntax(reader.format)
         let root: URL, scope: OutputMapping.Scope
@@ -165,7 +152,7 @@ nonisolated enum ExtractionService {
         defer { if let unpublishedDirectory { _ = rmdir(unpublishedDirectory.path) } }
         if let item = promisedItem {
             guard destination.isFileURL else { throw ExtractionFailure.refused(String(localized: "出力先はfile URLが必要です。")) }
-            let parent = try ExtractionDestination(url: destination.deletingLastPathComponent(), quarantine: quarantine, nameSyntax: syntax)
+            let parent = try ExtractionDestination(url: destination.deletingLastPathComponent(), quarantine: request.quarantine, nameSyntax: syntax)
             let leaf = [destination.lastPathComponent]
             try parent.validate(leaf)
             if item.isDirectory {
@@ -177,11 +164,11 @@ nonisolated enum ExtractionService {
                 if item.entryIndex == nil { virtualRootParent = parent }
             } else { root = destination.deletingLastPathComponent(); scope = .file(leaf) }
         } else { root = destination; scope = .archive }
-        let mapping = OutputMapping(scope: scope, syntax: syntax)
-        let result = try run(entries, reader: reader, destination: root, quarantine: quarantine,
-            progress: progress, mapping: mapping, readOnly: readOnly, didWrite: didWrite,
-            didProcess: didProcess, sources: sources, execution: execution, powerPolicy: powerPolicy,
-            dictionarySize: dictionarySize)
+        var mappedRequest = request
+        mappedRequest.mapping = OutputMapping(scope: scope, syntax: syntax)
+        let result = try ParallelDecodeMemoryBudget.$active.withValue(FinderArchiveLimits.decodeMemory) {
+            try run(entries, reader: reader, destination: root, progress: progress, request: mappedRequest, environment: environment)
+        }
         if let virtualRootParent {
             // /var と /private/var を混在させず、親と同じ実パスで root を仕上げる。
             try virtualRootParent.finishSynthesizedDirectory(virtualRootParent.url([destination.lastPathComponent]))
@@ -207,44 +194,26 @@ nonisolated enum ExtractionService {
         }
     }
 
+    /// 復号のメモリ予算（ParallelDecodeMemoryBudget）を設定した中で呼ぶ。
     private static func run(
-        _ entries: [ArchiveEntry], reader: ArchiveReader, destination: URL,
-        quarantine: Data?, progress: Progress, mapping: OutputMapping,
-        readOnly: Bool = false, didWrite: (@Sendable (Int) -> Void)? = nil, didProcess: (@Sendable (Int) -> Void)?,
-        sources: ArchivePendingReadSnapshot.Sources? = nil,
-        execution: ExtractionExecution = .automatic,
-        powerPolicy: CompressionPowerPolicy = .reduceInLowPowerMode,
-        dictionarySize: UInt64
+        _ entries: [ArchiveEntry], reader: ArchiveReader, destination: URL, progress: Progress,
+        request: ExtractionRequest, environment: ExtractionEnvironment
     ) throws -> ExtractionResult {
+        let mapping = request.mapping, sources = request.sources
         let budget = ExtractionOutputBudget(archiveLimit: reader.maximumTotalOutputSize)
-        return try ParallelDecodeMemoryBudget.$active.withValue(FinderArchiveLimits.decodeMemory) {
-            try runWithBudget(entries, reader: reader, destination: destination, quarantine: quarantine,
-                progress: progress, mapping: mapping, readOnly: readOnly, didWrite: didWrite, didProcess: didProcess,
-                sources: sources, execution: execution, powerPolicy: powerPolicy, dictionarySize: dictionarySize, budget: budget)
-        }
-    }
-
-    private static func runWithBudget(
-        _ entries: [ArchiveEntry], reader: ArchiveReader, destination: URL, quarantine: Data?, progress: Progress,
-        mapping: OutputMapping, readOnly: Bool, didWrite: (@Sendable (Int) -> Void)?, didProcess: (@Sendable (Int) -> Void)?,
-        sources: ArchivePendingReadSnapshot.Sources?, execution: ExtractionExecution, powerPolicy: CompressionPowerPolicy,
-        dictionarySize: UInt64, budget: ExtractionOutputBudget
-    ) throws -> ExtractionResult {
         let counter = ExtractionProgress(entries: entries, progress: progress)
         let position = Mutex(0)
-        let output = try ExtractionDestination(url: destination, quarantine: quarantine, readOnly: readOnly, nameSyntax: mapping.syntax, budget: budget) { count in
-            counter.wrote(count, at: position.withLock { $0 })
-            didWrite?(count)
+        let output = try ExtractionDestination(url: destination, request: request, budget: budget, counter: counter) {
+            position.withLock { $0 }
         }
         if !progress.isCancelled && !Task.isCancelled {
             do { try output.preflight(entries, mapping: mapping, checkCancellation: checkCancellation) }
             catch is CancellationError { return ExtractionResult(written: [], failures: [], cancelled: true) }
         }
-        let workerCount = execution.workerCount(entries: entries, hasSources: sources != nil, powerPolicy: powerPolicy,
-                                                dictionarySize: dictionarySize)
-        let parallel = workerCount > 1 ? try? ParallelExtraction(reader: reader, destination: destination,
-            quarantine: quarantine, readOnly: readOnly, nameSyntax: mapping.syntax, count: workerCount, budget: budget, counter: counter,
-            didWrite: didWrite, didProcess: didProcess) : nil
+        let workerCount = request.execution.workerCount(entries: entries, hasSources: sources != nil, powerPolicy: environment.powerPolicy,
+                                                        dictionarySize: environment.dictionarySize)
+        let parallel = workerCount > 1 ? try? ParallelExtraction(reader: reader, destination: destination, count: workerCount,
+            request: request, budget: budget, counter: counter) : nil
         let orderedFiles = parallel == nil ? Set<Int>() : ParallelExtraction.orderedFiles(entries, mapping: mapping)
         var planned: [ParallelExtraction.File] = []
         var buffer = [UInt8](repeating: 0, count: streamBufferSize)
@@ -328,7 +297,7 @@ nonisolated enum ExtractionService {
                                              reason: ArchiveErrorText.describe(error)))
             }
             counter.finishedEntry(at: offset)
-            didProcess?(entry.index)
+            request.didProcess?(entry.index)
         }
         if let parallel {
             buffer = []

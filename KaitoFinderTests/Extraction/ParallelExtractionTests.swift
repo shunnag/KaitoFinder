@@ -6,6 +6,13 @@ import Synchronization
 import XCTest
 @testable import KaitoFinder
 
+nonisolated extension ExtractionEnvironment {
+    /// 文書を開かずに展開するテストの条件。電力の方針は初期値、辞書上限は保存された設定に従う。
+    static var testing: Self {
+        .init(powerPolicy: .reduceInLowPowerMode, dictionarySize: ArchivePreferencesStore.effectiveDictionarySize())
+    }
+}
+
 nonisolated final class ParallelExtractionTests: XCTestCase {
     private struct Node: Equatable {
         let mode: mode_t
@@ -52,9 +59,10 @@ nonisolated final class ParallelExtractionTests: XCTestCase {
             let reader = try ArchiveReader.open(url: fixture.archive)
             let progress = Progress(), processed = Mutex<[Int]>([]), bytes = Mutex(0)
             let result = try ExtractionService.extractResolved(selected ?? reader.entries, reader: reader,
-                to: destination, quarantine: quarantine, progress: progress, promisedItem: promisedItem,
-                readOnly: readOnly, didWrite: { count in bytes.withLock { $0 += count } },
-                didProcess: { index in processed.withLock { $0.append(index) } }, execution: execution)
+                to: destination, progress: progress, promisedItem: promisedItem,
+                request: .init(quarantine: quarantine, readOnly: readOnly, didWrite: { count in bytes.withLock { $0 += count } },
+                               didProcess: { index in processed.withLock { $0.append(index) } }, execution: execution),
+                environment: .testing)
             XCTAssertEqual(progress.completedUnitCount, progress.totalUnitCount)
             XCTAssertEqual(progress.userInfo[.fileCompletedCountKey] as? Int, (selected ?? reader.entries).count)
             XCTAssertEqual(processed.withLock { $0.sorted() }, (selected ?? reader.entries).map(\.index))
@@ -206,11 +214,12 @@ nonisolated final class ParallelExtractionTests: XCTestCase {
         defer { for gate in gates { gate.release() } }
         let task = Task.detached {
             let reader = try ArchiveReader.open(url: archive)
-            return try ExtractionService.extractResolved(reader.entries, reader: reader, to: root, quarantine: nil,
-                progress: Progress(), didWrite: { _ in
+            return try ExtractionService.extractResolved(reader.entries, reader: reader, to: root, progress: Progress(),
+                request: .init(quarantine: nil, didWrite: { _ in
                     let index = writes.withLock { value in defer { value += 1 }; return value }
                     if index < gates.count { gates[index].pauseOnce() }
-                }, didProcess: { index in processed.withLock { $0.append(index) } }, execution: .parallel(workers: 4))
+                }, didProcess: { index in processed.withLock { $0.append(index) } }, execution: .parallel(workers: 4)),
+                environment: .testing)
         }
         try await scenarioWait { gates.allSatisfy(\.isEntered) }
         XCTAssertTrue(processed.withLock { $0.isEmpty })
@@ -228,9 +237,10 @@ nonisolated final class ParallelExtractionTests: XCTestCase {
         let root = fixture.root.appendingPathComponent("out")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         let reader = try ArchiveReader.open(url: fixture.archive), processed = Mutex<[Int]>([])
-        let result = try ExtractionService.extractResolved(reader.entries, reader: reader, to: root, quarantine: nil,
-            progress: Progress(), didProcess: { index in processed.withLock { $0.append(index) } },
-            sources: .init(base: [], positions: [:], additions: [:]), execution: .parallel(workers: 4))
+        let result = try ExtractionService.extractResolved(reader.entries, reader: reader, to: root, progress: Progress(),
+            request: .init(quarantine: nil, didProcess: { index in processed.withLock { $0.append(index) } },
+                           sources: .init(base: [], positions: [:], additions: [:]), execution: .parallel(workers: 4)),
+            environment: .testing)
         XCTAssertTrue(result.failures.isEmpty)
         XCTAssertEqual(processed.withLock { $0 }, reader.entries.map(\.index))
     }
@@ -348,11 +358,11 @@ nonisolated final class ParallelExtractionTests: XCTestCase {
         defer { for gate in gates { gate.release() } }
         let task = Task.detached {
             let reader = try ArchiveReader.open(url: archive)
-            return try ExtractionService.extractResolved(reader.entries, reader: reader, to: root, quarantine: nil,
-                progress: progress, didWrite: { _ in
+            return try ExtractionService.extractResolved(reader.entries, reader: reader, to: root, progress: progress,
+                request: .init(quarantine: nil, didWrite: { _ in
                     let index = writes.withLock { value in defer { value += 1 }; return value }
                     if index < gates.count { gates[index].pauseOnce() }
-                }, execution: .parallel(workers: 4))
+                }, execution: .parallel(workers: 4)), environment: .testing)
         }
         try await scenarioWait { gates.allSatisfy(\.isEntered) }
         XCTAssertEqual(progress.userInfo[.fileCompletedCountKey] as? Int, 21)
