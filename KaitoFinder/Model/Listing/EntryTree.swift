@@ -259,8 +259,8 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
 /// 表示する子だけを選ぶ。元の node と children は削除・改名・取り出しで共有する。
 nonisolated struct EntryTreeFilter: Sendable {
     struct Configuration: Sendable, Hashable {
-        let query: String
-        let showsHiddenFiles: Bool
+        var query: String
+        var showsHiddenFiles: Bool
     }
     let root: EntryNode
     let configuration: Configuration

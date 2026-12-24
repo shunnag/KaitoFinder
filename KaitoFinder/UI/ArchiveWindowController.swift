@@ -14,8 +14,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     private let bundle: Bundle
     private let preferencesStore: ArchivePreferencesStore
-    private var showsHiddenFiles: Bool
-    private var requestedShowsHiddenFiles: Bool
+    /// 一覧に反映済みの検索語と表示範囲。絞り込みを組み立てる間は requestedFilter に遅れる。
+    private var appliedFilter: EntryTreeFilter.Configuration
+    /// 検索欄と設定が求めている検索語と表示範囲。
+    private var requestedFilter: EntryTreeFilter.Configuration
+    private var hasPendingFilterChange: Bool { appliedFilter != requestedFilter }
+    private var showsHiddenFiles: Bool { appliedFilter.showsHiddenFiles }
+    private var requestedShowsHiddenFiles: Bool { requestedFilter.showsHiddenFiles }
+    var filterQuery: String { appliedFilter.query }
+    var requestedFilterQuery: String { requestedFilter.query }
+    var filterConfiguration: EntryTreeFilter.Configuration { requestedFilter }
     private var keepsFoldersOnTop: Bool
     private var folderOpening: ArchivePreferences.FolderOpening
     private var listIconSize: ArchivePreferences.ListIconSize
@@ -89,10 +97,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
     private var openRefusals: OpenRefusals?
     private(set) var thumbnailProvider: ArchiveThumbnailProvider?
-    private(set) var filterQuery = ""
-    private(set) var requestedFilterQuery = ""
     private var entryFilter: EntryTreeFilter?
-    var filterConfiguration: EntryTreeFilter.Configuration { .init(query: requestedFilterQuery, showsHiddenFiles: requestedShowsHiddenFiles) }
     nonisolated static let asyncFilterThreshold = 20_000
     /// 完成した絞り込みを保留しているあいだ、適用できるかを確かめ直す間隔。
     private nonisolated static let filterHoldPollInterval: Duration = .milliseconds(100)
@@ -174,8 +179,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         formatter = ArchiveEntryFormatter(bundle: bundle, kindResolver: kindResolver)
         previewSidebar = ArchivePreviewSidebar(bundle: bundle, kindResolver: kindResolver)
         previewSplitItem = NSSplitViewItem(viewController: previewSidebar)
-        showsHiddenFiles = preferencesStore.preferences.showsHiddenFiles
-        requestedShowsHiddenFiles = preferencesStore.preferences.showsHiddenFiles
+        let filter = EntryTreeFilter.Configuration(query: "", showsHiddenFiles: preferencesStore.preferences.showsHiddenFiles)
+        appliedFilter = filter
+        requestedFilter = filter
         keepsFoldersOnTop = preferencesStore.preferences.keepsFoldersOnTop
         lockedPlaceholder = ArchiveLockedPlaceholderView(bundle: bundle)
         listLoading = ArchiveListLoadingIndicator(bundle: bundle)
@@ -622,7 +628,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             if filterQuery.isEmpty { unfilteredViewState = state }
             if !requestedFilterQuery.isEmpty { state.collapsedPaths.removeAll() }
         }
-        showsHiddenFiles = requestedShowsHiddenFiles
+        // 検索語は、一覧を入れ替えるときに reloadFilteredEntries が反映する。
+        appliedFilter.showsHiddenFiles = requestedFilter.showsHiddenFiles
         thumbnailProvider?.cancelAll()
         thumbnailProvider = nil
         outlineView.cancelRenaming()
@@ -1093,7 +1100,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
         if visibilityChanged {
             closePreview()
-            requestedShowsHiddenFiles = preferences.showsHiddenFiles
+            requestedFilter.showsHiddenFiles = preferences.showsHiddenFiles
             cancelFilterWork()
             requestFilter(reason: requestedFilterQuery == filterQuery ? .hiddenFiles : .query)
         }
@@ -1103,10 +1110,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard query != requestedFilterQuery else { return }
         // 未確定の不正な名前を reload で捨てない。ソートと同じ確定規則を使う。
         guard outlineView.commitRenaming() else { searchField.stringValue = requestedFilterQuery; return }
-        requestedFilterQuery = query
+        requestedFilter.query = query
         searchField.stringValue = query
         cancelFilterWork()
-        guard query != filterQuery || requestedShowsHiddenFiles != showsHiddenFiles else { return }
+        guard hasPendingFilterChange else { return }
         requestFilter(reason: .query)
     }
 
@@ -1199,7 +1206,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             restored.collapsedPaths.removeAll()
             if configuration.query.isEmpty { unfilteredViewState = nil }
         }
-        showsHiddenFiles = configuration.showsHiddenFiles
+        appliedFilter.showsHiddenFiles = configuration.showsHiddenFiles
         resolveCurrentFolder()
         closePreview()
         reloadFilteredEntries(restoring: restored, expandsMatches: reason == .query, prepared: filter, applying: configuration.query)
@@ -1209,7 +1216,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                                        prepared: EntryTreeFilter? = nil, collapsesExistingItems: Bool = true, applying query: String? = nil) {
         // 古い子一覧で先に閉じ、展開済みの全行を reload しない。
         if collapsesExistingItems { outlineView.collapseItem(nil, collapseChildren: true) }
-        if let query { filterQuery = query }
+        if let query { appliedFilter.query = query }
         displayedRoot = filterQuery.isEmpty ? currentFolder : root
         var retired = entryFilter
         entryFilter = prepared ?? EntryTreeFilter(root: root, query: filterQuery, showsHiddenFiles: showsHiddenFiles)
