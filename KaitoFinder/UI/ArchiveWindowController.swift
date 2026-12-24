@@ -1580,61 +1580,38 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         originalState.selectedPaths = Set(nodes.map(\.path))
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        let sheet = ExtractionProgressSheet(progress: progress, title: ArchiveProgressOperation.moving.title(bundle: bundle),
-            detail: nodes.count == 1 ? nodes[0].name : "", bundle: bundle)
-        editProgressSheet = sheet
-        sheet.begin(on: window)
-        extractionTask = Task { [weak self] in
-            let visibility = Self.resumeProgressAfterConflicts(sheet, on: window)
-            defer {
-                visibility.cancel()
-                sheet.finish()
-                self?.editProgressSheet = nil
-                self?.clearOperation()
+        operation.run(title: ArchiveProgressOperation.moving.title(bundle: bundle), detail: nodes.count == 1 ? nodes[0].name : "",
+                      on: window, resumesAfterConflicts: true) { [weak self, originalState] progress in
+            guard let resolver = self?.conflictResolver(on: window, session: session) else { throw CancellationError() }
+            let result = try await document.move(nodes, to: folder, progress: progress,
+                resolveConflict: resolver)
+            if result.published, let self {
+                let depth = ArchivePath.components(folder).count + 1
+                let renamed = Set(result.renamedPaths.map { ArchivePath.components($0).prefix(depth).joined(separator: "/") })
+                let moved = nodes.filter { node in
+                    let leaf = ArchivePath.components(node.path).last ?? ""
+                    let path = folder.isEmpty ? leaf : folder + "/" + leaf
+                    return renamed.contains(path)
+                }
+                self.followCurrentFolder(from: originalFolderPath, moves: moved.map {
+                    ($0.path, (folder.isEmpty ? $0.name : folder + "/" + $0.name).precomposedStringWithCanonicalMapping)
+                })
+                var state = self.viewStateAfterMoving(originalState, nodes: moved, to: folder)
+                let parts = ArchivePath.components(folder)
+                for count in 1..<(parts.count + 1) { state.expandedPaths.insert(parts.prefix(count).joined(separator: "/")) }
+                if let unfiltered = self.unfilteredViewState {
+                    self.unfilteredViewState = self.viewStateAfterMoving(unfiltered, nodes: moved, to: folder)
+                }
+                // 親の名前だけが検索に一致していた場合も、移動した項目を選択できるようにする。
+                if (!self.filterQuery.isEmpty &&
+                    state.resolve(in: self.root).selected.contains(where: { self.entryFilter?.contains($0) == false }))
+                    || self.requestedFilterQuery != self.filterQuery {
+                    self.setFilterQuery("")
+                }
+                self.restoreViewState(state)
             }
-            do {
-                guard let resolver = self?.conflictResolver(on: window, session: session, sheet: sheet) else { throw CancellationError() }
-                let result = try await document.move(nodes, to: folder, progress: progress,
-                    resolveConflict: resolver)
-                if result.published, let self {
-                    let depth = ArchivePath.components(folder).count + 1
-                    let renamed = Set(result.renamedPaths.map { ArchivePath.components($0).prefix(depth).joined(separator: "/") })
-                    let moved = nodes.filter { node in
-                        let leaf = ArchivePath.components(node.path).last ?? ""
-                        let path = folder.isEmpty ? leaf : folder + "/" + leaf
-                        return renamed.contains(path)
-                    }
-                    self.followCurrentFolder(from: originalFolderPath, moves: moved.map {
-                        ($0.path, (folder.isEmpty ? $0.name : folder + "/" + $0.name).precomposedStringWithCanonicalMapping)
-                    })
-                    var state = self.viewStateAfterMoving(originalState, nodes: moved, to: folder)
-                    let parts = ArchivePath.components(folder)
-                    for count in 1..<(parts.count + 1) { state.expandedPaths.insert(parts.prefix(count).joined(separator: "/")) }
-                    if let unfiltered = self.unfilteredViewState {
-                        self.unfilteredViewState = self.viewStateAfterMoving(unfiltered, nodes: moved, to: folder)
-                    }
-                    // 親の名前だけが検索に一致していた場合も、移動した項目を選択できるようにする。
-                    if (!self.filterQuery.isEmpty &&
-                        state.resolve(in: self.root).selected.contains(where: { self.entryFilter?.contains($0) == false }))
-                        || self.requestedFilterQuery != self.filterQuery {
-                        self.setFilterQuery("")
-                    }
-                    self.restoreViewState(state)
-                }
-                if let reason = result.reloadFailure {
-                    sheet.finish()
-                    self?.reportFailure(reason, .edit(published: true))
-                }
-            } catch {
-                sheet.finish()
-                if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportFailure(self.editFailureReason(error), .edit())
-                }
-            }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+            return .reloadFailure(result.reloadFailure, .edit(published: true))
+        } onFailure: { [weak self] in self?.reportEditFailure($0) }
         return true
     }
 
@@ -1914,7 +1891,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         editProgressSheet = sheet
         sheet.begin(on: window)
         extractionTask = Task { [weak self] in
-            let visibility = Self.resumeProgressAfterConflicts(sheet, on: window)
+            let visibility = ArchiveWindowOperation.resumeAfterConflicts(sheet, on: window)
             defer {
                 withExtendedLifetime(incoming) {}
                 visibility.cancel()
@@ -1926,7 +1903,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 let sources: [URL]
                 if let incoming { sources = try await incoming.receive(progress: progress, format: session.reservationFormat) }
                 else { sources = urls }
-                guard let resolver = self?.conflictResolver(on: window, session: session, sheet: sheet,
+                guard let resolver = self?.conflictResolver(on: window, session: session,
                                                           incoming: incoming, incomingLocation: incomingLocation) else { throw CancellationError() }
                 let result = try await document.append(urls: sources, to: folder, progress: progress,
                     resolveConflict: resolver)
@@ -1946,12 +1923,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         extractionCancellation = watchCancellation(progress, task: extractionTask)
     }
 
-    private func conflictResolver(on window: NSWindow, session: ArchiveSession, sheet: ExtractionProgressSheet,
+    private func conflictResolver(on window: NSWindow, session: ArchiveSession,
                                   incoming: ArchiveIncomingFiles? = nil,
                                   incomingLocation: String? = nil) -> ArchiveImportConflict.Resolver {
         { [weak self] conflict in
             guard let self else { throw CancellationError() }
-            sheet.finish()
+            self.editProgressSheet?.finish()
             func location(_ item: ArchiveConflictItem) -> String? {
                 guard case .file(let url) = item.source, let path = incoming?.originalPath(for: url) else { return nil }
                 return incomingLocation.map { $0 + "/" + path } ?? path
@@ -1959,22 +1936,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return try await self.conflictPresenter.response(to: conflict, on: window, session: session,
                 existingLocation: location(conflict.existing), incomingLocation: location(conflict.incoming),
                 canUndo: (self.document as? ArchiveDocument)?.canUndoNextMutation ?? false, bundle: self.bundle)
-        }
-    }
-
-    /// 衝突の確認シートが閉じ、進捗シートを出し直せるかを確かめる間隔。
-    private nonisolated static let conflictSheetPollInterval: Duration = .milliseconds(80)
-
-    private static func resumeProgressAfterConflicts(_ sheet: ExtractionProgressSheet, on window: NSWindow) -> Task<Void, Never> {
-        Task {
-            // 件数は全回答の後に確定する。複数の確認シートの間で進捗を点滅させない。
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: Self.conflictSheetPollInterval) } catch { return }
-                if sheet.progress.totalUnitCount > 0, window.attachedSheet == nil || window.attachedSheet === sheet.window {
-                    if sheet.window?.sheetParent == nil, !sheet.progress.isCancelled { sheet.begin(on: window) }
-                    return
-                }
-            }
         }
     }
 

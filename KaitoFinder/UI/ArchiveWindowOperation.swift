@@ -31,7 +31,8 @@ final class ArchiveWindowOperation {
     }
 
     /// 進捗シートを出して `body` を始める。`onFailure` には、取消し以外の失敗だけを渡す。
-    func run(title: String, detail: String = "", on window: NSWindow,
+    /// `resumesAfterConflicts` なら、衝突の確認のために閉じた進捗シートを、すべての回答の後に出し直す。
+    func run(title: String, detail: String = "", on window: NSWindow, resumesAfterConflicts: Bool = false,
              body: @escaping @MainActor (Progress) async throws -> Outcome,
              onFailure: @escaping @MainActor (any Error) -> Void) {
         let progress = Progress(totalUnitCount: 0)
@@ -41,8 +42,10 @@ final class ArchiveWindowOperation {
         sheet.begin(on: window)
         // 操作が終わるまでは自身を保持し、ウインドウが先に閉じても進捗シートを残さない。
         let task = Task { [self] in
+            let visibility = resumesAfterConflicts ? Self.resumeAfterConflicts(sheet, on: window) : nil
             var followUp: (@MainActor () -> Void)?
             defer {
+                visibility?.cancel()
                 self.sheet?.finish()
                 clear()
                 if !Task.isCancelled { followUp?() }
@@ -62,6 +65,22 @@ final class ArchiveWindowOperation {
         }
         self.task = task
         cancellation = ArchiveProgressCancellation(progress: progress) { _ in task.cancel() }
+    }
+
+    /// 衝突の確認シートが閉じ、進捗シートを出し直せるかを確かめる間隔。
+    private nonisolated static let conflictSheetPollInterval: Duration = .milliseconds(80)
+
+    static func resumeAfterConflicts(_ sheet: ExtractionProgressSheet, on window: NSWindow) -> Task<Void, Never> {
+        Task {
+            // 件数は全回答の後に確定する。複数の確認シートの間で進捗を点滅させない。
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: Self.conflictSheetPollInterval) } catch { return }
+                if sheet.progress.totalUnitCount > 0, window.attachedSheet == nil || window.attachedSheet === sheet.window {
+                    if sheet.window?.sheetParent == nil, !sheet.progress.isCancelled { sheet.begin(on: window) }
+                    return
+                }
+            }
+        }
     }
 
     /// 取消しの監視・進捗・進捗シート・Task を外し、次の操作を始められるようにする。
