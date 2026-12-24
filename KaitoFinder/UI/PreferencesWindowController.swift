@@ -76,12 +76,8 @@ struct PreferencesDisplay {
     var tarBzip2LevelLabel: String { String(preferences.tarBzip2Level) }
 
     var initialCompressionTabIndex: Int {
-        switch preferences.defaultFormat {
-        case .zip: 0
-        case .sevenZip: 1
-        case .lha: 3
-        default: 2
-        }
+        let tab = PreferencesViewModel.CompressionTab(for: preferences.defaultFormat)
+        return PreferencesViewModel.CompressionTab.allCases.firstIndex(of: tab)!
     }
 
     func compressionDefaultsAreCurrent(for tab: PreferencesViewModel.CompressionTab) -> Bool {
@@ -114,9 +110,21 @@ struct PreferencesDisplay {
 
 /// 画面を出さずに、各コントロールの選択と即時保存を検証できる。
 @dynamicMemberLookup final class PreferencesViewModel {
+    /// 圧縮ペインの内部タブ。並びと識別子は、この case の順と rawValue で決まる。
     enum CompressionTab: String, CaseIterable {
         case zip, sevenZip, tar, lha
 
+        /// `format` の設定があるタブ。専用のタブがない形式は tar にまとめる。
+        init(for format: GyoshukuKit.ArchiveFormat) {
+            switch format {
+            case .zip: self = .zip
+            case .sevenZip: self = .sevenZip
+            case .lha: self = .lha
+            default: self = .tar
+            }
+        }
+
+        /// 形式名は、すべての言語で同じ表記を使う。
         var title: String {
             switch self {
             case .zip: "ZIP"
@@ -304,6 +312,24 @@ struct PreferencesDisplay {
     func changeRevealsExtractedItemsInFinder(to enabled: Bool) { store.preferences.revealsExtractedItemsInFinder = enabled }
 }
 
+/// 設定ウインドウの寸法。
+private enum PreferencesLayout {
+    /// ペインの内容と四辺の間隔。
+    static let paneInset: CGFloat = 24
+    /// ペインの寸法のうち、両側の間隔の合計。
+    static let panePadding = 2 * paneInset
+    /// スクロールするペインの高さの上限。
+    static let maximumPaneHeight: CGFloat = 698
+    /// 内容がこの高さを超えるペインでは、共通幅の計測に legacy のスクロールバーの幅を含める。
+    static let scrollerReservationHeight: CGFloat = 650
+    /// 画面を取得できないときに仮定する、表示領域の高さ。
+    static let fallbackVisibleHeight: CGFloat = 838
+    /// ウインドウを取得できないときに仮定する、タイトルバーの高さ。
+    static let fallbackTitlebarHeight: CGFloat = 38
+    /// 画面の高さに合わせて縮めるときに、上下に残す余白の合計。
+    static let screenMargin: CGFloat = 40
+}
+
 private final class PreferencesScrollDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
@@ -316,7 +342,7 @@ private final class PreferencesScrollView: NSScrollView {
         super.tile()
         let width = hasVerticalScroller && scrollerStyle == .legacy
             ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
-        documentTrailingConstraint?.constant = -24 + width
+        documentTrailingConstraint?.constant = -PreferencesLayout.paneInset + width
     }
 }
 
@@ -394,8 +420,9 @@ final class PreferencesTabViewController: NSTabViewController {
         finishPendingFades()
     }
 
-    func applyCompressionLayout(shrinking: Bool, _ apply: @escaping () -> Void) {
-        if shrinking && animatesSelection && selectedTabViewItemIndex == 1 {
+    /// `index` のペインを表示している間の縮小は、伸縮が終わるまで保留する。ほかの変更はすぐに反映する。
+    func applyLayout(shrinking: Bool, whenSelected index: Int, _ apply: @escaping () -> Void) {
+        if shrinking && animatesSelection && selectedTabViewItemIndex == index {
             pendingShrinkCommit = (resizeGeneration + 1, apply)
         } else {
             apply()
@@ -516,6 +543,26 @@ final class PreferencesTabViewController: NSTabViewController {
 final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     nonisolated static let frameAutosaveName = "Preferences"
 
+    /// ツールバーで切り替えるペイン。シンボル名を識別子にも使う。
+    private enum Pane: String {
+        case general = "gearshape", compression = "archivebox", extraction = "tray.and.arrow.down"
+        case performance = "speedometer", updates = "arrow.triangle.2.circlepath"
+
+        var symbol: String { rawValue }
+        var identifier: String { "preferences." + rawValue }
+        var sectionsIdentifier: String { "preferences.sections." + rawValue }
+
+        func title(bundle: Bundle) -> String {
+            switch self {
+            case .general: String(localized: "一般", bundle: bundle)
+            case .compression: String(localized: "圧縮", bundle: bundle)
+            case .extraction: String(localized: "展開", bundle: bundle)
+            case .performance: String(localized: "パフォーマンス", bundle: bundle)
+            case .updates: String(localized: "アップデート", bundle: bundle)
+            }
+        }
+    }
+
     let viewModel: PreferencesViewModel
     private let bundle: Bundle
     private let softwareUpdater: any SoftwareUpdating
@@ -535,6 +582,9 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     // 最初のitem追加時もcontentRectが負にならない寸法を渡す。
     let compressionTabView = NSTabView(frame: NSRect(x: 0, y: 0, width: 600, height: 240))
     private(set) var compressionResetButtons: [PreferencesViewModel.CompressionTab: NSButton] = [:]
+    /// `tabController` での圧縮ペインの番号。ペインを加えるまでは nil。
+    private var compressionPaneIndex: Int?
+    private var showsCompressionPane: Bool { tabController.selectedTabViewItemIndex == compressionPaneIndex }
     private var compressionPaneHeights: [CGFloat] = []
     private var compressionTabHeight: NSLayoutConstraint?
     private var compressionBorderHeight: CGFloat = 0
@@ -645,7 +695,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         additionNote.preferredMaxLayoutWidth = 360
         additionNote.textColor = .secondaryLabelColor
         additionNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        addTab(title: String(localized: "一般", bundle: bundle), symbol: "gearshape", sections: [
+        addTab(.general, sections: [
             group(rows: [
                 row(String(localized: "新規アーカイブのデフォルトフォーマット:", bundle: bundle), control: defaultFormatPopup),
                 row(String(localized: "アーカイブを開くとき:", bundle: bundle), control: openingBehaviorPopup),
@@ -680,44 +730,12 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         reserveDescription(lhaMethodDescription, texts: CompressionCapability.methods(for: .lha).map {
             CompressionOptionHelp.lha($0, bundle: bundle)
         })
-        let tarNote = secondaryNote(String(localized: "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。", bundle: bundle))
-        // 内部タブの形式名は、すべての言語で同じ表記を使う。
-        let compressionTabs = configureCompressionTabs(panes: [
-            ("zip", "ZIP", [group(rows: [
-                row(String(localized: "圧縮方式:", bundle: bundle), control: zipMethodPopup),
-                [zipMethodDescription, NSGridCell.emptyContentView],
-                row(String(localized: "圧縮レベル:", bundle: bundle), control: levelControl(zipLevelSlider, label: zipLevelLabel)),
-                checkboxRow(zipSkipsCompressedTypesCheckbox)
-            ], spanningRows: [1, 3]), zipCompatibilityNote]),
-            ("sevenZip", "7z", [group(rows: [
-                row(String(localized: "圧縮方式:", bundle: bundle), control: sevenZipMethodPopup),
-                [sevenZipMethodDescription, NSGridCell.emptyContentView],
-                row(String(localized: "圧縮レベル:", bundle: bundle), control: sevenZipLevelPopup),
-                checkboxRow(sevenZipSolidCheckbox),
-                row(String(localized: "フィルタ:", bundle: bundle), control: sevenZipFilterPopup),
-                [sevenZipSolidNote, NSGridCell.emptyContentView]
-            ], spanningRows: [1, 3, 5])]),
-            ("tar", "tar", [group(rows: [
-                tarLevelRow(String(localized: "gzipレベル:", bundle: bundle), control: levelControl(tarGzipLevelSlider, label: tarGzipLevelLabel), format: .tarGzip),
-                tarLevelRow(String(localized: "bzip2レベル:", bundle: bundle), control: levelControl(tarBzip2LevelSlider, label: tarBzip2LevelLabel), format: .tarBzip2),
-                tarLevelRow(String(localized: "xzレベル:", bundle: bundle), control: tarXZLevelPopup, format: .tarXZ),
-                tarLevelRow(String(localized: "zstdレベル:", bundle: bundle), control: tarZstdLevelPopup, format: .tarZstd),
-                tarLevelRow(String(localized: "lzipレベル:", bundle: bundle), control: tarLzipLevelPopup, format: .tarLzip),
-                tarLevelRow(String(localized: "lzmaレベル:", bundle: bundle), control: tarLZMALevelPopup, format: .tarLZMA),
-                checkboxRow(tarPreservesOwnerIDsCheckbox),
-                row(String(localized: "変更しない項目の所有者ID:", bundle: bundle), control: tarCarriedOwnerIDsPopup)
-            ], spanningRows: [6]), tarNote]),
-            ("lha", "LHA", [group(rows: [
-                row(String(localized: "圧縮方式:", bundle: bundle), control: lhaMethodPopup),
-                [lhaMethodDescription, NSGridCell.emptyContentView],
-                row(String(localized: "圧縮レベル:", bundle: bundle), control: lhaLevelPopup)
-            ], spanningRows: [1])])
-        ])
-        addTab(title: String(localized: "圧縮", bundle: bundle), symbol: "archivebox", sections: [
+        let compressionTabs = configureCompressionTabs(panes: PreferencesViewModel.CompressionTab.allCases.map { ($0, compressionSections(for: $0)) })
+        addScrollingTab(.compression, sections: [
             group(rows: [checkboxRow(excludesDSStoreCheckbox), checkboxRow(excludesHiddenFilesCheckbox)], spanningRows: [0, 1]),
             compressionTabs
         ])
-        addTab(title: String(localized: "展開", bundle: bundle), symbol: "tray.and.arrow.down", sections: [
+        addTab(.extraction, sections: [
             group(rows: [
                 row(String(localized: "展開したファイルの保存場所:", bundle: bundle), control: extractionDestinationPopup),
                 row(String(localized: "フォルダを作成:", bundle: bundle), control: folderPolicyPopup)
@@ -729,7 +747,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         ])
         let powerNote = secondaryNote(String(localized: "圧縮と展開の両方で、自動の並列数に使います。", bundle: bundle), width: 360)
         let dictionaryNote = secondaryNote(viewModel.dictionaryLimitNote, width: 360)
-        addTab(title: String(localized: "パフォーマンス", bundle: bundle), symbol: "speedometer", sections: [
+        addTab(.performance, sections: [
             group(rows: [
                 row(String(localized: "圧縮の並列数:", bundle: bundle), control: compressionThreadsPopup),
                 row("", control: compressionMemoryNote),
@@ -758,7 +776,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         updateActions.alignment = .leading
         updateActions.spacing = 10
         updateActions.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
-        addTab(title: String(localized: "アップデート", bundle: bundle), symbol: "arrow.triangle.2.circlepath", sections: [
+        addTab(.updates, sections: [
             versionLabel,
             group(rows: [checkboxRow(automaticallyChecksForUpdatesCheckbox),
                          checkboxRow(automaticallyDownloadsUpdatesCheckbox)], spanningRows: [0, 1]),
@@ -800,7 +818,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(softwareUpdatesDidChange(_:)),
                                                name: SoftwareUpdateController.didChange, object: softwareUpdater)
         tabController.prepareSelectedPane = { [weak self] in
-            guard let self, self.tabController.selectedTabViewItemIndex == 1 else { return }
+            guard let self, self.showsCompressionPane else { return }
             self.updateCompressionPaneSize()
         }
         refreshControls()
@@ -816,7 +834,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     override func showWindow(_ sender: Any?) {
         refreshControls()
         tabController.finishPendingResize()
-        if tabController.selectedTabViewItemIndex == 1 { updateCompressionPaneSize() }
+        if showsCompressionPane { updateCompressionPaneSize() }
         tabController.resizeToSelectedPane()
         super.showWindow(sender)
     }
@@ -950,19 +968,57 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         item.title = String(format: String(localized: "%@（デフォルト）", bundle: bundle), item.title)
     }
 
-    private func configureCompressionTabs(panes: [(String, String, [NSView])]) -> NSView {
+    private func compressionSections(for tab: PreferencesViewModel.CompressionTab) -> [NSView] {
+        switch tab {
+        case .zip:
+            [group(rows: [
+                row(String(localized: "圧縮方式:", bundle: bundle), control: zipMethodPopup),
+                [zipMethodDescription, NSGridCell.emptyContentView],
+                row(String(localized: "圧縮レベル:", bundle: bundle), control: levelControl(zipLevelSlider, label: zipLevelLabel)),
+                checkboxRow(zipSkipsCompressedTypesCheckbox)
+            ], spanningRows: [1, 3]), zipCompatibilityNote]
+        case .sevenZip:
+            [group(rows: [
+                row(String(localized: "圧縮方式:", bundle: bundle), control: sevenZipMethodPopup),
+                [sevenZipMethodDescription, NSGridCell.emptyContentView],
+                row(String(localized: "圧縮レベル:", bundle: bundle), control: sevenZipLevelPopup),
+                checkboxRow(sevenZipSolidCheckbox),
+                row(String(localized: "フィルタ:", bundle: bundle), control: sevenZipFilterPopup),
+                [sevenZipSolidNote, NSGridCell.emptyContentView]
+            ], spanningRows: [1, 3, 5])]
+        case .tar:
+            [group(rows: [
+                tarLevelRow(String(localized: "gzipレベル:", bundle: bundle), control: levelControl(tarGzipLevelSlider, label: tarGzipLevelLabel), format: .tarGzip),
+                tarLevelRow(String(localized: "bzip2レベル:", bundle: bundle), control: levelControl(tarBzip2LevelSlider, label: tarBzip2LevelLabel), format: .tarBzip2),
+                tarLevelRow(String(localized: "xzレベル:", bundle: bundle), control: tarXZLevelPopup, format: .tarXZ),
+                tarLevelRow(String(localized: "zstdレベル:", bundle: bundle), control: tarZstdLevelPopup, format: .tarZstd),
+                tarLevelRow(String(localized: "lzipレベル:", bundle: bundle), control: tarLzipLevelPopup, format: .tarLzip),
+                tarLevelRow(String(localized: "lzmaレベル:", bundle: bundle), control: tarLZMALevelPopup, format: .tarLZMA),
+                checkboxRow(tarPreservesOwnerIDsCheckbox),
+                row(String(localized: "変更しない項目の所有者ID:", bundle: bundle), control: tarCarriedOwnerIDsPopup)
+            ], spanningRows: [6]),
+             secondaryNote(String(localized: "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。", bundle: bundle))]
+        case .lha:
+            [group(rows: [
+                row(String(localized: "圧縮方式:", bundle: bundle), control: lhaMethodPopup),
+                [lhaMethodDescription, NSGridCell.emptyContentView],
+                row(String(localized: "圧縮レベル:", bundle: bundle), control: lhaLevelPopup)
+            ], spanningRows: [1])]
+        }
+    }
+
+    private func configureCompressionTabs(panes: [(PreferencesViewModel.CompressionTab, [NSView])]) -> NSView {
         compressionTabView.tabViewType = .topTabsBezelBorder
         compressionTabView.identifier = NSUserInterfaceItemIdentifier("preferences.compression.formats")
         var maximum = NSSize.zero
         // 非選択タブは階層から外れるため、追加する前に各ペインの必要寸法を測る。
-        for (identifier, title, sections) in panes {
-            let tab = PreferencesViewModel.CompressionTab(rawValue: identifier)!
+        for (tab, sections) in panes {
             let button = NSButton(title: String(localized: "デフォルトに戻す", bundle: bundle),
                                   target: self, action: #selector(resetCompressionDefaults(_:)))
             button.bezelStyle = .rounded
-            button.identifier = NSUserInterfaceItemIdentifier("preferences.compression.reset." + identifier)
-            button.toolTip = String(format: String(localized: "%@の設定をデフォルトに戻します。", bundle: bundle), title)
-            button.setAccessibilityLabel(String(format: String(localized: "%@の設定をデフォルトに戻す", bundle: bundle), title))
+            button.identifier = NSUserInterfaceItemIdentifier("preferences.compression.reset." + tab.rawValue)
+            button.toolTip = String(format: String(localized: "%@の設定をデフォルトに戻します。", bundle: bundle), tab.title)
+            button.setAccessibilityLabel(String(format: String(localized: "%@の設定をデフォルトに戻す", bundle: bundle), tab.title))
             compressionResetButtons[tab] = button
             let actions = NSStackView(views: [NSView(), button])
             actions.spacing = 0
@@ -988,8 +1044,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
                 stack.trailingAnchor.constraint(equalTo: pane.trailingAnchor, constant: -16),
                 stack.topAnchor.constraint(equalTo: pane.topAnchor, constant: 16)
             ])
-            let item = NSTabViewItem(identifier: "preferences.compression." + identifier)
-            item.label = title
+            let item = NSTabViewItem(identifier: "preferences.compression." + tab.rawValue)
+            item.label = tab.title
             item.view = pane
             compressionTabView.setFrameSize(NSSize(width: maximum.width + 32, height: maximum.height + 64))
             compressionTabView.addTabViewItem(item)
@@ -1019,14 +1075,14 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
 
     func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
         // 非表示の内部タブ変更では、表示中の別ペインの伸縮を止めない。
-        if tabController.selectedTabViewItemIndex == 1 { tabController.finishPendingResize() }
+        if showsCompressionPane { tabController.finishPendingResize() }
     }
 
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         guard let item = tabViewItem, let index = tabView.tabViewItems.firstIndex(of: item),
               compressionPaneHeights.indices.contains(index) else { return }
         updateCompressionPaneSize()
-        guard tabController.selectedTabViewItemIndex == 1 else { return }
+        guard showsCompressionPane else { return }
         tabController.resizeToSelectedPane(fading: item.view?.subviews.first)
     }
 
@@ -1035,22 +1091,22 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
               let tabHeight = compressionTabHeight, let documentHeight = compressionDocumentHeight,
               let item = compressionTabView.selectedTabViewItem,
               let index = compressionTabView.tabViewItems.firstIndex(of: item),
-              tabController.targetContentSizes.indices.contains(1) else { return }
+              let paneIndex = compressionPaneIndex, tabController.targetContentSizes.indices.contains(paneIndex) else { return }
         stack.layoutSubtreeIfNeeded()
         let innerHeight = compressionPaneHeights[index] + compressionBorderHeight
-        let height = ceil(stack.fittingSize.height) + 48 + innerHeight - tabHeight.constant
+        let height = ceil(stack.fittingSize.height) + PreferencesLayout.panePadding + innerHeight - tabHeight.constant
         let window = self.window
-        let visibleHeight = (window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 838
-        let titlebar = window?.frameRect(forContentRect: .zero).height ?? 38
-        let available = max(1, visibleHeight - titlebar - 40)
-        let scrolls = height > 698 || height > available
-        tabController.targetContentSizes[1].height = scrolls ? min(height, 698, available) : height
+        let visibleHeight = (window?.screen ?? NSScreen.main)?.visibleFrame.height ?? PreferencesLayout.fallbackVisibleHeight
+        let titlebar = window?.frameRect(forContentRect: .zero).height ?? PreferencesLayout.fallbackTitlebarHeight
+        let available = max(1, visibleHeight - titlebar - PreferencesLayout.screenMargin)
+        let scrolls = height > PreferencesLayout.maximumPaneHeight || height > available
+        tabController.targetContentSizes[paneIndex].height = scrolls ? min(height, PreferencesLayout.maximumPaneHeight, available) : height
         // スクロール位置は最初のフレームより先に戻し、不要な二度目のtileを避ける。
         if scroll.contentView.bounds.origin != .zero {
             scroll.contentView.scroll(to: .zero)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
-        tabController.applyCompressionLayout(shrinking: innerHeight < tabHeight.constant || height < documentHeight.constant) {
+        tabController.applyLayout(shrinking: innerHeight < tabHeight.constant || height < documentHeight.constant, whenSelected: paneIndex) {
             tabHeight.constant = innerHeight
             documentHeight.constant = height
             scroll.hasVerticalScroller = scrolls
@@ -1139,12 +1195,70 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         return section
     }
 
-    private func addTab(title: String, symbol: String, sections: [NSView]) {
-        let controller = NSViewController()
-        controller.title = title
-        controller.view = PreferencesScrollDocumentView()
+    private func addTab(_ pane: Pane, sections: [NSView]) {
+        let stack = sectionStack(for: pane, sections: sections)
+        let controller = makePaneController(pane, size: paneSize(for: stack.fittingSize))
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor, constant: PreferencesLayout.paneInset),
+            stack.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: PreferencesLayout.paneInset),
+            stack.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor, constant: -PreferencesLayout.paneInset)
+        ])
+        insertPane(pane, controller: controller)
+    }
+
+    /// 内部タブで高さが変わる圧縮ペイン。画面に収まらない高さではスクロールする。
+    private func addScrollingTab(_ pane: Pane, sections: [NSView]) {
+        let stack = sectionStack(for: pane, sections: sections)
+        let required = stack.fittingSize
+        let maximumHeight = required.height + (compressionPaneHeights.max() ?? 0)
+            - (compressionPaneHeights.indices.contains(viewModel.initialCompressionTabIndex) ? compressionPaneHeights[viewModel.initialCompressionTabIndex] : 0)
+        // 長い内容では従来どおりlegacyの幅を確保し、共通幅の計測を保つ。
+        let scrollerWidth = maximumHeight > PreferencesLayout.scrollerReservationHeight
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        let size = paneSize(for: required, scrollerWidth: scrollerWidth)
+        let controller = makePaneController(pane, size: size)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        compressionStack = stack
+        let scroll = PreferencesScrollView(frame: NSRect(origin: .zero, size: size))
+        compressionScroll = scroll
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let document = PreferencesScrollDocumentView(frame: NSRect(origin: .zero, size: size))
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
+        scroll.documentView = document
+        controller.view.addSubview(scroll)
+        // document の最小幅を scroll の必須幅へ伝播させず、表示領域の幅に追従させる。
+        let documentWidth = document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
+        documentWidth.priority = .defaultHigh
+        let documentHeight = document.heightAnchor.constraint(equalToConstant: size.height)
+        compressionDocumentHeight = documentHeight
+        let trailing = stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -PreferencesLayout.paneInset)
+        scroll.documentTrailingConstraint = trailing
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: controller.view.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor),
+            documentWidth,
+            documentHeight,
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: PreferencesLayout.paneInset),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: PreferencesLayout.paneInset),
+            trailing
+        ])
+        // ペインを加える前に高さを確定するため、これから入る番号を先に決める。
+        compressionPaneIndex = tabController.tabViewItems.count
+        updateCompressionPaneSize()
+        insertPane(pane, controller: controller)
+    }
+
+    private func sectionStack(for pane: Pane, sections: [NSView]) -> NSStackView {
         let stack = NSStackView(views: sections)
-        stack.identifier = NSUserInterfaceItemIdentifier("preferences.sections." + symbol)
+        stack.identifier = NSUserInterfaceItemIdentifier(pane.sectionsIdentifier)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
@@ -1152,62 +1266,30 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         for section in sections {
             section.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -4).isActive = true
         }
-        let required = stack.fittingSize
-        let isCompression = symbol == "archivebox"
-        let maximumHeight = required.height + (compressionPaneHeights.max() ?? 0)
-            - (compressionPaneHeights.indices.contains(viewModel.initialCompressionTabIndex) ? compressionPaneHeights[viewModel.initialCompressionTabIndex] : 0)
-        // 長い内容では従来どおりlegacyの幅を確保し、共通幅の計測を保つ。
-        let scrollerWidth = isCompression && maximumHeight > 650
-            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
-        let size = NSSize(width: max(600, ceil(required.width) + 48 + scrollerWidth), height: ceil(required.height) + 48)
+        return stack
+    }
+
+    private func paneSize(for required: NSSize, scrollerWidth: CGFloat = 0) -> NSSize {
+        NSSize(width: max(600, ceil(required.width) + PreferencesLayout.panePadding + scrollerWidth),
+               height: ceil(required.height) + PreferencesLayout.panePadding)
+    }
+
+    private func makePaneController(_ pane: Pane, size: NSSize) -> NSViewController {
+        let controller = NSViewController()
+        controller.title = pane.title(bundle: bundle)
+        controller.view = PreferencesScrollDocumentView()
         tabController.targetContentSizes.append(size)
         controller.view.setFrameSize(size)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        if isCompression {
-            compressionStack = stack
-            let scroll = PreferencesScrollView(frame: NSRect(origin: .zero, size: size))
-            compressionScroll = scroll
-            scroll.drawsBackground = false
-            scroll.translatesAutoresizingMaskIntoConstraints = false
-            let document = PreferencesScrollDocumentView(frame: NSRect(origin: .zero, size: size))
-            document.translatesAutoresizingMaskIntoConstraints = false
-            document.addSubview(stack)
-            scroll.documentView = document
-            controller.view.addSubview(scroll)
-            // document の最小幅を scroll の必須幅へ伝播させず、表示領域の幅に追従させる。
-            let documentWidth = document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
-            documentWidth.priority = .defaultHigh
-            let documentHeight = document.heightAnchor.constraint(equalToConstant: ceil(required.height) + 48)
-            compressionDocumentHeight = documentHeight
-            let trailing = stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24)
-            scroll.documentTrailingConstraint = trailing
-            NSLayoutConstraint.activate([
-                scroll.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor),
-                scroll.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor),
-                scroll.topAnchor.constraint(equalTo: controller.view.topAnchor),
-                scroll.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor),
-                documentWidth,
-                documentHeight,
-                document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-                document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-                stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-                stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-                trailing
-            ])
-        } else {
-            controller.view.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor, constant: 24),
-                stack.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: 24),
-                stack.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor, constant: -24)
-            ])
-        }
-        if isCompression { updateCompressionPaneSize() }
+        return controller
+    }
+
+    private func insertPane(_ pane: Pane, controller: NSViewController) {
         controller.preferredContentSize = tabController.targetContentSizes.last!
+        let title = pane.title(bundle: bundle)
         let item = NSTabViewItem(viewController: controller)
-        item.identifier = "preferences." + symbol
+        item.identifier = pane.identifier
         item.label = title
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: title)
         tabController.addTabViewItem(item)
     }
 
