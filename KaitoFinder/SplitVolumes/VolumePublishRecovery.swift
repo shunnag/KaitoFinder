@@ -263,7 +263,8 @@ nonisolated struct VolumePublishRecovery: Sendable {
                 defer { journal.release() }
                 guard record.newGate == gate else { throw VolumePublishError.setChanged }
                 var transaction = VolumePublishTransaction(parent: parent, staging: staging, journal: journal,
-                    renamer: VolumeExclusiveRename(usesFallback: record.usesExclusiveRenameFallback, verifiesPaths: false), index: index,
+                    renamer: VolumeExclusiveRename(usesFallback: record.usesExclusiveRenameFallback, verifiesPaths: false,
+                                                   usesAppleDouble: try? VolumePublishFS.usesAppleDouble(parent)), index: index,
                     record: record, operations: operations, stagingLock: stagingLock, isNetworkVolume: !volume.isLocal,
                     metadataStore: metadataStore, indexedURL: indexedURL)
                 if record.phase == .done || entry?.cleanupAuthorized == true {
