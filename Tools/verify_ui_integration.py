@@ -53,10 +53,45 @@ def configure_test_run(value, test_root, environment):
     return value
 
 
-def require_unlocked_session(repository, output):
+def add_derived_data_argument(parser, repository):
+    """Share one build directory between the GUI drivers. Only the random bundle ID differs between their builds."""
+    parser.add_argument("--derived-data", type=pathlib.Path, default=repository / "build/UIIntegrationDerivedData")
+
+
+def build_for_testing(repository, derived, identifier, output):
+    """Build the isolated app; return its test configuration and the products directory that __TESTROOT__ stands for."""
+    run(["xcodebuild", "-project", str(repository / "KaitoFinder.xcodeproj"), "-scheme", "KaitoFinder",
+         "-destination", "platform=macOS,arch=arm64", "-derivedDataPath", str(derived),
+         "PRODUCT_BUNDLE_IDENTIFIER=" + identifier, "build-for-testing"], output / "build.log", "** TEST BUILD SUCCEEDED **")
+    products = derived / "Build/Products"
+    candidates = list(products.glob("KaitoFinder_*.xctestrun"))
+    if len(candidates) != 1:
+        raise RuntimeError(f"Expected one test configuration, found: {candidates}")
+    return plistlib.loads(candidates[0].read_bytes()), products
+
+
+def write_test_run(path, template, products, environment):
+    path.write_bytes(plistlib.dumps(configure_test_run(template, products, environment)))
+
+
+def answer_requests(request, command):
+    """Return an on_tick that hands each request file to the command, then lets the waiting test go on."""
+    def answer():
+        if request.exists():
+            subprocess.run([*command, str(request)], check=True)
+            request.unlink()
+            request.with_suffix(".done").touch()
+    return answer
+
+
+def module_cache(repository):
+    """Keep compiled SDK modules between runs instead of building them in each output directory."""
+    return ["-module-cache-path", str(repository / "build/ModuleCache")]
+
+
+def require_unlocked_session(repository):
     result = subprocess.run([
-        "swift", "-module-cache-path", str(output / "SessionModuleCache"),
-        str(repository / "Tools/verify_gui_session.swift"),
+        "swift", *module_cache(repository), str(repository / "Tools/verify_gui_session.swift"),
     ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if result.returncode:
         raise RuntimeError(result.stdout.strip())
@@ -65,28 +100,18 @@ def require_unlocked_session(repository, output):
 def main():
     repository = pathlib.Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--derived-data", type=pathlib.Path, default=repository / "build/UIIntegrationDerivedData")
+    add_derived_data_argument(parser, repository)
     parser.add_argument("--native-save-only", action="store_true", help="Run only the real Save button and format-switch checks")
     arguments = parser.parse_args()
     derived = arguments.derived_data.resolve()
     identifier = "com.shunnag.KaitoFinder.UIIntegrationVerification." + str(uuid.uuid4())
     output = repository / "build/UIIntegrationVerification" / identifier.rsplit(".", 1)[1]
     output.mkdir(parents=True)
-    require_unlocked_session(repository, output)
-    build = ["xcodebuild", "-project", str(repository / "KaitoFinder.xcodeproj"), "-scheme", "KaitoFinder",
-             "-destination", "platform=macOS,arch=arm64", "-derivedDataPath", str(derived),
-             "PRODUCT_BUNDLE_IDENTIFIER=" + identifier, "build-for-testing"]
-    run(build, output / "build.log", "** TEST BUILD SUCCEEDED **")
-    products = derived / "Build/Products"
-    candidates = list(products.glob("KaitoFinder_*.xctestrun"))
-    if len(candidates) != 1:
-        raise RuntimeError(f"Expected one test configuration, found: {candidates}")
-    source = candidates[0]
-    with source.open("rb") as file:
-        template = plistlib.load(file)
+    require_unlocked_session(repository)
+    template, products = build_for_testing(repository, derived, identifier, output)
 
     def test(name, selection, environment, passed, native_save=False):
-        require_unlocked_session(repository, output)
+        require_unlocked_session(repository)
         request = output / "native-save-request.json"
         if native_save:
             environment["KAITOFINDER_NATIVE_SAVE_REQUEST"] = str(request)
@@ -112,10 +137,8 @@ def main():
             if value.get("editOnly"):
                 request.with_suffix(".done").touch()
 
-        configuration = configure_test_run(template, source.parent, environment)
         path = output / (name + ".xctestrun")
-        with path.open("wb") as file:
-            plistlib.dump(configuration, file)
+        write_test_run(path, template, products, environment)
         command = ["xcodebuild", "test-without-building", "-xctestrun", str(path),
                    "-destination", "platform=macOS,arch=arm64"]
         command.extend("-only-testing:KaitoFinderTests/" + item for item in selection)
@@ -124,7 +147,7 @@ def main():
                 press_requested_save if native_save else None)
         finally:
             # Report a lost GUI session separately from a product assertion.
-            require_unlocked_session(repository, output)
+            require_unlocked_session(repository)
 
     if not arguments.native_save_only:
         test("commands", ["ApplicationCommandIntegrationTests", "RecentDocumentsMenuTests",
