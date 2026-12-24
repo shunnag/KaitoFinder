@@ -114,11 +114,11 @@ nonisolated final class ExtractionDestination {
     }
 
     func validate(_ components: [String]) throws {
-        let candidate = url(components)
+        let candidate = url(components), path = candidate.path
         // containment検査のENOENT以外の失敗を「外側のパス」と誤報しない。
         // どの親も作る前に、終端NULを含むPATH_MAXと各成分のNAME_MAXを確認する。
         guard components.allSatisfy({ $0.utf8.count <= Int(NAME_MAX) }),
-              candidate.path.utf8.count < Int(PATH_MAX) else {
+              path.utf8.count < Int(PATH_MAX) else {
             throw ExtractionFailure.system(ENAMETOOLONG)
         }
         guard !components.isEmpty,
@@ -140,7 +140,7 @@ nonisolated final class ExtractionDestination {
             cachedValidatedParent = parent
         }
         var info = stat()
-        let exists = lstat(candidate.path, &info) == 0
+        let exists = lstat(path, &info) == 0
         // 既存 symlink の葉と、ENOENT 以外の検査失敗は従来と同じ理由で拒否する。
         guard exists ? ExtractionPath.isInside(candidate, root: root) : errno == ENOENT else {
             throw ExtractionFailure.refused(String(localized: "出力先の外へ解決されるパスです。"))
