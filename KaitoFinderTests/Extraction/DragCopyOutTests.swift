@@ -461,7 +461,7 @@ nonisolated final class DragCopyOutTests: XCTestCase {
             let rows = [(path: "folder", isDirectory: true)] + (0..<small).map { (path: "file\($0)", isDirectory: false) }
             // どちらの行の thread かは、書いた長さで見分ける。小さい file は 5 byte。
             let drag = startDrag(rows, from: session, fixture: fixture, to: fixture.output, threads: threads,
-                                       didWrite: { $0 > 5 ? folderMeter.enter() : fileMeter.enter() })
+                                 didWrite: { $0 > 5 ? folderMeter.enter() : fileMeter.enter() })
             let files = min(threads - folder, small)
             try await waitUntil { folderMeter.active == folder && fileMeter.active == files }
             try await assertStays({ folderMeter.active == folder && fileMeter.active == files }, for: .milliseconds(200),
@@ -482,10 +482,10 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         let session = try ArchiveSession(url: fixture.archive), meter = ExtractionThreadMeter()
         defer { meter.release() }
         let first = startDrag([("folder0", true)], from: session, fixture: fixture, to: fixture.output, threads: threads,
-                                    didWrite: { _ in meter.enter() })
+                              didWrite: { _ in meter.enter() })
         try await waitUntil { meter.active == threads }
         let late = startDrag([("folder1", true)], from: session, fixture: fixture, to: fixture.output, threads: threads,
-                                   queue: first.queue, didWrite: { _ in meter.enter() })
+                             queue: first.queue, didWrite: { _ in meter.enter() })
         try await assertStays({ meter.active == threads }, for: .milliseconds(200))
         XCTAssertEqual(first.queue.activeCount.withLock { $0 }, 1)
         meter.release()
@@ -505,7 +505,7 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         let session = try ArchiveSession(url: fixture.archive), meter = ExtractionThreadMeter()
         defer { meter.release() }
         let drag = startDrag((0..<threads).map { (path: "file-\($0)", isDirectory: false) }, from: session, fixture: fixture,
-                                   to: fixture.output, threads: threads, didWrite: { _ in meter.enter() })
+                             to: fixture.output, threads: threads, didWrite: { _ in meter.enter() })
         try await waitUntil { meter.active == threads }
         let ran = expectation(description: "Cooperative pool")
         Task.detached { ran.fulfill() }
