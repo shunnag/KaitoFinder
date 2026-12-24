@@ -265,7 +265,7 @@ nonisolated enum ArchiveImportTransaction {
         case .rewrite(let format):
             try willOpenUpdater?()
             try rewrite(format: format, context: context, mutate: mutate)
-        case .update(let format) where [.tarGzip, .tarBzip2, .tarXZ].contains(format):
+        case .update(let format) where format.supportsSplicedCommit:
             guard let reader = sessionReader else { throw ArchiveEditError.staleSelection }
             // 同じ独立 reader から Sendable な base を採り、reader の所有権は GK へ渡す。
             let spliceBase = reader.tarEditingSnapshot()

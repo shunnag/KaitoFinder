@@ -25,8 +25,8 @@ nonisolated struct ArchiveCapabilities: Sendable {
         /// 圧縮 tar の更新だけは、actor が所有する reader の複製を updater へ渡す。他の mode は自前で開く。
         var reusesSessionReader: Bool {
             switch self {
-            case .update(.tarGzip), .update(.tarBzip2), .update(.tarXZ): true
-            default: false
+            case .update(let format): format.supportsSplicedCommit
+            case .inPlace, .rewrite: false
             }
         }
     }
@@ -82,7 +82,7 @@ nonisolated struct ArchiveCapabilities: Sendable {
         switch mode?.resolved(with: options) {
         case .rewrite where mode != .update(.tar):
             break
-        case .update(let format) where [.tarGzip, .tarBzip2, .tarXZ].contains(format):
+        case .update(let format) where format.supportsSplicedCommit:
             if let assessment = compressedTarAssessment {
                 guard assessment.nextEditReencodesEverything else { return nil }
                 return onSave ? String(localized: "最初の保存でアーカイブ全体を再圧縮します")
@@ -166,20 +166,8 @@ nonisolated struct ArchiveCapabilities: Sendable {
             case .lha: mode = .rewrite(.lha)
             case .tar:
                 let outer = try FormatDetector.detect(url: layout.gateURL)
-                switch outer {
-                case .tar: mode = .rewrite(.tar)
-                case .gzip: mode = .rewrite(.tarGzip)
-                case .bzip2: mode = .rewrite(.tarBzip2)
-                case .xz: mode = .rewrite(.tarXZ)
-                case .zstd: mode = .rewrite(.tarZstd)
-                case .brotli: mode = .rewrite(.tarBrotli)
-                case .lzfse: mode = .rewrite(.tarLZFSE)
-                case .lzip: mode = .rewrite(.tarLzip)
-                case .lzma: mode = .rewrite(.tarLZMA)
-                case .lz4: mode = .rewrite(.tarLZ4)
-                case .compress: mode = .rewrite(.tarCompress)
-                default: return compressedTarRefusal(outer: outer)
-                }
+                guard let output = GyoshukuKit.ArchiveFormat(tarOuter: outer) else { return compressedTarRefusal(outer: outer) }
+                mode = .rewrite(output)
             default: return Self(refusal: .format(reader.format.displayName))
             }
             if reader.entries.contains(where: \.isEncrypted), password == nil { return Self(refusal: .encrypted) }
@@ -219,22 +207,10 @@ nonisolated struct ArchiveCapabilities: Sendable {
                 // ArchiveReader は圧縮 tar の内側を報告する。外側の判定もエンジンに任せ、
                 // skippable frame や tar のファイル名を短い圧縮署名と取り違えない。
                 let outer = try FormatDetector.detect(url: url)
-                switch outer {
-                case .tar:
-                    // TarUpdater と同じ門番: 分割巻の名前を持つ tar は、一巻だけでも書き直す。
-                    mode = ArchiveVolumeSet.parse(fileName: url.lastPathComponent) == nil ? .update(.tar) : .rewrite(.tar)
-                case .gzip: mode = .update(.tarGzip)
-                case .bzip2: mode = .update(.tarBzip2)
-                case .xz: mode = .update(.tarXZ)
-                case .compress: mode = .rewrite(.tarCompress)
-                case .zstd: mode = .rewrite(.tarZstd)
-                case .lz4: mode = .rewrite(.tarLZ4)
-                case .lzma: mode = .rewrite(.tarLZMA)
-                case .lzip: mode = .rewrite(.tarLzip)
-                case .brotli: mode = .rewrite(.tarBrotli)
-                case .lzfse: mode = .rewrite(.tarLZFSE)
-                default: return compressedTarRefusal(outer: outer)
-                }
+                guard let output = GyoshukuKit.ArchiveFormat(tarOuter: outer) else { return compressedTarRefusal(outer: outer) }
+                // TarUpdater と同じ門番: 分割巻の名前を持つ tar は、一巻だけでも書き直す。
+                let isLoneVolume = output == .tar && ArchiveVolumeSet.parse(fileName: url.lastPathComponent) != nil
+                mode = output.hasInPlaceUpdater && !isLoneVolume ? .update(output) : .rewrite(output)
             case .sevenZip: mode = .update(.sevenZip)
             case .lha: mode = .update(.lha)
             // Apple Archive は読み取りと新規作成だけに対応する。書き直すと FLG・CTM・XAT・HLC などを保てない。
@@ -255,7 +231,7 @@ nonisolated struct ArchiveCapabilities: Sendable {
                 if let set = reader.volumeSet { return Self(refusal: splitRefusal(for: url, scheme: set.scheme)) }
                 try ArchiveRewriter.probe(reader: reader, format: mode.outputFormat)
                 if reader.entries.contains(where: \.isEncrypted), password == nil { return Self(refusal: .encrypted) }
-                if case .update(let format) = mode, [.tarGzip, .tarBzip2, .tarXZ].contains(format) {
+                if case .update(let format) = mode, format.supportsSplicedCommit {
                     return Self(mode: mode, compressedTarAssessment: CompressedTarUpdater.assess(reader: reader))
                 }
                 if mode == .update(.lha) {
