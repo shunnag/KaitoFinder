@@ -262,13 +262,11 @@ nonisolated enum ExtractionService {
                 let original: ArchiveEntry
                 let staged: ArchivePendingChanges.PendingAddition?
                 switch sources?[entry.index] {
-                case .base(let base): original = base; staged = nil; output.useQuarantine(quarantine)
+                case .base(let base): original = base; staged = nil
                 case .staged(let addition):
                     original = entry; staged = addition
                     try addition.stagedStamp.verify()
-                    output.useQuarantine(quarantine)
-                case .folder: original = entry; staged = nil; output.useQuarantine(quarantine)
-                case nil: original = entry; staged = nil
+                case .folder, nil: original = entry; staged = nil
                 }
                 if sources == nil || original.pendingID == nil {
                     guard reader.entries.indices.contains(original.index), reader.entries[original.index] == original else {
@@ -344,15 +342,7 @@ nonisolated enum ExtractionService {
         // 取り消し時も作成済みの directory の属性を仕上げる。
         for (entry, components) in directories.sorted(by: { $0.1.count > $1.1.count }) {
             do {
-                if sources != nil {
-                    switch sources?[entry.index] {
-                    case .staged(let addition):
-                        try addition.stagedStamp.verify()
-                        output.useQuarantine(quarantine)
-                    case .folder: output.useQuarantine(quarantine)
-                    default: output.useQuarantine(quarantine)
-                    }
-                }
+                if case .staged(let addition) = sources?[entry.index] { try addition.stagedStamp.verify() }
                 try output.finishDirectory(components, entry: entry, appliesQuarantine: sources != nil)
             }
             catch {

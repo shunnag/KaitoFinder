@@ -8,7 +8,7 @@ import KaitoKit
 nonisolated final class ExtractionDestination {
     private let root: URL
     private let descriptor: Int32
-    private var quarantine: Data?
+    private let quarantine: Data?
     private let permissionMask: mode_t
     private let budget: ExtractionOutputBudget
     private let readOnly: Bool
@@ -109,9 +109,6 @@ nonisolated final class ExtractionDestination {
     func url(_ components: [String]) -> URL {
         root.appendingPathComponent(components.joined(separator: "/"))
     }
-
-    // 混在する投影では、基底は書庫の印、退避物は自身の印を使う。
-    func useQuarantine(_ value: Data?) { quarantine = value }
 
     func validate(_ components: [String]) throws {
         let candidate = url(components)
