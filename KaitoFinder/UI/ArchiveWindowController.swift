@@ -63,7 +63,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         get { operation.cancellation }
         set { operation.cancellation = newValue }
     }
-    private(set) var extractionSheet: ExtractionProgressSheet?
+    var extractionSheet: ExtractionProgressSheet? { operation.progressSheet(for: .extraction) }
     private let passwordPresenter = ArchivePasswordPresenter()
     private let conflictPresenter = ArchiveConflictPresenter()
     var conflictPrompt: ArchiveConflictPrompt? { conflictPresenter.prompt }
@@ -79,7 +79,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private(set) var creationController: ArchiveCreationController?
     private(set) var passwordEditor: ArchivePasswordEditor?
     private(set) var editProgressSheet: ExtractionProgressSheet? {
-        get { operation.sheet }
+        get { operation.progressSheet(for: .editing) }
         set { operation.sheet = newValue }
     }
     let capabilityNotice = NSTextField(wrappingLabelWithString: "")
@@ -2147,50 +2147,36 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                                  destination: URL?, showProgress: Bool, entryCount: Int,
                                  didWrite: (@Sendable (Int) -> Void)? = nil) {
         guard let window, extractionTask == nil else { return }
-        let progress = Progress(totalUnitCount: Int64(entryCount))
-        extractionProgress = progress
-        let sheet = showProgress ? ExtractionProgressSheet(progress: progress,
-            title: ArchiveProgressOperation.expandingArchive(session.sourceURL.lastPathComponent).title(bundle: bundle),
-            detail: items.count == 1 ? items[0].path : "", bundle: bundle) : nil
-        extractionSheet = sheet
-        sheet?.begin(on: window)
+        let title = ArchiveProgressOperation.expandingArchive(session.sourceURL.lastPathComponent).title(bundle: bundle)
         // シートの表示後に worker を起動する。小さい copy も UI actor で stream を読まない。
-        extractionTask = Task { [weak self] in
-            defer {
-                self?.extractionSheet = nil
-                self?.clearOperation()
-            }
-            do {
-                var resolvedItems = items
-                if let document = self?.document as? ArchiveDocument {
-                    let previousURL = session.sourceURL
-                    try await document.synchronizeDeferredLocation()
-                    if session.sourceURL != previousURL {
-                        resolvedItems = items.map { item in
-                            item.sessionID == nil && item.archiveURL == previousURL
-                                ? ArchiveEntryPayload(archiveURL: session.sourceURL, generation: item.generation,
-                                                      entryIndex: item.entryIndex, path: item.path, isDirectory: item.isDirectory,
-                                                      revision: item.revision, origin: item.origin)
-                                : item
-                        }
+        operation.run(title: showProgress ? title : nil, detail: items.count == 1 ? items[0].path : "", on: window,
+                      progress: Progress(totalUnitCount: Int64(entryCount)), sheetRole: .extraction) { [weak self] progress in
+            var resolvedItems = items
+            if let document = self?.document as? ArchiveDocument {
+                let previousURL = session.sourceURL
+                try await document.synchronizeDeferredLocation()
+                if session.sourceURL != previousURL {
+                    resolvedItems = items.map { item in
+                        item.sessionID == nil && item.archiveURL == previousURL
+                            ? ArchiveEntryPayload(archiveURL: session.sourceURL, generation: item.generation,
+                                                  entryIndex: item.entryIndex, path: item.path, isDirectory: item.isDirectory,
+                                                  revision: item.revision, origin: item.origin)
+                            : item
                     }
                 }
-                if let destination {
-                    let result = try await ExtractionService.extract(resolvedItems, from: session, to: destination,
-                                                                     progress: progress, didWrite: didWrite)
-                    try ArchiveCopyOut.check(result)
-                } else {
-                    _ = try await ArchiveCopyOut.copy(resolvedItems, from: session, to: .general, progress: progress)
-                }
-                sheet?.finish()
-            } catch {
-                sheet?.finish()
-                if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle))
-                }
             }
+            if let destination {
+                let result = try await ExtractionService.extract(resolvedItems, from: session, to: destination,
+                                                                 progress: progress, didWrite: didWrite)
+                try ArchiveCopyOut.check(result)
+            } else {
+                _ = try await ArchiveCopyOut.copy(resolvedItems, from: session, to: .general, progress: progress)
+            }
+            return .completed
+        } onFailure: { [weak self] error in
+            guard let self else { return }
+            self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle))
         }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
     }
 
     func cancelExtraction() {

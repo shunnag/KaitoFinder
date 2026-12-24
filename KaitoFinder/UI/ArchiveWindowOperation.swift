@@ -4,6 +4,9 @@ import AppKit
 /// どの操作も、進捗シートを閉じてから失敗を知らせ、操作を終えてから続きの処理を始める。
 /// ほかの操作が動いていないことは、呼び出し側が確かめてから始める。
 final class ArchiveWindowOperation {
+    /// 進捗シートの役目。パスワードの入力中に退避させるのは extraction だけ。
+    enum SheetRole { case editing, extraction }
+
     /// 操作の本体が投げずに終わったときの結果。
     enum Outcome {
         case completed
@@ -21,6 +24,7 @@ final class ArchiveWindowOperation {
     var task: Task<Void, Never>?
     var progress: Progress?
     var sheet: ExtractionProgressSheet?
+    private var sheetRole = SheetRole.editing
     var cancellation: ArchiveProgressCancellation?
     private let bundle: Bundle
     private let reportFailure: (String, ArchiveWindowController.FailureKind) -> Void
@@ -30,17 +34,20 @@ final class ArchiveWindowOperation {
         self.reportFailure = reportFailure
     }
 
+    func progressSheet(for role: SheetRole) -> ExtractionProgressSheet? { sheetRole == role ? sheet : nil }
+
     /// `body` を始める。`title` があれば、先に進捗シートを出す。`onFailure` には、取消し以外の失敗だけを渡す。
     /// `resumesAfterConflicts` なら、衝突の確認のために閉じた進捗シートを、すべての回答の後に出し直す。
     /// `reportsFailureAfterCancellation` でなければ、取り消した後に起きた失敗は `onFailure` に渡さない。
     /// `cleanup` は、失敗を知らせた後、進捗シートを片付けて操作を終える直前に、成否によらず呼ぶ。
     func run(title: String? = nil, detail: String = "", on window: NSWindow,
+             progress: Progress = Progress(totalUnitCount: 0), sheetRole: SheetRole = .editing,
              resumesAfterConflicts: Bool = false, reportsFailureAfterCancellation: Bool = false,
              body: @escaping @MainActor (Progress) async throws -> Outcome,
              onFailure: @escaping @MainActor (any Error) -> Void,
              cleanup: @escaping @MainActor () -> Void = {}) {
-        let progress = Progress(totalUnitCount: 0)
         self.progress = progress
+        self.sheetRole = sheetRole
         if let title {
             let sheet = ExtractionProgressSheet(progress: progress, title: title, detail: detail, bundle: bundle)
             self.sheet = sheet
@@ -93,6 +100,7 @@ final class ArchiveWindowOperation {
     /// 取消しの監視・進捗・進捗シート・Task を外し、次の操作を始められるようにする。
     func clear() {
         sheet = nil
+        sheetRole = .editing
         cancellation?.invalidate()
         cancellation = nil
         progress = nil
