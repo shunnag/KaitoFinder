@@ -424,8 +424,8 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         await session.close()
     }
 
-    /// 行を同時に書くときは一行に一つずつ、全体で決めた数までの thread を使う。
-    @MainActor func testRowsNeverUseMoreThreadsThanTheirBudget() async throws {
+    /// 大きいフォルダを同時に書くときは、決めた数の thread をちょうど使い切るように分け合う。
+    @MainActor func testLargeFoldersDivideTheWholeThreadBudget() async throws {
         let fixture = try Fixture(), folders = 4
         try fixture.writeLargeFolders(folders, files: 72, size: 131_072)
         let rows = (0..<folders).map { (path: "folder\($0)", isDirectory: true) }
@@ -434,15 +434,43 @@ nonisolated final class DragCopyOutTests: XCTestCase {
             defer { meter.release() }
             let output = try fixture.scenario.folder("out-\(threads)")
             let drag = startDrag(rows, from: session, fixture: fixture, to: output, threads: threads, didWrite: { _ in meter.enter() })
-            try await waitUntil { meter.active >= min(threads, folders) }
-            try await waitUntilStable { meter.active }
-            XCTAssertLessThanOrEqual(meter.maximum, threads)
+            try await waitUntil { meter.active == threads }
+            try await assertStays({ meter.active == threads }, for: .milliseconds(200), "threads=\(threads)")
+            XCTAssertEqual(drag.queue.activeCount.withLock { $0 }, min(threads, folders))
             meter.release()
             await fulfillment(of: [drag.completed], timeout: 60)
             XCTAssertLessThanOrEqual(meter.maximum, threads)
             XCTAssertLessThanOrEqual(drag.queue.maximumActiveCount.withLock { $0 }, threads)
             XCTAssertTrue(drag.failures.withLock { $0.isEmpty })
             XCTAssertEqual(try ScenarioFixture.files(under: output).count, folders * 72)
+            await session.close()
+        }
+    }
+
+    /// 小さい行と一緒に drag した大きいフォルダも並列に書く。小さい行がいくつあっても、空いている thread の半分は使う。
+    @MainActor func testLargeFolderStaysParallelBesideSmallRows() async throws {
+        for (threads, small, folder) in [(4, 1, 3), (4, 12, 2), (8, 3, 5), (8, 12, 4), (2, 5, 1), (1, 2, 1)] {
+            let fixture = try Fixture()
+            try fixture.run("""
+            with zipfile.ZipFile(p, 'w') as z:
+                for i in range(72): z.writestr(f'folder/{i}', bytes(131072))
+                for i in range(\(small)): z.writestr(f'file{i}', 'small')
+            """)
+            let session = try ArchiveSession(url: fixture.archive), folderMeter = ExtractionThreadMeter(), fileMeter = ExtractionThreadMeter()
+            defer { folderMeter.release(); fileMeter.release() }
+            let rows = [(path: "folder", isDirectory: true)] + (0..<small).map { (path: "file\($0)", isDirectory: false) }
+            // どちらの行の thread かは、書いた長さで見分ける。小さい file は 5 byte。
+            let drag = startDrag(rows, from: session, fixture: fixture, to: fixture.output, threads: threads,
+                                       didWrite: { $0 > 5 ? folderMeter.enter() : fileMeter.enter() })
+            let files = min(threads - folder, small)
+            try await waitUntil { folderMeter.active == folder && fileMeter.active == files }
+            try await assertStays({ folderMeter.active == folder && fileMeter.active == files }, for: .milliseconds(200),
+                                  "threads=\(threads) small=\(small)")
+            folderMeter.release()
+            fileMeter.release()
+            await fulfillment(of: [drag.completed], timeout: 60)
+            XCTAssertTrue(drag.failures.withLock { $0.isEmpty })
+            XCTAssertEqual(try ScenarioFixture.files(under: fixture.output).count, 72 + small)
             await session.close()
         }
     }

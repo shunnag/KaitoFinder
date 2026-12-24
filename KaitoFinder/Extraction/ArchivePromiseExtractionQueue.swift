@@ -2,7 +2,7 @@ import Foundation
 import KaitoKit
 import Synchronization
 
-// 一回の drag の行を、自動の並列数までの thread で並列に書き出す。大きいフォルダが一行だけのときは、その行が thread をすべて使う。
+// 一回の drag の行を、自動の並列数までの thread で並列に書き出す。大きいフォルダの行は、空いている thread を分け合う。
 // 同じ solid group は直列に流し、worker の reader と復号状態を引き継ぐ。
 nonisolated final class ArchivePromiseExtractionQueue: Sendable {
     struct Job: Sendable {
@@ -33,7 +33,7 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
         private struct ScheduledJob {
             let job: Job
             let resources: Set<Resource>
-            /// この行だけを書き出すときに使う thread の数。
+            /// この行だけを書き出すときに使う thread の数。2 以上は、並列に書き出せる大きいフォルダ。
             let threads: Int
             let order: Int
             let sequence: Int
@@ -118,8 +118,7 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
                 }
                 guard let (next, slot) = assignment else { break }
                 let scheduled = pending.remove(at: next), job = scheduled.job
-                let isAlone = pending.isEmpty && !slots.contains(where: \.busy)
-                let threads = isAlone ? scheduled.threads : 1
+                let threads = min(scheduled.threads, share(of: available, for: scheduled))
                 available -= threads
                 slots[slot].threads = threads
                 slots[slot].resources = scheduled.resources
@@ -145,6 +144,15 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
                 }
             }
             scheduling = false
+        }
+
+        /// これから書き出す `scheduled` が使ってよい thread の数。待っている大きいフォルダと等分する。
+        /// 小さい行にも一つずつ残すが、多いときは空きの半分までにして、大きいフォルダが直列にならないようにする。
+        private func share(of available: Int, for scheduled: ScheduledJob) -> Int {
+            guard scheduled.threads > 1 else { return 1 }
+            let waitingFolders = pending.count(where: { $0.threads > 1 })
+            let reserved = min(available / 2, pending.count - waitingFolders)
+            return max(1, (available - reserved) / (waitingFolders + 1))
         }
 
         private func finished(_ slot: Int, queue: ArchivePromiseExtractionQueue) {
