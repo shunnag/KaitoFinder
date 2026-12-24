@@ -186,6 +186,68 @@ nonisolated final class CompressionExpansionTests: XCTestCase {
         XCTAssertEqual(store.preferences.sevenZipLevel, 6)
     }
 
+    /// 方式だけ・レベルだけを選び直した結果を、保存していた方式とレベルのすべての組から写しと比べる。
+    /// 無圧縮からの方式の切り替え、選択中の方式の選び直し、範囲外の保存値からの切り替えを含む。
+    @MainActor func testPreferencesSelectionsFollowReferenceFromEveryStoredState() throws {
+        typealias Key = ArchivePreferencesStore.Key
+        let suite = try ArchivePreferencesTestDefaults(), referenceSuite = try ArchivePreferencesTestDefaults()
+        let model = PreferencesViewModel(store: ArchivePreferencesStore(defaults: suite.defaults))
+        let reference = ReferencePreferencesViewModel(store: ReferenceArchivePreferencesStore(defaults: referenceSuite.defaults))
+        var states: [(GyoshukuKit.ArchiveFormat, [String: Any])] = []
+        for method in ArchivePreferences.SevenZipMethod.allCases {
+            for (level, ppmd) in [(-1, 2), (0, 0), (4, 9), (9, 2), (42, 6)] {
+                for format in ["zip", "7z"] {
+                    states.append((.sevenZip, [Key.defaultFormat: format, Key.sevenZipMethod: method.rawValue, Key.sevenZipLevel: level,
+                                               Key.sevenZipPPMdLevel: ppmd, Key.sevenZipSolid: level > 0, Key.sevenZipFilter: "delta"]))
+                }
+            }
+        }
+        for method in ArchivePreferences.LhaMethod.allCases {
+            for level in [-1, 0, 4, 9] { states.append((.lha, [Key.lhaMethod: method.rawValue, Key.lhaLevel: level])) }
+        }
+        for level in [0, 4, 9, 19] {
+            let stored = [Key.tarXZLevel, Key.tarZstdLevel, Key.tarLzipLevel, Key.tarLZMALevel]
+            for format in [GyoshukuKit.ArchiveFormat.tarXZ, .tarZstd, .tarLzip, .tarLZMA] {
+                states.append((format, Dictionary(uniqueKeysWithValues: stored.map { ($0, level) })))
+            }
+        }
+        func restore(_ stored: [String: Any]) {
+            for defaults in [suite.defaults, referenceSuite.defaults] {
+                for key in ReferenceArchivePreferencesStore.Key.all { defaults.removeObject(forKey: key) }
+                for (key, value) in stored { defaults.set(value, forKey: key) }
+            }
+        }
+        for (format, stored) in states {
+            restore(stored)
+            let choices = reference.compressionController(for: format)
+            for index in -1...choices.methods.count {
+                restore(stored)
+                switch format {
+                case .sevenZip: model.selectSevenZipMethod(at: index)
+                case .lha: model.selectLHAMethod(at: index)
+                default: continue
+                }
+                reference.selectCompressionMethod(at: index, for: format)
+                XCTAssertEqual(ReferenceArchivePreferencesStore(defaults: suite.defaults).preferences, reference.preferences,
+                               "\(format) method \(index) \(stored)")
+            }
+            for index in -1...choices.levels.count {
+                restore(stored)
+                switch format {
+                case .sevenZip: model.selectSevenZipLevel(at: index)
+                case .lha: model.selectLHALevel(at: index)
+                case .tarXZ: model.selectTarXZLevel(at: index)
+                case .tarZstd: model.selectTarZstdLevel(at: index)
+                case .tarLzip: model.selectTarLzipLevel(at: index)
+                default: model.selectTarLZMALevel(at: index)
+                }
+                reference.selectCompressionLevel(at: index, for: format)
+                XCTAssertEqual(ReferenceArchivePreferencesStore(defaults: suite.defaults).preferences, reference.preferences,
+                               "\(format) level \(index) \(stored)")
+            }
+        }
+    }
+
     @MainActor func testSelectedMethodsCreateValidPayloadsThroughAppPlan() throws {
         let directory = try ArchiveTestDirectory(), source = directory.url.appendingPathComponent("repeat.txt")
         let bytes = Data(repeating: 65, count: 8192)
