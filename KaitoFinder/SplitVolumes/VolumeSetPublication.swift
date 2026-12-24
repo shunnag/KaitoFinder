@@ -122,8 +122,9 @@ nonisolated final class VolumeSetPublication: Sendable {
             // 読めず、どの公開のものとも判断できない兄弟は、この stem の未解決の公開の証拠にしない。
             guard previous.map({ $0.stem == stem }) ?? (indexedGate == plan.gateName) else { continue }
             let result = VolumePublishRecovery(index: index, operations: operations, metadataStore: metadataStore).recover(staging: url,
-                alreadyLockedGate: plan.gateName, options: options, presenter: target.filePresenter,
-                volume: volume, volumeRoot: volumeRoot, parent: parent)
+                alreadyLockedGate: plan.gateName, options: options, presenter: target.filePresenter) {
+                    VolumePublishRecovery.Discovery(parent: parent, volume: volume, root: volumeRoot)
+                }
             if case .recovered = result { continue }
             if case .owned = result { throw VolumePublishError.ownerAlive }
             // 片付けの後に読み直す。まだ読めて有効な done の journal だけが、この退避物を不問にする。
