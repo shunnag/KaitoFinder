@@ -49,19 +49,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private(set) var draggedNodes: [EntryNode] = []
     /// 一度に一つだけ動かす操作。
     private lazy var operation = ArchiveWindowOperation(bundle: bundle) { [weak self] in self?.reportFailure($0, $1) }
-    private(set) var extractionTask: Task<Void, Never>? {
-        get { operation.task }
-        set { operation.task = newValue }
-    }
+    var extractionTask: Task<Void, Never>? { operation.task }
     // 展開先の選択を差し替え、解決済みの対象をパネルなしで検証できるようにする。
     var extractionDestinationHandler: (([EntryNode]) -> Void)?
     private var extractionProgress: Progress? {
         get { operation.progress }
         set { operation.progress = newValue }
-    }
-    private var extractionCancellation: ArchiveProgressCancellation? {
-        get { operation.cancellation }
-        set { operation.cancellation = newValue }
     }
     var extractionSheet: ExtractionProgressSheet? { operation.progressSheet(for: .extraction) }
     private let passwordPresenter = ArchivePasswordPresenter()
@@ -78,10 +71,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private(set) var conversionConfirmation: NSAlert?
     private(set) var creationController: ArchiveCreationController?
     private(set) var passwordEditor: ArchivePasswordEditor?
-    private(set) var editProgressSheet: ExtractionProgressSheet? {
-        get { operation.progressSheet(for: .editing) }
-        set { operation.sheet = newValue }
-    }
+    var editProgressSheet: ExtractionProgressSheet? { operation.progressSheet(for: .editing) }
     let capabilityNotice = NSTextField(wrappingLabelWithString: "")
     private let renameValidationNotice = NSTextField(wrappingLabelWithString: "")
     let outlineView = ArchiveOutlineView()
@@ -587,15 +577,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 }
             })
     }
-
-    // MARK: - 操作の取消しと後始末
-
-    private func watchCancellation(_ progress: Progress, task: Task<Void, Never>?) -> ArchiveProgressCancellation {
-        ArchiveProgressCancellation(progress: progress) { _ in task?.cancel() }
-    }
-
-    /// 操作の Task が終わったときに、取消しの監視・進捗・Task を外す。操作ごとの片付けは呼び出し側に残す。
-    private func clearOperation() { operation.clear() }
 
     // MARK: - 一覧の読み込みと表示
 
@@ -1978,56 +1959,42 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
               let format = session.passwordFormat, let window, let document = document as? ArchiveDocument else { return }
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        extractionTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                passwordEditor?.fields?.clear()
-                passwordEditor = nil
-                editProgressSheet?.finish()
-                editProgressSheet = nil
-                clearOperation()
-            }
-            do {
-                // 既知の鍵も CRC / HMAC まで検証してから変更する。
-                _ = try await session.preparedPassword(progress: progress)
-                try Task.checkCancellation()
-                let editor = ArchivePasswordEditor(action: action, format: format, archiveName: document.displayName,
-                                                   settings: await document.deferredEncryptionSettings(), canUndo: document.canUndoNextMutation, bundle: bundle)
-                passwordEditor = editor
-                let response: NSApplication.ModalResponse = await withTaskCancellationHandler {
-                    await withCheckedContinuation { continuation in
-                        guard !Task.isCancelled else { continuation.resume(returning: .alertSecondButtonReturn); return }
-                        editor.alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
-                        if let field = editor.fields?.passwordField { editor.alert.window.makeFirstResponder(field) }
-                    }
-                } onCancel: {
-                    Task { @MainActor [weak self] in
-                        if let alert = self?.passwordEditor?.alert, let parent = alert.window.sheetParent {
-                            parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
-                        }
+        operation.run(on: window) { [weak self] progress in
+            guard let self else { return .completed }
+            // 既知の鍵も CRC / HMAC まで検証してから変更する。
+            _ = try await session.preparedPassword(progress: progress)
+            try Task.checkCancellation()
+            let editor = ArchivePasswordEditor(action: action, format: format, archiveName: document.displayName,
+                                               settings: await document.deferredEncryptionSettings(), canUndo: document.canUndoNextMutation, bundle: self.bundle)
+            self.passwordEditor = editor
+            let response: NSApplication.ModalResponse = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    guard !Task.isCancelled else { continuation.resume(returning: .alertSecondButtonReturn); return }
+                    editor.alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+                    if let field = editor.fields?.passwordField { editor.alert.window.makeFirstResponder(field) }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    if let alert = self?.passwordEditor?.alert, let parent = alert.window.sheetParent {
+                        parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
                     }
                 }
-                guard response == .alertFirstButtonReturn else { return }
-                try Task.checkCancellation()
-                try editor.fields?.validate()
-                let settings = editor.fields?.settings ?? ArchiveEncryptionSettings()
-                editor.fields?.clear()
-                passwordEditor = nil
-                let sheet = ExtractionProgressSheet(progress: progress,
-                    title: String(localized: "アーカイブを書き直し中…", bundle: bundle), detail: document.displayName, bundle: bundle)
-                editProgressSheet = sheet
-                sheet.begin(on: window)
-                let result = try await document.updatePassword(action, settings: settings, progress: progress)
-                sheet.finish()
-                if let reason = result.reloadFailure { reportFailure(reason, .edit(published: true)) }
-            } catch {
-                editProgressSheet?.finish()
-                if !(error is CancellationError), !Task.isCancelled { reportFailure(editFailureReason(error), .edit()) }
             }
+            guard response == .alertFirstButtonReturn else { return .completed }
+            try Task.checkCancellation()
+            try editor.fields?.validate()
+            let settings = editor.fields?.settings ?? ArchiveEncryptionSettings()
+            editor.fields?.clear()
+            self.passwordEditor = nil
+            self.operation.showSheet(title: String(localized: "アーカイブを書き直し中…", bundle: self.bundle), detail: document.displayName, on: window)
+            let result = try await document.updatePassword(action, settings: settings, progress: progress)
+            return .reloadFailure(result.reloadFailure, .edit(published: true))
+        } onFailure: { [weak self] in
+            self?.reportEditFailure($0)
+        } cleanup: { [weak self] in
+            self?.passwordEditor?.fields?.clear()
+            self?.passwordEditor = nil
         }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
     }
 
     // 実際の保存・文書切り替えを共有し、テストでは保存先の選択だけを差し替える。

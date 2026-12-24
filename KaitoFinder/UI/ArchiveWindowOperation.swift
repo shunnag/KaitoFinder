@@ -21,11 +21,12 @@ final class ArchiveWindowOperation {
         }
     }
 
-    var task: Task<Void, Never>?
+    private(set) var task: Task<Void, Never>?
+    /// 別名で保存の本体は、操作を始めずに呼ばれることもあるため、自分で設定して外す。
     var progress: Progress?
-    var sheet: ExtractionProgressSheet?
+    private var sheet: ExtractionProgressSheet?
     private var sheetRole = SheetRole.editing
-    var cancellation: ArchiveProgressCancellation?
+    private var cancellation: ArchiveProgressCancellation?
     private let bundle: Bundle
     private let reportFailure: (String, ArchiveWindowController.FailureKind) -> Void
 
@@ -48,11 +49,7 @@ final class ArchiveWindowOperation {
              cleanup: @escaping @MainActor () -> Void = {}) {
         self.progress = progress
         self.sheetRole = sheetRole
-        if let title {
-            let sheet = ExtractionProgressSheet(progress: progress, title: title, detail: detail, bundle: bundle)
-            self.sheet = sheet
-            sheet.begin(on: window)
-        }
+        if let title { showSheet(title: title, detail: detail, on: window) }
         // 操作が終わるまでは自身を保持し、ウインドウが先に閉じても進捗シートを残さない。
         let task = Task { [self] in
             let visibility = resumesAfterConflicts ? sheet.map { Self.resumeAfterConflicts($0, on: window) } : nil
@@ -81,6 +78,14 @@ final class ArchiveWindowOperation {
         cancellation = ArchiveProgressCancellation(progress: progress) { _ in task.cancel() }
     }
 
+    /// 進行中の操作の進捗シートを出す。始めるときに題名を渡さなかった操作が、本体の途中から出すときにも使う。
+    func showSheet(title: String, detail: String, on window: NSWindow) {
+        guard let progress else { return }
+        let sheet = ExtractionProgressSheet(progress: progress, title: title, detail: detail, bundle: bundle)
+        self.sheet = sheet
+        sheet.begin(on: window)
+    }
+
     /// 衝突の確認シートが閉じ、進捗シートを出し直せるかを確かめる間隔。
     private nonisolated static let conflictSheetPollInterval: Duration = .milliseconds(80)
 
@@ -98,9 +103,8 @@ final class ArchiveWindowOperation {
     }
 
     /// 取消しの監視・進捗・進捗シート・Task を外し、次の操作を始められるようにする。
-    func clear() {
+    private func clear() {
         sheet = nil
-        sheetRole = .editing
         cancellation?.invalidate()
         cancellation = nil
         progress = nil
