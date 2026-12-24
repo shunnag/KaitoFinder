@@ -33,10 +33,12 @@ final class ArchiveWindowOperation {
     /// `body` を始める。`title` があれば、先に進捗シートを出す。`onFailure` には、取消し以外の失敗だけを渡す。
     /// `resumesAfterConflicts` なら、衝突の確認のために閉じた進捗シートを、すべての回答の後に出し直す。
     /// `reportsFailureAfterCancellation` でなければ、取り消した後に起きた失敗は `onFailure` に渡さない。
+    /// `cleanup` は、失敗を知らせた後、進捗シートを片付けて操作を終える直前に、成否によらず呼ぶ。
     func run(title: String? = nil, detail: String = "", on window: NSWindow,
              resumesAfterConflicts: Bool = false, reportsFailureAfterCancellation: Bool = false,
              body: @escaping @MainActor (Progress) async throws -> Outcome,
-             onFailure: @escaping @MainActor (any Error) -> Void) {
+             onFailure: @escaping @MainActor (any Error) -> Void,
+             cleanup: @escaping @MainActor () -> Void = {}) {
         let progress = Progress(totalUnitCount: 0)
         self.progress = progress
         if let title {
@@ -49,6 +51,7 @@ final class ArchiveWindowOperation {
             let visibility = resumesAfterConflicts ? sheet.map { Self.resumeAfterConflicts($0, on: window) } : nil
             var followUp: (@MainActor () -> Void)?
             defer {
+                cleanup()
                 visibility?.cancel()
                 sheet?.finish()
                 clear()

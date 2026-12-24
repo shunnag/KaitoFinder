@@ -1940,29 +1940,21 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     private func startConversion(urls: [URL], incoming: ArchiveIncomingFiles?, session: ArchiveSession) {
         guard let window, !operationInFlight else { return }
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
         let creator = ArchiveCreationController(store: preferencesStore)
         creationController = creator
-        extractionTask = Task { [weak self] in
-            defer {
-                // 保存先の入力中も、作成が完了するまで受信済みのファイルを消さない。
-                withExtendedLifetime(incoming) {}
-                self?.creationController = nil
-                self?.clearOperation()
-            }
-            do {
-                // パスワードの入力と全 entry の検証を、保存パネルや圧縮の前に済ませる。
-                let existing = try await ArchiveCreationController.existingArchive(from: session, progress: progress)
-                let sources: [URL]
-                if let incoming { sources = try await incoming.receive(progress: progress, format: nil) }
-                else { sources = urls }
-                try await creator.createAndOpen(sources: sources, existing: existing, on: window, progress: progress)
-            } catch {
-                if !(error is CancellationError), !Task.isCancelled { ArchiveCreationController.presentFailure(error) }
-            }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+        operation.run(on: window) { progress in
+            // 保存先の入力中も、作成が完了するまで受信済みのファイルを消さない。
+            defer { withExtendedLifetime(incoming) {} }
+            // パスワードの入力と全 entry の検証を、保存パネルや圧縮の前に済ませる。
+            let existing = try await ArchiveCreationController.existingArchive(from: session, progress: progress)
+            let sources: [URL]
+            if let incoming { sources = try await incoming.receive(progress: progress, format: nil) }
+            else { sources = urls }
+            try await creator.createAndOpen(sources: sources, existing: existing, on: window, progress: progress)
+            return .completed
+        } onFailure: {
+            ArchiveCreationController.presentFailure($0)
+        } cleanup: { [weak self] in self?.creationController = nil }
     }
 
     // MARK: - 別名で保存とパスワードの変更
