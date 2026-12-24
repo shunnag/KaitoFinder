@@ -5,11 +5,15 @@ after=${2:?Candidate KaitoKit package}/Sources/KaitoKit
 output=${3:?Probe executable}
 scratch=$(mktemp -d)
 for unit in RAR29Decoder RAR3FilterToken; do
-    sed -E 's/(RAR29Decoder|RAR29HuffmanTable|RAR3FilterToken|copyMatchWithinWindow)/Original\1/g' \
+    sed -E 's/(RAR29Decoder|RAR29HuffmanTable|RAR3FilterToken|RARLiteralRun|copyMatchWithinWindow)/Original\1/g' \
         "$before/Codecs/RAR/$unit.swift" > "$scratch/Original$unit.swift"
 done
-sed -n '/^func copyMatchWithinWindow(/,$p' "$before/Codecs/RAR/RAR5Decoder.swift" | \
-    sed '1s/^func copyMatchWithinWindow/@inline(__always) func OriginalcopyMatchWithinWindow/' > "$scratch/OriginalRing.swift"
+{
+    echo 'import Foundation'
+    sed -n -e '/^enum RARLiteralRun/,/^}/p' -e '/^func copyMatchWithinWindow(/,$p' "$before/Codecs/RAR/RAR5Decoder.swift" | \
+        sed -e 's/^enum RARLiteralRun/enum OriginalRARLiteralRun/' \
+            -e 's/^func copyMatchWithinWindow/@inline(__always) func OriginalcopyMatchWithinWindow/'
+} > "$scratch/OriginalRing.swift"
 swiftc -O -swift-version 6 -whole-module-optimization \
     "$after"/Core/{Checked,KaitoError,DataByteSource,ByteSource,ReadLimits,ParallelDecodeMemoryBudget,CPUTopology,LeafDecodePool,CRC32}.swift \
     "$after"/Codecs/{Decompressor,LZWindowCopy,RAR/RARStandardFilters,RAR/RAR5Decoder,RAR/RAR29Decoder,RAR/RAR3FilterToken}.swift \
