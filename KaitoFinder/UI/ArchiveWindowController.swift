@@ -37,7 +37,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     var renameIndexIsReady: Bool { renameIndex.isPrepared && archiveSession?.generation == generation }
     var renameOccupancy: ArchivePathOccupancy.Overlay? {
         guard listLoading.token == nil, archiveSession?.generation == generation else { return nil }
-        return renameIndex.preparedOccupancy ?? root.editOccupancy
+        return renameIndex.preparedOccupancy
     }
     private let listLoading: ArchiveListLoadingIndicator
     #if DEBUG

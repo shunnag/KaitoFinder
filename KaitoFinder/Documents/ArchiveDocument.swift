@@ -817,7 +817,7 @@ import Synchronization
     private func displayImmediate(_ snapshot: (entries: [ArchiveEntry], generation: UInt64),
                                   session: ArchiveSession, loading: ListLoading, isFirstDisplay: Bool = false) async {
         let configurations = Set(loading.map { $0.controller.filterConfiguration }.filter { !$0.query.isEmpty })
-        let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
+        let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat)
         let filters = isFirstDisplay && configurations.isEmpty ? [:] : await Self.prepareFilters(tree, configurations: configurations)
         guard !(isFirstDisplay && Task.isCancelled), !closed, self.session === session,
               session.generation == snapshot.generation else { return }
@@ -864,7 +864,7 @@ import Synchronization
                 let configurations = Set(loading.map { $0.controller.filterConfiguration }
                     .filter { options.preparesAllFilters || !$0.query.isEmpty })
                 // 変更のない一覧を先に表示し、編集用の全件検査は表示後に進める。
-                let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
+                let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat)
                 let filters = !options.preparesAllFilters && configurations.isEmpty
                     ? [:] : await Self.prepareFilters(tree, configurations: configurations)
                 guard !isCancelled(), isSameArchive(),

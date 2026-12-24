@@ -39,7 +39,6 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
     var nodeCount: Int { rootInfo?.nodeCount ?? 0 }
     var visibleNodeCount: Int { rootInfo?.visibleNodeCount ?? 0 }
     var visibleSize: UInt64? { rootInfo?.visibleSize }
-    private(set) var editOccupancy: ArchivePathOccupancy.Overlay?
     private(set) var treeOrder = 0
     let name: String
     private(set) var path: String = ""
@@ -71,9 +70,8 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
         compressedSize = entry?.compressedSize
     }
 
-    @concurrent static func build(from entries: [ArchiveEntry], format: GyoshukuKit.ArchiveFormat = .zip,
-                                  indexingEdits: Bool = true) async -> EntryNode {
-        tree(from: entries, format: format, indexingEdits: indexingEdits)
+    @concurrent static func build(from entries: [ArchiveEntry], format: GyoshukuKit.ArchiveFormat = .zip) async -> EntryNode {
+        tree(from: entries, format: format)
     }
 
     @concurrent static func buildRenameOccupancy(from entries: [ArchiveEntry], format: GyoshukuKit.ArchiveFormat) async
@@ -96,8 +94,7 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
         return .init(occupancy)
     }
 
-    static func tree(from entries: [ArchiveEntry], format: GyoshukuKit.ArchiveFormat = .zip,
-                     indexingEdits: Bool = false) -> EntryNode {
+    static func tree(from entries: [ArchiveEntry], format: GyoshukuKit.ArchiveFormat = .zip) -> EntryNode {
         #if DEBUG
         let span = ArchiveStageDiagnostics.begin(.treeBuild)
         defer { span?.end() }
@@ -148,7 +145,6 @@ nonisolated final class EntryNode: NSObject, @unchecked Sendable {
             node.size = sum(node.children.lazy.map(\.size))
             node.compressedSize = sum(node.children.lazy.map(\.compressedSize))
         }
-        root.editOccupancy = indexingEdits ? renameOccupancy(from: entries, format: format) : nil
         var directoryNodes: [EntryNode] = []
         var visibleNodeCount = 0
         var visibleSize: UInt64? = 0

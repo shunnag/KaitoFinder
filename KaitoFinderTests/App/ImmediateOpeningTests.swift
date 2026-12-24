@@ -35,7 +35,8 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         try await scenarioWait { gate.isEntered }
         let controller = try controller(document), root = try XCTUnwrap(controller.displayedNode("a.txt").parent)
         XCTAssertEqual(controller.outlineView.numberOfRows, 3)
-        XCTAssertNil(root.editOccupancy)
+        // 占有を作れる一覧でも、準備が終わるまでは使わない。
+        let expected = try XCTUnwrap(EntryNode.renameOccupancy(from: root.archiveEntries, format: .zip))
         XCTAssertNil(controller.renameOccupancy)
         XCTAssertFalse(controller.renameIndexIsReady)
         try validateRename(in: controller, indexed: false)
@@ -43,9 +44,12 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         XCTAssertFalse(controller.isListLoadingVisible)
         gate.release()
         try await scenarioWait { controller.renameIndexIsReady }
-        XCTAssertNotNil(controller.renameOccupancy)
+        let prepared = try XCTUnwrap(controller.renameOccupancy)
         XCTAssertLessThan(try XCTUnwrap(controller.treeDisplayedAt), try XCTUnwrap(controller.renameIndexReadyAt))
-        XCTAssertNil(root.editOccupancy)
+        for path in ["a.txt", "b.txt", "folder", "missing"] {
+            XCTAssertEqual(prepared.selectionCount(at: path), expected.selectionCount(at: path), path)
+            XCTAssertEqual(prepared.isFolder(path), expected.isFolder(path), path)
+        }
         XCTAssertTrue(try controller.displayedNode("a.txt").parent === root)
         try validateRename(in: controller, indexed: true)
         let observed = events.withLock { $0 }
@@ -390,7 +394,7 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         try await assertStays({ !indicator.isVisible }, for: indicator.revealDelay + .milliseconds(100))
     }
 
-    // EntryNode の占有計算（renameOccupancy・editOccupancy・buildRenameOccupancy）と比べる独立の参照実装。
+    // EntryNode の占有計算（renameOccupancy・buildRenameOccupancy）と比べる独立の参照実装。
     // 全項目の名前が正規化済みで pathComponents が key と一致するときだけ占有を積み、1 件でも外れれば nil（fallback）を返す。
     private func legacyOccupancy(_ entries: [ArchiveEntry], format: GyoshukuKit.ArchiveFormat) -> ArchivePathOccupancy.Overlay? {
         var occupancy: ArchivePathOccupancy? = .init()
@@ -420,7 +424,6 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
             for entries in archives {
                 let old = legacyOccupancy(entries, format: format)
                 let results = [EntryNode.renameOccupancy(from: entries, format: format),
-                    EntryNode.tree(from: entries, format: format, indexingEdits: true).editOccupancy,
                     await EntryNode.buildRenameOccupancy(from: entries, format: format)]
                 for result in results {
                     XCTAssertEqual(old == nil, result == nil, "\(format): \(entries.map(\.name))")
