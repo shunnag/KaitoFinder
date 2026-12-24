@@ -1549,49 +1549,27 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let originalFolderPath = currentFolderPath
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        let sheet = ExtractionProgressSheet(progress: progress, title: name == nil
-            ? ArchiveProgressOperation.deleting.title(bundle: bundle) : ArchiveProgressOperation.renaming.title(bundle: bundle),
-            detail: nodes.count == 1 ? nodes[0].name : "", bundle: bundle)
-        editProgressSheet = sheet
-        sheet.begin(on: window)
-        extractionTask = Task { [weak self] in
-            defer {
-                sheet.finish()
-                self?.editProgressSheet = nil
-                self?.clearOperation()
+        let kind: ArchiveProgressOperation = name == nil ? .deleting : .renaming
+        operation.run(title: kind.title(bundle: bundle), detail: nodes.count == 1 ? nodes[0].name : "", on: window) { [weak self] progress in
+            let result: ArchiveEditResult
+            if let name, let node = nodes.first {
+                result = try await document.rename(node, to: name, progress: progress, validated: validatedRename)
+            } else {
+                result = try await document.remove(nodes, progress: progress)
             }
-            do {
-                let result: ArchiveEditResult
+            if result.published, let self {
                 if let name, let node = nodes.first {
-                    result = try await document.rename(node, to: name, progress: progress, validated: validatedRename)
-                } else {
-                    result = try await document.remove(nodes, progress: progress)
+                    let parent = ArchivePath.components(node.path).dropLast().joined(separator: "/")
+                    let renamed = (parent.isEmpty ? name : parent + "/" + name).precomposedStringWithCanonicalMapping
+                    self.followCurrentFolder(from: originalFolderPath, moves: [(node.path, renamed)])
                 }
-                if result.published, let self {
-                    if let name, let node = nodes.first {
-                        let parent = ArchivePath.components(node.path).dropLast().joined(separator: "/")
-                        let renamed = (parent.isEmpty ? name : parent + "/" + name).precomposedStringWithCanonicalMapping
-                        self.followCurrentFolder(from: originalFolderPath, moves: [(node.path, renamed)])
-                    }
-                    if let name, let node = nodes.first, let unfiltered = self.unfilteredViewState {
-                        self.unfilteredViewState = self.viewStateAfterRenaming(unfiltered, node: node, to: name)
-                    }
-                    self.restoreViewState(state)
+                if let name, let node = nodes.first, let unfiltered = self.unfilteredViewState {
+                    self.unfilteredViewState = self.viewStateAfterRenaming(unfiltered, node: node, to: name)
                 }
-                if let reason = result.reloadFailure {
-                    sheet.finish()
-                    self?.reportFailure(reason, .edit(published: true))
-                }
-            } catch {
-                sheet.finish()
-                if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportFailure(self.editFailureReason(error), .edit())
-                }
+                self.restoreViewState(state)
             }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+            return .reloadFailure(result.reloadFailure, .edit(published: true))
+        } onFailure: { [weak self] in self?.reportEditFailure($0) }
     }
 
     private func startMove(nodes: [EntryNode], to folder: String) -> Bool {
