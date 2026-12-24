@@ -1,9 +1,13 @@
 """計測の道具が読むソースと module map が、いまの checkout にあることを確かめる。計測とビルドはしない。"""
+import bz2
 import contextlib
+import hashlib
 import importlib
 import io
+import lzma
 import pathlib
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -54,6 +58,23 @@ class BenchmarkSourceTests(unittest.TestCase):
         self.assertEqual([command[0] for command in commands], ['swift', 'swift', 'swiftc'])
         includes = [value for option, value in zip(commands[-1], commands[-1][1:]) if option == '-I']
         self.assertEqual(includes, ['/products', *(str(path.parent) for path in lha.module_maps(writer))])
+
+    def test_tar_benchmark_reads_every_compressed_stream(self):
+        contents, plain = b'A' * (1 << 20), io.BytesIO()
+        with tarfile.open(fileobj=plain, mode='w') as archive:
+            member = tarfile.TarInfo('payload.bin')
+            member.size = len(contents)
+            archive.addfile(member, io.BytesIO(contents))
+        halves = [plain.getvalue()[:1 << 19], plain.getvalue()[1 << 19:]]
+        digest = hashlib.sha256(contents).hexdigest()
+        with tempfile.TemporaryDirectory(prefix='kaito-benchmark-sources-') as temporary:
+            for kind, codec in [('xz', lzma), ('bz2', bz2)]:
+                with self.subTest(kind):
+                    path = pathlib.Path(temporary, 'payload.tar.' + kind)
+                    path.write_bytes(b''.join(map(codec.compress, halves)))
+                    tar.check_payload(path, kind, 1, digest)
+                    with self.assertRaises(AssertionError):
+                        tar.check_payload(path, kind, 1, hashlib.sha256(b'').hexdigest())
 
 
 if __name__ == '__main__':
