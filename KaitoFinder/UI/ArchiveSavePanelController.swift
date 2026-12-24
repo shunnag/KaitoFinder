@@ -74,9 +74,9 @@ final class ArchiveSavePanelController {
         guard methods.indices.contains(index) else { return }
         rememberChoice()
         method = methods[index]
-        if let saved = methodLevels[methodChoiceKey] { level = saved }
-        else if let capability, capability.codec.keepsOwnLevel { level = Level(rawValue: capability.savedLevel(in: store.preferences))! }
-        if let capability, !capability.levels.contains(level) { level = capability.standardLevel }
+        if let capability {
+            level = capability.startingLevel(remembered: methodLevels[methodChoiceKey], previous: level, in: store.preferences)
+        }
         rememberChoice()
     }
 
@@ -214,6 +214,15 @@ final class ArchiveSavePanelController {
             format = ArchiveCreationPlan.archiveFormat(for: singleStreamFormat!)
             resetChoice()
         }
+    }
+}
+
+nonisolated extension CompressionCapability {
+    /// 方式を選び直したときに始めるレベル。その方式で選んだレベルが残っていればそれを使い、なければ専用の項目を持つ方式は
+    /// 保存したレベル、ほかの方式は直前のレベルから始める。使えないレベルは既定値に直す。
+    func startingLevel(remembered: Level?, previous: Level, in preferences: ArchivePreferences) -> Level {
+        let level = remembered ?? (codec.keepsOwnLevel ? Level(rawValue: savedLevel(in: preferences))! : previous)
+        return levels.contains(level) ? level : standardLevel
     }
 }
 

@@ -513,9 +513,8 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
         }
         for (popup, format) in [(controller.sevenZipMethodPopup, GyoshukuKit.ArchiveFormat.sevenZip),
                                 (controller.lhaMethodPopup, .lha)] {
-            let compression = controller.viewModel.compressionController(for: format)
             let standard = format == .sevenZip ? ArchivePreferences().sevenZipMethod.rawValue : ArchivePreferences().lhaMethod.rawValue
-            XCTAssertEqual(popup.itemTitles, compression.methods.map {
+            XCTAssertEqual(popup.itemTitles, CompressionCapability.methods(for: format).map {
                 $0.rawValue.lowercased() == standard ? String(format: String(localized: "%@（デフォルト）"), $0.title()) : $0.title()
             })
         }
@@ -528,11 +527,11 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
             (controller.tarLZMALevelPopup, .tarLZMA, \.tarLZMALevel)
         ]
         for (popup, format, key) in levels {
-            let compression = controller.viewModel.compressionController(for: format)
+            let compression = controller.viewModel.display.compressionChoice(for: format).capability
             XCTAssertEqual(popup.itemTitles, compression.levels.map {
                 $0.title(startsAtZero: compression.startsAtZero, zstd: compression.usesZstd)
             })
-            XCTAssertEqual(popup.isEnabled, compression.isLevelEnabled)
+            XCTAssertTrue(popup.isEnabled)
             for (index, level) in compression.levels.enumerated() {
                 popup.selectItem(at: index)
                 sendAction(popup)
@@ -541,10 +540,8 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
                 XCTAssertEqual(store.preferences.defaultFormat, .zip)
             }
         }
-        XCTAssertEqual(controller.sevenZipSolidCheckbox.isEnabled,
-                       controller.viewModel.compressionController(for: .sevenZip).showsSevenZipOptions)
-        XCTAssertEqual(controller.sevenZipFilterPopup.isEnabled,
-                       controller.viewModel.compressionController(for: .sevenZip).showsSevenZipOptions)
+        XCTAssertTrue(controller.sevenZipSolidCheckbox.isEnabled)
+        XCTAssertTrue(controller.sevenZipFilterPopup.isEnabled)
     }
 
     @MainActor func testCompressionHelpUpdatesWithoutChangingPaneOrWindowSize() throws {
@@ -1207,14 +1204,14 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
             let controller = PreferencesWindowController(store: store, bundle: bundle)
             defer { controller.close() }
             let defaults = ArchivePreferences()
-            let sevenZip = controller.viewModel.compressionController(for: .sevenZip)
-            let lha = controller.viewModel.compressionController(for: .lha)
+            let display = controller.viewModel.display
             let popups: [(NSPopUpButton, [String], Int)] = [
                 (controller.zipMethodPopup, [String(localized: "Deflate", bundle: bundle), String(localized: "無圧縮", bundle: bundle),
                                              "BZip2", "LZMA", "XZ", String(localized: "Zstandard", bundle: bundle), String(localized: "PPMd", bundle: bundle)],
                  try XCTUnwrap(PreferencesViewModel.zipMethods.firstIndex(of: defaults.zipMethod))),
-                (controller.sevenZipMethodPopup, sevenZip.methods.map { $0.title(bundle: bundle) }, sevenZip.selectedMethodIndex),
-                (controller.lhaMethodPopup, lha.methods.map { $0.title(bundle: bundle) }, lha.selectedMethodIndex),
+                (controller.sevenZipMethodPopup, CompressionCapability.methods(for: .sevenZip).map { $0.title(bundle: bundle) },
+                 display.methodIndex(for: .sevenZip)),
+                (controller.lhaMethodPopup, CompressionCapability.methods(for: .lha).map { $0.title(bundle: bundle) }, display.methodIndex(for: .lha)),
                 (controller.sevenZipFilterPopup, ArchivePreferences.SevenZipFilter.allCases.map { $0.title(bundle: bundle) },
                  try XCTUnwrap(ArchivePreferences.SevenZipFilter.allCases.firstIndex(of: defaults.sevenZipFilter)))
             ]
@@ -1236,13 +1233,12 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
         func saved() -> ArchivePreferences { ArchivePreferencesStore(defaults: suite.defaults).preferences }
         let sevenZipMethods: [ArchivePreferences.SevenZipMethod] = [.lzma2, .lzma, .deflate, .bzip2, .ppmd]
         for (methodIndex, method) in sevenZipMethods.enumerated() {
-            model.selectSevenZipMethod(at: methodIndex)
-            XCTAssertEqual(model.sevenZipMethodIndex, methodIndex)
+            model.selectMethod(at: methodIndex, for: .sevenZip)
+            XCTAssertEqual(model.display.methodIndex(for: .sevenZip), methodIndex)
             XCTAssertEqual(saved().sevenZipMethod, method)
-            let compression = model.compressionController(for: .sevenZip)
-            for (index, level) in compression.levels.enumerated() {
-                model.selectSevenZipLevel(at: index)
-                XCTAssertEqual(model.sevenZipLevelIndex, index)
+            for (index, level) in model.display.compressionChoice(for: .sevenZip).capability.levels.enumerated() {
+                model.selectLevel(at: index, for: .sevenZip)
+                XCTAssertEqual(model.display.levelIndex(for: .sevenZip), index)
                 let preferences = saved()
                 if method == .ppmd && level != .none {
                     XCTAssertEqual(preferences.sevenZipPPMdLevel, level.rawValue)
@@ -1250,33 +1246,30 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
                 } else { XCTAssertEqual(preferences.sevenZipLevel, level.rawValue) }
             }
         }
-        model.selectSevenZipMethod(at: 4)
-        model.selectSevenZipLevel(at: 0)
+        model.selectMethod(at: 4, for: .sevenZip)
+        model.selectLevel(at: 0, for: .sevenZip)
         XCTAssertEqual(saved().sevenZipLevel, -1)
-        model.selectSevenZipLevel(at: 2)
+        model.selectLevel(at: 2, for: .sevenZip)
         XCTAssertEqual(saved().sevenZipLevel, 6)
         XCTAssertEqual(saved().sevenZipPPMdLevel, 2)
         for (index, method) in [ArchivePreferences.LhaMethod.lh5, .lh6, .lh7].enumerated() {
-            model.selectLHAMethod(at: index)
-            XCTAssertEqual(model.lhaMethodIndex, index)
+            model.selectMethod(at: index, for: .lha)
+            XCTAssertEqual(model.display.methodIndex(for: .lha), index)
             XCTAssertEqual(saved().lhaMethod, method)
-            for (levelIndex, level) in model.compressionController(for: .lha).levels.enumerated() {
-                model.selectLHALevel(at: levelIndex)
+            for (levelIndex, level) in model.display.compressionChoice(for: .lha).capability.levels.enumerated() {
+                model.selectLevel(at: levelIndex, for: .lha)
                 XCTAssertEqual(saved().lhaLevel, level.rawValue)
-                XCTAssertEqual(model.lhaLevelIndex, levelIndex)
+                XCTAssertEqual(model.display.levelIndex(for: .lha), levelIndex)
             }
         }
-        let tarSelections: [(GyoshukuKit.ArchiveFormat, (Int) -> Void, KeyPath<ArchivePreferences, Int>)] = [
-            (.tarXZ, { model.selectTarXZLevel(at: $0) }, \.tarXZLevel),
-            (.tarZstd, { model.selectTarZstdLevel(at: $0) }, \.tarZstdLevel),
-            (.tarLzip, { model.selectTarLzipLevel(at: $0) }, \.tarLzipLevel),
-            (.tarLZMA, { model.selectTarLZMALevel(at: $0) }, \.tarLZMALevel)
+        let tarSelections: [(GyoshukuKit.ArchiveFormat, KeyPath<ArchivePreferences, Int>)] = [
+            (.tarXZ, \.tarXZLevel), (.tarZstd, \.tarZstdLevel), (.tarLzip, \.tarLzipLevel), (.tarLZMA, \.tarLZMALevel)
         ]
-        for (format, select, key) in tarSelections {
-            for (index, level) in model.compressionController(for: format).levels.enumerated() {
-                select(index)
+        for (format, key) in tarSelections {
+            for (index, level) in model.display.compressionChoice(for: format).capability.levels.enumerated() {
+                model.selectLevel(at: index, for: format)
                 XCTAssertEqual(saved()[keyPath: key], level.rawValue)
-                XCTAssertEqual(model.compressionController(for: format).selectedLevelIndex, index)
+                XCTAssertEqual(model.display.levelIndex(for: format), index)
             }
         }
         for enabled in [true, false] {
@@ -1289,12 +1282,16 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
         }
         let before = saved()
         for index in [-1, 99] {
-            model.selectSevenZipMethod(at: index)
-            model.selectSevenZipLevel(at: index)
             model.selectSevenZipFilter(at: index)
-            model.selectLHAMethod(at: index)
-            model.selectLHALevel(at: index)
-            for (_, select, _) in tarSelections { select(index) }
+            for format in PreferencesViewModel.additionalFormats {
+                model.selectMethod(at: index, for: format)
+                model.selectLevel(at: index, for: format)
+            }
+        }
+        // ZIP・gzip・bzip2 は別の操作で保存する。レベルのない形式と同じく、ここからは変えない。
+        for format in ArchivePreferences.formats where !PreferencesViewModel.additionalFormats.contains(format) {
+            model.selectMethod(at: 1, for: format)
+            model.selectLevel(at: 1, for: format)
         }
         XCTAssertEqual(saved(), before)
     }

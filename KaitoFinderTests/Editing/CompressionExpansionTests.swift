@@ -161,15 +161,16 @@ nonisolated final class CompressionExpansionTests: XCTestCase {
         let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
         let model = PreferencesViewModel(store: store)
         for format in PreferencesViewModel.additionalFormats {
-            let controller = model.compressionController(for: format)
-            for methodIndex in controller.methods.isEmpty ? [0] : Array(controller.methods.indices) {
-                controller.selectMethod(at: methodIndex)
-                for levelIndex in controller.levels.indices {
-                    controller.selectLevel(at: levelIndex)
-                    model.changeCompressionDefault(controller)
-                    let restored = model.compressionController(for: format)
-                    XCTAssertEqual(restored.method, controller.method)
-                    XCTAssertEqual(restored.level, controller.level)
+            let methods = CompressionCapability.methods(for: format)
+            for methodIndex in methods.isEmpty ? [0] : Array(methods.indices) {
+                model.selectMethod(at: methodIndex, for: format)
+                let capability = model.display.compressionChoice(for: format).capability
+                XCTAssertEqual(capability.method, methods.isEmpty ? nil : methods[methodIndex])
+                for (levelIndex, level) in capability.levels.enumerated() {
+                    model.selectLevel(at: levelIndex, for: format)
+                    let restored = model.display.compressionChoice(for: format)
+                    XCTAssertEqual(restored.capability.method, capability.method)
+                    XCTAssertEqual(restored.level, level)
                     XCTAssertEqual(store.preferences.defaultFormat, .zip)
                 }
             }
@@ -222,25 +223,14 @@ nonisolated final class CompressionExpansionTests: XCTestCase {
             let choices = reference.compressionController(for: format)
             for index in -1...choices.methods.count {
                 restore(stored)
-                switch format {
-                case .sevenZip: model.selectSevenZipMethod(at: index)
-                case .lha: model.selectLHAMethod(at: index)
-                default: continue
-                }
+                model.selectMethod(at: index, for: format)
                 reference.selectCompressionMethod(at: index, for: format)
                 XCTAssertEqual(ReferenceArchivePreferencesStore(defaults: suite.defaults).preferences, reference.preferences,
                                "\(format) method \(index) \(stored)")
             }
             for index in -1...choices.levels.count {
                 restore(stored)
-                switch format {
-                case .sevenZip: model.selectSevenZipLevel(at: index)
-                case .lha: model.selectLHALevel(at: index)
-                case .tarXZ: model.selectTarXZLevel(at: index)
-                case .tarZstd: model.selectTarZstdLevel(at: index)
-                case .tarLzip: model.selectTarLzipLevel(at: index)
-                default: model.selectTarLZMALevel(at: index)
-                }
+                model.selectLevel(at: index, for: format)
                 reference.selectCompressionLevel(at: index, for: format)
                 XCTAssertEqual(ReferenceArchivePreferencesStore(defaults: suite.defaults).preferences, reference.preferences,
                                "\(format) level \(index) \(stored)")
@@ -573,13 +563,13 @@ nonisolated final class CompressionExpansionTests: XCTestCase {
         for source in sources { try bytes.write(to: source) }
         for solid in [false, true] {
             for filter in ArchivePreferences.SevenZipFilter.allCases {
-                let controller = model.compressionController(for: .sevenZip)
-                controller.selectMethod(at: controller.methods.firstIndex(of: .ppmd)!)
-                controller.selectLevel(at: controller.levels.firstIndex(of: .normal)!)
-                controller.sevenZipSolid = solid
-                controller.sevenZipFilter = filter
-                model.changeCompressionDefault(controller)
+                model.selectMethod(at: CompressionCapability.methods(for: .sevenZip).firstIndex(of: .ppmd)!, for: .sevenZip)
+                model.selectLevel(at: model.display.compressionChoice(for: .sevenZip).capability.levels.firstIndex(of: .normal)!, for: .sevenZip)
+                model.changeSevenZipSolid(to: solid)
+                model.selectSevenZipFilter(at: ArchivePreferences.SevenZipFilter.allCases.firstIndex(of: filter)!)
                 let restored = model.compressionController(for: .sevenZip)
+                XCTAssertEqual(restored.method, .ppmd)
+                XCTAssertEqual(restored.level, .normal)
                 XCTAssertEqual(restored.sevenZipSolid, solid)
                 XCTAssertEqual(restored.sevenZipFilter, filter)
                 XCTAssertEqual(restored.writerOptions.sevenZipSolid, solid ? .on(blockSize: nil, filesPerBlock: nil) : .off)
@@ -612,10 +602,10 @@ nonisolated final class CompressionExpansionTests: XCTestCase {
                         if filter == .delta { XCTAssertEqual(coder.properties, [3]) }
                     } else { XCTAssertEqual(folder.coders.count, 1) }
                 }
-                controller.selectFormat(at: ArchivePreferences.formats.firstIndex(of: .zip)!, persistsDefault: false)
-                XCTAssertFalse(controller.showsSevenZipOptions)
-                XCTAssertEqual(controller.writerOptions.sevenZipSolid, .off)
-                XCTAssertEqual(controller.writerOptions.sevenZipFilter, .none)
+                restored.selectFormat(at: ArchivePreferences.formats.firstIndex(of: .zip)!, persistsDefault: false)
+                XCTAssertFalse(restored.showsSevenZipOptions)
+                XCTAssertEqual(restored.writerOptions.sevenZipSolid, .off)
+                XCTAssertEqual(restored.writerOptions.sevenZipFilter, .none)
             }
         }
         // 保存パネルの指定は、その時点の設定を上書きして作成計画まで届く。
@@ -709,4 +699,46 @@ nonisolated final class CompressionExpansionTests: XCTestCase {
             for unit in localizations.values { XCTAssertEqual(unit.stringUnit.state, "translated") }
         }
     }
+}
+
+/// 形式ごとの操作を `selectMethod(at:for:)` と `selectLevel(at:for:)` にまとめる前の名前。
+/// WriterOptionsReferenceTests は整理の前後で同じ検査を続けるため、この名前のまま製品側の処理を呼ぶ。
+@MainActor extension PreferencesViewModel {
+    /// 設定画面で選ぶ方式とレベルは、保存パネルで `format` を選んだ直後と一致する。標準フォーマットは変えない。
+    func compressionController(for format: GyoshukuKit.ArchiveFormat) -> ArchiveSavePanelController {
+        let controller = ArchiveSavePanelController(store: store)
+        controller.selectFormat(at: ArchivePreferences.formats.firstIndex(of: format)!, persistsDefault: false)
+        return controller
+    }
+
+    /// 保存パネルのモデルでの選択を、設定画面と同じ規則で保存する。
+    func changeCompressionDefault(_ controller: ArchiveSavePanelController) {
+        guard Self.additionalFormats.contains(controller.format),
+              let capability = CompressionCapability.find(controller.format, controller.method) else { return }
+        var value = store.preferences
+        capability.save(controller.level, to: &value)
+        if controller.format == .sevenZip {
+            value.sevenZipSolid = controller.sevenZipSolid
+            value.sevenZipFilter = controller.sevenZipFilter
+        }
+        store.preferences = value
+    }
+
+    var sevenZipMethodIndex: Int { display.methodIndex(for: .sevenZip) }
+    var sevenZipLevelIndex: Int { display.levelIndex(for: .sevenZip) }
+    var lhaMethodIndex: Int { display.methodIndex(for: .lha) }
+    var lhaLevelIndex: Int { display.levelIndex(for: .lha) }
+    var tarXZLevelIndex: Int { display.levelIndex(for: .tarXZ) }
+    var tarZstdLevelIndex: Int { display.levelIndex(for: .tarZstd) }
+    var tarLzipLevelIndex: Int { display.levelIndex(for: .tarLzip) }
+    var tarLZMALevelIndex: Int { display.levelIndex(for: .tarLZMA) }
+
+    func selectSevenZipMethod(at index: Int) { selectMethod(at: index, for: .sevenZip) }
+    func selectSevenZipLevel(at index: Int) { selectLevel(at: index, for: .sevenZip) }
+    func selectLHAMethod(at index: Int) { selectMethod(at: index, for: .lha) }
+    func selectLHALevel(at index: Int) { selectLevel(at: index, for: .lha) }
+    func selectTarXZLevel(at index: Int) { selectLevel(at: index, for: .tarXZ) }
+    func selectTarZstdLevel(at index: Int) { selectLevel(at: index, for: .tarZstd) }
+    func selectTarLzipLevel(at index: Int) { selectLevel(at: index, for: .tarLzip) }
+    func selectTarLZMALevel(at index: Int) { selectLevel(at: index, for: .tarLZMA) }
 }

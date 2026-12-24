@@ -95,6 +95,21 @@ struct PreferencesDisplay {
         let saved = CompressionCapability.saved(for: format, in: preferences)
         return (saved.capability!, saved.level)
     }
+
+    func methodIndex(for format: GyoshukuKit.ArchiveFormat) -> Int {
+        let method = compressionChoice(for: format).capability.method
+        return CompressionCapability.methods(for: format).firstIndex { $0 == method } ?? 0
+    }
+
+    func levelIndex(for format: GyoshukuKit.ArchiveFormat) -> Int {
+        let choice = compressionChoice(for: format)
+        return choice.capability.levels.firstIndex(of: choice.level) ?? 0
+    }
+
+    func levelTitles(for format: GyoshukuKit.ArchiveFormat) -> [String] {
+        let capability = compressionChoice(for: format).capability
+        return capability.levels.map { $0.title(bundle: bundle, startsAtZero: capability.startsAtZero, zstd: capability.usesZstd) }
+    }
 }
 
 /// 画面を出さずに、各コントロールの選択と即時保存を検証できる。
@@ -121,7 +136,7 @@ struct PreferencesDisplay {
     static let openingBehaviors = ArchivePreferences.OpeningBehavior.allCases
     static let folderOpenings = ArchivePreferences.FolderOpening.allCases
     static let powerPolicies = ArchivePreferences.PowerPolicy.allCases
-    private let store: ArchivePreferencesStore
+    let store: ArchivePreferencesStore
     let hardware: ArchiveHardware
     private let bundle: Bundle
 
@@ -154,12 +169,26 @@ struct PreferencesDisplay {
 
     func changePrefersSpeed(to enabled: Bool) { store.preferences.prefersSpeed = enabled }
 
+    /// 方式とレベルをポップアップで選び、一組で保存する形式。ZIP・gzip・bzip2 はスライダーでレベルだけを保存する。
     static let additionalFormats: [GyoshukuKit.ArchiveFormat] = [.tarXZ, .tarZstd, .tarLzip, .tarLZMA, .sevenZip, .lha]
 
-    func compressionController(for format: GyoshukuKit.ArchiveFormat) -> ArchiveSavePanelController {
-        let controller = ArchiveSavePanelController(store: store)
-        controller.selectFormat(at: ArchivePreferences.formats.firstIndex(of: format)!, persistsDefault: false)
-        return controller
+    func selectMethod(at index: Int, for format: GyoshukuKit.ArchiveFormat) {
+        guard Self.additionalFormats.contains(format), CompressionCapability.methods(for: format).indices.contains(index) else { return }
+        var value = store.preferences
+        let saved = CompressionCapability.saved(for: format, in: value), capability = CompressionCapability.choices(for: format)[index]
+        // 選択中の方式を選び直しても、保存したレベルを変えない。
+        let level = capability.startingLevel(remembered: capability.method == saved.capability?.method ? saved.level : nil,
+                                             previous: saved.level, in: value)
+        capability.save(level, to: &value)
+        store.preferences = value
+    }
+
+    func selectLevel(at index: Int, for format: GyoshukuKit.ArchiveFormat) {
+        var value = store.preferences
+        guard Self.additionalFormats.contains(format), let capability = CompressionCapability.saved(for: format, in: value).capability,
+              capability.levels.indices.contains(index) else { return }
+        capability.save(capability.levels[index], to: &value)
+        store.preferences = value
     }
 
     // 一つの形式だけをコピーし、通知も一度の保存にまとめる。
@@ -202,54 +231,11 @@ struct PreferencesDisplay {
         }
     }
 
-    var sevenZipMethodIndex: Int { compressionController(for: .sevenZip).selectedMethodIndex }
-    var sevenZipLevelIndex: Int { compressionController(for: .sevenZip).selectedLevelIndex }
-    var lhaMethodIndex: Int { compressionController(for: .lha).selectedMethodIndex }
-    var lhaLevelIndex: Int { compressionController(for: .lha).selectedLevelIndex }
-    var tarXZLevelIndex: Int { compressionController(for: .tarXZ).selectedLevelIndex }
-    var tarZstdLevelIndex: Int { compressionController(for: .tarZstd).selectedLevelIndex }
-    var tarLzipLevelIndex: Int { compressionController(for: .tarLzip).selectedLevelIndex }
-    var tarLZMALevelIndex: Int { compressionController(for: .tarLZMA).selectedLevelIndex }
-
-    func selectSevenZipMethod(at index: Int) { selectCompressionMethod(at: index, for: .sevenZip) }
-    func selectSevenZipLevel(at index: Int) { selectCompressionLevel(at: index, for: .sevenZip) }
-    func selectLHAMethod(at index: Int) { selectCompressionMethod(at: index, for: .lha) }
-    func selectLHALevel(at index: Int) { selectCompressionLevel(at: index, for: .lha) }
-    func selectTarXZLevel(at index: Int) { selectCompressionLevel(at: index, for: .tarXZ) }
-    func selectTarZstdLevel(at index: Int) { selectCompressionLevel(at: index, for: .tarZstd) }
-    func selectTarLzipLevel(at index: Int) { selectCompressionLevel(at: index, for: .tarLzip) }
-    func selectTarLZMALevel(at index: Int) { selectCompressionLevel(at: index, for: .tarLZMA) }
     func changeSevenZipSolid(to enabled: Bool) { store.preferences.sevenZipSolid = enabled }
     func selectSevenZipFilter(at index: Int) {
         let filters = ArchivePreferences.SevenZipFilter.allCases
         guard filters.indices.contains(index) else { return }
         store.preferences.sevenZipFilter = filters[index]
-    }
-
-    private func selectCompressionMethod(at index: Int, for format: GyoshukuKit.ArchiveFormat) {
-        let controller = compressionController(for: format)
-        guard controller.methods.indices.contains(index) else { return }
-        controller.selectMethod(at: index)
-        changeCompressionDefault(controller)
-    }
-
-    private func selectCompressionLevel(at index: Int, for format: GyoshukuKit.ArchiveFormat) {
-        let controller = compressionController(for: format)
-        guard controller.levels.indices.contains(index) else { return }
-        controller.selectLevel(at: index)
-        changeCompressionDefault(controller)
-    }
-
-    func changeCompressionDefault(_ controller: ArchiveSavePanelController) {
-        guard Self.additionalFormats.contains(controller.format),
-              let capability = CompressionCapability.find(controller.format, controller.method) else { return }
-        var value = store.preferences
-        capability.save(controller.level, to: &value)
-        if controller.format == .sevenZip {
-            value.sevenZipSolid = controller.sevenZipSolid
-            value.sevenZipFilter = controller.sevenZipFilter
-        }
-        store.preferences = value
     }
 
     func selectDefaultFormat(at index: Int) {
@@ -688,10 +674,10 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         prefersSpeedNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         prefersSpeedNote.textColor = .secondaryLabelColor
         reserveDescription(zipMethodDescription, texts: PreferencesViewModel.zipMethods.map { CompressionOptionHelp.zip($0, bundle: bundle) })
-        reserveDescription(sevenZipMethodDescription, texts: viewModel.compressionController(for: .sevenZip).methods.map {
+        reserveDescription(sevenZipMethodDescription, texts: CompressionCapability.methods(for: .sevenZip).map {
             CompressionOptionHelp.sevenZip($0, bundle: bundle)
         })
-        reserveDescription(lhaMethodDescription, texts: viewModel.compressionController(for: .lha).methods.map {
+        reserveDescription(lhaMethodDescription, texts: CompressionCapability.methods(for: .lha).map {
             CompressionOptionHelp.lha($0, bundle: bundle)
         })
         let tarNote = secondaryNote(String(localized: "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。", bundle: bundle))
@@ -862,14 +848,12 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         }
         sevenZipFilterPopup.setAccessibilityLabel(String(localized: "フィルタ", bundle: bundle))
         // 最長のレベル名も初期計測に含め、方式の変更で幅を変えない。
+        let display = viewModel.display
         for (popup, format) in compressionLevelPopups {
-            let controller = viewModel.compressionController(for: format)
-            popup.addItems(withTitles: controller.levels.map {
-                $0.title(bundle: bundle, startsAtZero: controller.startsAtZero, zstd: controller.usesZstd)
-            })
+            popup.addItems(withTitles: display.levelTitles(for: format))
             popup.toolTip = CompressionOptionHelp.level(bundle: bundle)
         }
-        for (popup, format) in [(sevenZipMethodPopup, GyoshukuKit.ArchiveFormat.sevenZip), (lhaMethodPopup, .lha)] {
+        for (popup, format) in compressionMethodPopups {
             let methods = CompressionCapability.methods(for: format)
             popup.addItems(withTitles: methods.map { $0.title(bundle: bundle) })
             if let method = CompressionCapability.saved(for: format, in: defaults).capability?.method, let index = methods.firstIndex(of: method) {
@@ -905,14 +889,6 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
             (powerPolicyPopup, #selector(changePowerPolicy(_:))),
             (dictionaryLimitPopup, #selector(changeDictionaryLimit(_:))),
             (prefersSpeedCheckbox, #selector(changePrefersSpeed(_:))),
-            (sevenZipMethodPopup, #selector(changeSevenZipMethod(_:))),
-            (sevenZipLevelPopup, #selector(changeSevenZipLevel(_:))),
-            (lhaMethodPopup, #selector(changeLHAMethod(_:))),
-            (lhaLevelPopup, #selector(changeLHALevel(_:))),
-            (tarXZLevelPopup, #selector(changeTarXZLevel(_:))),
-            (tarZstdLevelPopup, #selector(changeTarZstdLevel(_:))),
-            (tarLzipLevelPopup, #selector(changeTarLzipLevel(_:))),
-            (tarLZMALevelPopup, #selector(changeTarLZMALevel(_:))),
             (sevenZipSolidCheckbox, #selector(changeSevenZipSolid(_:))),
             (sevenZipFilterPopup, #selector(changeSevenZipFilter(_:))),
             (zipMethodPopup, #selector(changeZipMethod(_:))),
@@ -930,6 +906,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
             (checkForUpdatesButton, #selector(checkForUpdates(_:)))
         ]
         for (control, action) in actions { control.target = self; control.action = action }
+        for (popup, _) in compressionMethodPopups { popup.target = self; popup.action = #selector(changeCompressionMethod(_:)) }
+        for (popup, _) in compressionLevelPopups { popup.target = self; popup.action = #selector(changeCompressionLevel(_:)) }
         zipLevelSlider.setAccessibilityLabel(String(localized: "圧縮レベル", bundle: bundle))
         tarGzipLevelSlider.setAccessibilityLabel(String(localized: "gzipレベル", bundle: bundle))
         tarBzip2LevelSlider.setAccessibilityLabel(String(localized: "bzip2レベル", bundle: bundle))
@@ -1322,6 +1300,10 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         revealsExtractedItemsInFinderCheckbox.state = preferences.revealsExtractedItemsInFinder ? .on : .off
     }
 
+    // 方式とレベルのポップアップが、どの形式を変更するか。
+    private var compressionMethodPopups: [(NSPopUpButton, GyoshukuKit.ArchiveFormat)] {
+        [(sevenZipMethodPopup, .sevenZip), (lhaMethodPopup, .lha)]
+    }
     private var compressionLevelPopups: [(NSPopUpButton, GyoshukuKit.ArchiveFormat)] {
         [(sevenZipLevelPopup, .sevenZip), (lhaLevelPopup, .lha), (tarXZLevelPopup, .tarXZ),
          (tarZstdLevelPopup, .tarZstd), (tarLzipLevelPopup, .tarLzip), (tarLZMALevelPopup, .tarLZMA)]
@@ -1329,21 +1311,14 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
 
     private func refreshCompressionFormats(_ display: PreferencesDisplay) {
         for (popup, format) in compressionLevelPopups {
-            let choice = display.compressionChoice(for: format), capability = choice.capability
-            let titles = capability.levels.map {
-                $0.title(bundle: bundle, startsAtZero: capability.startsAtZero, zstd: capability.usesZstd)
-            }
+            let titles = display.levelTitles(for: format)
             if popup.itemTitles != titles {
                 popup.removeAllItems()
                 popup.addItems(withTitles: titles)
             }
-            popup.selectItem(at: capability.levels.firstIndex(of: choice.level) ?? 0)
+            popup.selectItem(at: display.levelIndex(for: format))
         }
-        let methodPopups = [(sevenZipMethodPopup, GyoshukuKit.ArchiveFormat.sevenZip), (lhaMethodPopup, .lha)]
-        for (popup, format) in methodPopups {
-            let method = display.compressionChoice(for: format).capability.method
-            popup.selectItem(at: CompressionCapability.methods(for: format).firstIndex { $0 == method } ?? 0)
-        }
+        for (popup, format) in compressionMethodPopups { popup.selectItem(at: display.methodIndex(for: format)) }
         sevenZipSolidCheckbox.state = display.preferences.sevenZipSolid ? .on : .off
         sevenZipFilterPopup.selectItem(at: ArchivePreferences.SevenZipFilter.allCases.firstIndex(of: display.preferences.sevenZipFilter)!)
         sevenZipSolidNote.isHidden = !display.preferences.sevenZipSolid
@@ -1366,14 +1341,14 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
 
     @objc private func changeSevenZipSolid(_ sender: NSButton) { viewModel.changeSevenZipSolid(to: sender.state == .on) }
     @objc private func changeSevenZipFilter(_ sender: NSPopUpButton) { viewModel.selectSevenZipFilter(at: sender.indexOfSelectedItem) }
-    @objc private func changeSevenZipMethod(_ sender: NSPopUpButton) { viewModel.selectSevenZipMethod(at: sender.indexOfSelectedItem) }
-    @objc private func changeSevenZipLevel(_ sender: NSPopUpButton) { viewModel.selectSevenZipLevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeLHAMethod(_ sender: NSPopUpButton) { viewModel.selectLHAMethod(at: sender.indexOfSelectedItem) }
-    @objc private func changeLHALevel(_ sender: NSPopUpButton) { viewModel.selectLHALevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeTarXZLevel(_ sender: NSPopUpButton) { viewModel.selectTarXZLevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeTarZstdLevel(_ sender: NSPopUpButton) { viewModel.selectTarZstdLevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeTarLzipLevel(_ sender: NSPopUpButton) { viewModel.selectTarLzipLevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeTarLZMALevel(_ sender: NSPopUpButton) { viewModel.selectTarLZMALevel(at: sender.indexOfSelectedItem) }
+    @objc private func changeCompressionMethod(_ sender: NSPopUpButton) {
+        guard let format = compressionMethodPopups.first(where: { $0.0 === sender })?.1 else { return }
+        viewModel.selectMethod(at: sender.indexOfSelectedItem, for: format)
+    }
+    @objc private func changeCompressionLevel(_ sender: NSPopUpButton) {
+        guard let format = compressionLevelPopups.first(where: { $0.0 === sender })?.1 else { return }
+        viewModel.selectLevel(at: sender.indexOfSelectedItem, for: format)
+    }
 
     @objc private func changeDefaultFormat(_ sender: NSPopUpButton) { viewModel.selectDefaultFormat(at: sender.indexOfSelectedItem) }
     @objc private func changeSaveBehavior(_ sender: NSPopUpButton) { viewModel.selectSaveBehavior(at: sender.indexOfSelectedItem) }
