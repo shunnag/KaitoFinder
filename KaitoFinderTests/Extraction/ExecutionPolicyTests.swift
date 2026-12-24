@@ -103,8 +103,50 @@ nonisolated final class ExecutionPolicyTests: XCTestCase {
         XCTAssertEqual(constructions { _ = ReaderOptions.kaitoFinder() }, 1)
         XCTAssertEqual(constructions { _ = ReaderOptions.kaitoFinder(password: "p", defaults: suite.defaults) }, 1)
         XCTAssertEqual(constructions { _ = ReaderOptions.kaitoFinderVerification() }, 1)
+        let policy = ArchiveExecutionPolicy(preferences: .init())
+        XCTAssertEqual(constructions { _ = ReaderOptions.kaitoFinder(policy: policy) }, 1)
     }
     #endif
+
+    @MainActor func testPolicyFromPreferencesGivesTheReaderOptionsOfTheStoredPreferences() throws {
+        let scope = ArchiveKeyDerivationScope.kaitoFinder()
+        try forEachStoredPolicy { suite, hardware, message in
+            let preferences = ArchivePreferencesStore(defaults: suite.defaults).preferences
+            let policy = ArchiveExecutionPolicy(preferences: preferences, hardware: hardware)
+            XCTAssertEqual(policy.powerPolicy, preferences.powerPolicy, message)
+            XCTAssertEqual(policy.explicitThreads ?? 0, preferences.compressionThreads, message)
+            XCTAssertEqual(policy.explicitThreads, (suite.defaults.object(forKey: Key.compressionThreads) as? NSNumber)?.intValue, message)
+            for (password, scope) in [(nil, nil), ("secret", scope)] as [(String?, ArchiveKeyDerivationScope?)] {
+                let options = ReaderOptions.kaitoFinder(password: password, keyDerivationScope: scope, policy: policy)
+                assertEqual(options, Reference.readerOptions(password: password, scope: scope, defaults: suite.defaults,
+                                                             hardware: hardware, verification: false), message)
+                XCTAssertNil(options.decodeThreads, message)
+            }
+        }
+    }
+
+    /// 開いた後の設定の変更は、次の展開から使う。辞書上限は、reader を開いたときの値のまま。
+    @MainActor func testSessionPolicyFollowsTheCurrentDocumentPreferences() async throws {
+        let archives = [try ScenarioFixture(script: ScenarioFixture.zipScript(count: 1, size: 1)),
+                        try ScenarioFixture(script: "with tarfile.open(p, 'w') as t: t.addfile(tarfile.TarInfo('empty'))", suffix: "tar")]
+        for fixture in archives {
+            let current = Mutex(ArchivePreferences())
+            let session = try ArchiveSession(url: fixture.archive, writerOptions: { format in current.withLock { $0.writerOptions(for: format) } })
+            for power in ArchivePreferences.PowerPolicy.allCases {
+                for threads in [0, 1, 7] {
+                    let preferences = ArchivePreferences(compressionThreads: threads, powerPolicy: power, dictionaryLimitGiB: 8)
+                    current.withLock { $0 = preferences }
+                    XCTAssertEqual(session.executionPolicy, ArchiveExecutionPolicy(
+                        powerPolicy: power, explicitThreads: threads == 0 ? nil : threads, dictionarySize: session.dictionarySizeLimit))
+                    let environment = ExtractionEnvironment(session: session)
+                    XCTAssertEqual(environment.powerPolicy, session.writerOptions(session.passwordFormat ?? .zip).powerPolicy)
+                    XCTAssertEqual(environment.powerPolicy, power.writerPolicy)
+                    XCTAssertEqual(environment.dictionarySize, session.dictionarySizeLimit)
+                }
+            }
+            await session.close()
+        }
+    }
 
     func testExtractionWorkerCountsMatchTheReferenceRule() {
         func files(_ count: Int, size: UInt64?, group: (Int) -> Int = { _ in -1 }) -> [ArchiveEntry] {

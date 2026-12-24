@@ -26,8 +26,8 @@ nonisolated struct ExtractionEnvironment: Sendable {
 nonisolated extension ExtractionEnvironment {
     /// 文書の設定は開いた後でも変わる。snapshot を待った後、展開を始める直前に作る。
     init(session: ArchiveSession) {
-        self.init(powerPolicy: session.writerOptions(session.passwordFormat ?? .zip).powerPolicy,
-                  dictionarySize: session.dictionarySizeLimit)
+        let policy = session.executionPolicy
+        self.init(powerPolicy: policy.powerPolicy.writerPolicy, dictionarySize: policy.dictionarySize)
     }
 }
 
