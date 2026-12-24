@@ -159,13 +159,13 @@ nonisolated final class EntryNameRuleTests: XCTestCase {
 
     @MainActor func testEditIndexesAndRenameValidationUseTheOutputFormat() async throws {
         let entries = files.enumerated().map { archiveColumnEntry($0.element.0, index: $0.offset) }
-        let strict = EntryNode.tree(from: entries, indexingEdits: true)
-        XCTAssertNil(strict.editOccupancy)
+        XCTAssertNil(EntryNode.renameOccupancy(from: entries, format: .zip))
         for format: GyoshukuKit.ArchiveFormat in [.tar, .tarGzip, .tarBzip2, .tarXZ] {
             let tree = await EntryNode.build(from: entries, format: format)
-            XCTAssertNotNil(tree.editOccupancy)
+            let occupancy = EntryNode.renameOccupancy(from: entries, format: format)
+            XCTAssertNotNil(occupancy)
             let selection = ArchiveEditSelection(try XCTUnwrap(tree.nodes(at: "man3").first))
-            let validation = ArchiveRenameValidation(selection: selection, entries: entries, format: format, occupancy: tree.editOccupancy)
+            let validation = ArchiveRenameValidation(selection: selection, entries: entries, format: format, occupancy: occupancy)
             let plan = try validation.plan(for: "man3p")
             XCTAssertEqual(plan.renames.map(\.path), ["man3p/File::Spec.3pm"])
             XCTAssertNoThrow(try plan.validate(entries: entries))

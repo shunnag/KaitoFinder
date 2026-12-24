@@ -522,7 +522,7 @@ nonisolated final class PerformanceProbeTests: XCTestCase {
                 else { try await document.switchBackingFile(to: archive, password: password) }
             }
             let entries = try await document.projectedEntries()
-            let root = await EntryNode.build(from: entries, format: fixture.format.writerFormat, indexingEdits: mode == .immediate)
+            let root = await EntryNode.build(from: entries, format: fixture.format.writerFormat)
             let controller = ArchiveWindowController(preferencesStore: store)
             document.addWindowController(controller)
             let session = try XCTUnwrap(document.session)
@@ -720,7 +720,7 @@ nonisolated final class PerformanceProbeTests: XCTestCase {
             let file = try await node(renameOnly ? fixture.firstPath : ArchiveProbeFixture.smallPath(0), document: document)
             let entries = try await document.projectedEntries()
             let validation = ArchiveRenameValidation(selection: ArchiveEditSelection(file), entries: entries,
-                state: document.pendingEditor?.prepared, occupancy: document.pendingEditor?.prepared?.tree.editOccupancy)
+                state: document.pendingEditor?.prepared, occupancy: EntryNode.renameOccupancy(from: entries, format: fixture.format.writerFormat))
             for call in 1...3 {
                 try await Self.measure("deferred rename-commit validation \(call)", limit: asserts && fixture.entryCount <= 100_000 ? 30 : nil) {
                     _ = try validation.plan(for: "renamed.txt")
@@ -863,7 +863,7 @@ nonisolated final class PerformanceProbeTests: XCTestCase {
 
     @MainActor private func node(_ path: String, document: ArchiveDocument) async throws -> EntryNode {
         if let tree = document.pendingEditor?.prepared?.tree { return try XCTUnwrap(tree.nodes(at: path).first) }
-        let tree = await EntryNode.build(from: try await document.projectedEntries(), indexingEdits: false)
+        let tree = await EntryNode.build(from: try await document.projectedEntries())
         return try XCTUnwrap(tree.nodes(at: path).first)
     }
     #endif

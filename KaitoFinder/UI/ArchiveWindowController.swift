@@ -14,8 +14,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     private let bundle: Bundle
     private let preferencesStore: ArchivePreferencesStore
-    private var showsHiddenFiles: Bool
-    private var requestedShowsHiddenFiles: Bool
+    /// 一覧に反映済みの検索語と表示範囲。絞り込みを組み立てる間は requestedFilter に遅れる。
+    private var appliedFilter: EntryTreeFilter.Configuration
+    /// 検索欄と設定が求めている検索語と表示範囲。
+    private var requestedFilter: EntryTreeFilter.Configuration
+    private var hasPendingFilterChange: Bool { appliedFilter != requestedFilter }
+    private var showsHiddenFiles: Bool { appliedFilter.showsHiddenFiles }
+    private var requestedShowsHiddenFiles: Bool { requestedFilter.showsHiddenFiles }
+    var filterQuery: String { appliedFilter.query }
+    var requestedFilterQuery: String { requestedFilter.query }
+    var filterConfiguration: EntryTreeFilter.Configuration { requestedFilter }
     private var keepsFoldersOnTop: Bool
     private var folderOpening: ArchivePreferences.FolderOpening
     private var listIconSize: ArchivePreferences.ListIconSize
@@ -37,7 +45,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     var renameIndexIsReady: Bool { renameIndex.isPrepared && archiveSession?.generation == generation }
     var renameOccupancy: ArchivePathOccupancy.Overlay? {
         guard listLoading.token == nil, archiveSession?.generation == generation else { return nil }
-        return renameIndex.preparedOccupancy ?? root.editOccupancy
+        return renameIndex.preparedOccupancy
     }
     private let listLoading: ArchiveListLoadingIndicator
     #if DEBUG
@@ -47,12 +55,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     var isListLoadingVisible: Bool { listLoading.isVisible }
     private let promiseOwner = UUID()
     private(set) var draggedNodes: [EntryNode] = []
-    private(set) var extractionTask: Task<Void, Never>?
+    /// 一度に一つだけ動かす操作。
+    private lazy var operation = ArchiveWindowOperation(bundle: bundle) { [weak self] in self?.reportFailure($0, $1) }
+    var extractionTask: Task<Void, Never>? { operation.task }
     // 展開先の選択を差し替え、解決済みの対象をパネルなしで検証できるようにする。
     var extractionDestinationHandler: (([EntryNode]) -> Void)?
-    private var extractionProgress: Progress?
-    private var extractionCancellation: ArchiveProgressCancellation?
-    private(set) var extractionSheet: ExtractionProgressSheet?
+    private var extractionProgress: Progress? {
+        get { operation.progress }
+        set { operation.progress = newValue }
+    }
+    var extractionSheet: ExtractionProgressSheet? { operation.progressSheet(for: .extraction) }
     private let passwordPresenter = ArchivePasswordPresenter()
     private let conflictPresenter = ArchiveConflictPresenter()
     var conflictPrompt: ArchiveConflictPrompt? { conflictPresenter.prompt }
@@ -67,7 +79,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private(set) var conversionConfirmation: NSAlert?
     private(set) var creationController: ArchiveCreationController?
     private(set) var passwordEditor: ArchivePasswordEditor?
-    private(set) var editProgressSheet: ExtractionProgressSheet?
+    var editProgressSheet: ExtractionProgressSheet? { operation.progressSheet(for: .editing) }
     let capabilityNotice = NSTextField(wrappingLabelWithString: "")
     private let renameValidationNotice = NSTextField(wrappingLabelWithString: "")
     let outlineView = ArchiveOutlineView()
@@ -85,10 +97,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
     private var openRefusals: OpenRefusals?
     private(set) var thumbnailProvider: ArchiveThumbnailProvider?
-    private(set) var filterQuery = ""
-    private(set) var requestedFilterQuery = ""
     private var entryFilter: EntryTreeFilter?
-    var filterConfiguration: EntryTreeFilter.Configuration { .init(query: requestedFilterQuery, showsHiddenFiles: requestedShowsHiddenFiles) }
     nonisolated static let asyncFilterThreshold = 20_000
     /// 完成した絞り込みを保留しているあいだ、適用できるかを確かめ直す間隔。
     private nonisolated static let filterHoldPollInterval: Duration = .milliseconds(100)
@@ -170,8 +179,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         formatter = ArchiveEntryFormatter(bundle: bundle, kindResolver: kindResolver)
         previewSidebar = ArchivePreviewSidebar(bundle: bundle, kindResolver: kindResolver)
         previewSplitItem = NSSplitViewItem(viewController: previewSidebar)
-        showsHiddenFiles = preferencesStore.preferences.showsHiddenFiles
-        requestedShowsHiddenFiles = preferencesStore.preferences.showsHiddenFiles
+        let filter = EntryTreeFilter.Configuration(query: "", showsHiddenFiles: preferencesStore.preferences.showsHiddenFiles)
+        appliedFilter = filter
+        requestedFilter = filter
         keepsFoldersOnTop = preferencesStore.preferences.keepsFoldersOnTop
         lockedPlaceholder = ArchiveLockedPlaceholderView(bundle: bundle)
         listLoading = ArchiveListLoadingIndicator(bundle: bundle)
@@ -574,20 +584,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             })
     }
 
-    // MARK: - 操作の取消しと後始末
-
-    private func watchCancellation(_ progress: Progress, task: Task<Void, Never>?) -> ArchiveProgressCancellation {
-        ArchiveProgressCancellation(progress: progress) { _ in task?.cancel() }
-    }
-
-    /// 操作の Task が終わったときに、取消しの監視・進捗・Task を外す。操作ごとの片付けは呼び出し側に残す。
-    private func clearOperation() {
-        extractionCancellation?.invalidate()
-        extractionCancellation = nil
-        extractionProgress = nil
-        extractionTask = nil
-    }
-
     // MARK: - 一覧の読み込みと表示
 
     @discardableResult func beginListLoading() -> UUID {
@@ -632,7 +628,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             if filterQuery.isEmpty { unfilteredViewState = state }
             if !requestedFilterQuery.isEmpty { state.collapsedPaths.removeAll() }
         }
-        showsHiddenFiles = requestedShowsHiddenFiles
+        // 検索語は、一覧を入れ替えるときに reloadFilteredEntries が反映する。
+        appliedFilter.showsHiddenFiles = requestedFilter.showsHiddenFiles
         thumbnailProvider?.cancelAll()
         thumbnailProvider = nil
         outlineView.cancelRenaming()
@@ -846,7 +843,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let original = currentFolderPath
         var path = original
         while directoryNode(at: path) == nil {
-            path = ArchivePath.components(path).dropLast().joined(separator: "/")
+            path = ArchivePath.parent(of: path)
         }
         currentFolder = directoryNode(at: path)!
         currentFolderPath = path
@@ -943,18 +940,23 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         if let state { reloadFilteredEntries(restoring: state, expandsMatches: false) }
     }
 
-    private func followCurrentFolder(from original: String, moves: [(String, String)]) {
-        guard folderOpening == .enter else { return }
-        func moved(_ path: String) -> String {
-            for (source, destination) in moves {
-                if let result = ArchivePath.replacingPrefix(of: path, from: source, to: destination) { return result }
-            }
-            return path
+    /// 改名・移動した項目の、変更前と変更後のパス。
+    private typealias PathMove = (source: String, destination: String)
+
+    /// `moves` の後の `path` のパス。どの項目の中にもなければ、そのまま返す。
+    private static func path(_ path: String, following moves: [PathMove]) -> String {
+        for move in moves {
+            if let result = ArchivePath.replacingPrefix(of: path, from: move.source, to: move.destination) { return result }
         }
-        let path = moved(original)
+        return path
+    }
+
+    private func followCurrentFolder(from original: String, moves: [PathMove]) {
+        guard folderOpening == .enter else { return }
+        let path = Self.path(original, following: moves)
         guard path != original, let node = directoryNode(at: path) else { return }
         relocateCurrentFolder(to: node)
-        navigationHistory.remap(moved)
+        navigationHistory.remap { Self.path($0, following: moves) }
     }
 
     private func missingImportFolderReason(_ folder: String) -> String {
@@ -1098,7 +1100,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
         if visibilityChanged {
             closePreview()
-            requestedShowsHiddenFiles = preferences.showsHiddenFiles
+            requestedFilter.showsHiddenFiles = preferences.showsHiddenFiles
             cancelFilterWork()
             requestFilter(reason: requestedFilterQuery == filterQuery ? .hiddenFiles : .query)
         }
@@ -1108,10 +1110,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard query != requestedFilterQuery else { return }
         // 未確定の不正な名前を reload で捨てない。ソートと同じ確定規則を使う。
         guard outlineView.commitRenaming() else { searchField.stringValue = requestedFilterQuery; return }
-        requestedFilterQuery = query
+        requestedFilter.query = query
         searchField.stringValue = query
         cancelFilterWork()
-        guard query != filterQuery || requestedShowsHiddenFiles != showsHiddenFiles else { return }
+        guard hasPendingFilterChange else { return }
         requestFilter(reason: .query)
     }
 
@@ -1204,7 +1206,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             restored.collapsedPaths.removeAll()
             if configuration.query.isEmpty { unfilteredViewState = nil }
         }
-        showsHiddenFiles = configuration.showsHiddenFiles
+        appliedFilter.showsHiddenFiles = configuration.showsHiddenFiles
         resolveCurrentFolder()
         closePreview()
         reloadFilteredEntries(restoring: restored, expandsMatches: reason == .query, prepared: filter, applying: configuration.query)
@@ -1214,7 +1216,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                                        prepared: EntryTreeFilter? = nil, collapsesExistingItems: Bool = true, applying query: String? = nil) {
         // 古い子一覧で先に閉じ、展開済みの全行を reload しない。
         if collapsesExistingItems { outlineView.collapseItem(nil, collapseChildren: true) }
-        if let query { filterQuery = query }
+        if let query { appliedFilter.query = query }
         displayedRoot = filterQuery.isEmpty ? currentFolder : root
         var retired = entryFilter
         entryFilter = prepared ?? EntryTreeFilter(root: root, query: filterQuery, showsHiddenFiles: showsHiddenFiles)
@@ -1437,33 +1439,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        let sheet = ExtractionProgressSheet(progress: progress, title: ArchiveProgressOperation.creatingFolder.title(bundle: bundle), bundle: bundle)
-        editProgressSheet = sheet
-        sheet.begin(on: window)
-        extractionTask = Task { [weak self] in
-            var createdPath: String?
-            defer {
-                sheet.finish()
-                self?.editProgressSheet = nil
-                self?.clearOperation()
-                if !Task.isCancelled, let createdPath { self?.renameCreatedFolder(at: createdPath) }
-            }
-            do {
-                let result = try await document.createFolder(in: folder, progress: progress)
-                if let reason = result.reloadFailure {
-                    sheet.finish()
-                    self?.reportFailure(reason, .edit(published: true))
-                } else { createdPath = result.addedPaths.first.map { String($0.dropLast()) } }
-            } catch {
-                sheet.finish()
-                if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportFailure(self.editFailureReason(error), .edit())
-                }
-            }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+        operation.run(title: ArchiveProgressOperation.creatingFolder.title(bundle: bundle), on: window) { [weak self] progress in
+            let result = try await document.createFolder(in: folder, progress: progress)
+            if let reason = result.reloadFailure { return .failed(reason, .edit(published: true)) }
+            guard let path = result.addedPaths.first.map({ String($0.dropLast()) }) else { return .completed }
+            return .followed(by: { [weak self] in self?.renameCreatedFolder(at: path) })
+        } onFailure: { [weak self] in self?.reportEditFailure($0) }
     }
 
     private func renameCreatedFolder(at path: String) {
@@ -1471,12 +1452,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard let target else { return }
         // 新しい名前が検索に一致しなくても、作成した場所で直ちに改名できるようにする。
         if (!filterQuery.isEmpty && entryFilter?.contains(target) == false) || requestedFilterQuery != filterQuery { setFilterQuery("") }
-        var state = captureViewState()
+        var state = captureViewState().expandingAncestors(of: path)
         state.selectedPaths = [path]
-        let parents = ArchivePath.components(path).dropLast()
-        for count in 1..<(parents.count + 1) {
-            state.expandedPaths.insert(parents.prefix(count).joined(separator: "/"))
-        }
         restoreViewState(state)
         renameEntry(nil)
     }
@@ -1550,60 +1527,37 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             if let expectedRevision, let expectedSession, let plan = try? validation.plan(for: name) {
                 validated = .init(plan: plan, generation: expectedGeneration, revision: expectedRevision, session: expectedSession)
             } else { validated = nil }
-            self.startEdit([node], name: name,
-                state: self.viewStateAfterRenaming(self.captureViewState(), node: node, to: name), validatedRename: validated)
+            let move = (source: node.path, destination: ArchivePath.joined(ArchivePath.parent(of: node.path), name))
+            self.startEdit([node], name: name, move: move,
+                state: Self.viewState(self.captureViewState(), following: [move]), validatedRename: validated)
         })
     }
 
-    private func startEdit(_ nodes: [EntryNode], name: String?, state: ArchiveViewState, validatedRename: ArchiveValidatedRename? = nil) {
+    /// `name` があれば先頭の項目を改名し、なければ `nodes` を削除する。改名には、変更前後のパスを `move` で渡す。
+    private func startEdit(_ nodes: [EntryNode], name: String?, move: PathMove? = nil, state: ArchiveViewState,
+                           validatedRename: ArchiveValidatedRename? = nil) {
         guard let window, let document = document as? ArchiveDocument,
               archiveSession?.capabilities.canEdit == true, !operationInFlight else { return }
         let originalFolderPath = currentFolderPath
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        let sheet = ExtractionProgressSheet(progress: progress, title: name == nil
-            ? ArchiveProgressOperation.deleting.title(bundle: bundle) : ArchiveProgressOperation.renaming.title(bundle: bundle),
-            detail: nodes.count == 1 ? nodes[0].name : "", bundle: bundle)
-        editProgressSheet = sheet
-        sheet.begin(on: window)
-        extractionTask = Task { [weak self] in
-            defer {
-                sheet.finish()
-                self?.editProgressSheet = nil
-                self?.clearOperation()
+        let kind: ArchiveProgressOperation = name == nil ? .deleting : .renaming
+        operation.run(title: kind.title(bundle: bundle), detail: nodes.count == 1 ? nodes[0].name : "", on: window) { [weak self] progress in
+            let result: ArchiveEditResult
+            if let name, let node = nodes.first {
+                result = try await document.rename(node, to: name, progress: progress, validated: validatedRename)
+            } else {
+                result = try await document.remove(nodes, progress: progress)
             }
-            do {
-                let result: ArchiveEditResult
-                if let name, let node = nodes.first {
-                    result = try await document.rename(node, to: name, progress: progress, validated: validatedRename)
-                } else {
-                    result = try await document.remove(nodes, progress: progress)
+            if result.published, let self {
+                if let move {
+                    self.followCurrentFolder(from: originalFolderPath, moves: [move])
+                    self.unfilteredViewState = self.unfilteredViewState.map { Self.viewState($0, following: [move]) }
                 }
-                if result.published, let self {
-                    if let name, let node = nodes.first {
-                        let parent = ArchivePath.components(node.path).dropLast().joined(separator: "/")
-                        let renamed = (parent.isEmpty ? name : parent + "/" + name).precomposedStringWithCanonicalMapping
-                        self.followCurrentFolder(from: originalFolderPath, moves: [(node.path, renamed)])
-                    }
-                    if let name, let node = nodes.first, let unfiltered = self.unfilteredViewState {
-                        self.unfilteredViewState = self.viewStateAfterRenaming(unfiltered, node: node, to: name)
-                    }
-                    self.restoreViewState(state)
-                }
-                if let reason = result.reloadFailure {
-                    sheet.finish()
-                    self?.reportFailure(reason, .edit(published: true))
-                }
-            } catch {
-                sheet.finish()
-                if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportFailure(self.editFailureReason(error), .edit())
-                }
+                self.restoreViewState(state)
             }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+            return .reloadFailure(result.reloadFailure, .edit(published: true))
+        } onFailure: { [weak self] in self?.reportEditFailure($0) }
     }
 
     private func startMove(nodes: [EntryNode], to folder: String) -> Bool {
@@ -1614,63 +1568,36 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         originalState.selectedPaths = Set(nodes.map(\.path))
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        let sheet = ExtractionProgressSheet(progress: progress, title: ArchiveProgressOperation.moving.title(bundle: bundle),
-            detail: nodes.count == 1 ? nodes[0].name : "", bundle: bundle)
-        editProgressSheet = sheet
-        sheet.begin(on: window)
-        extractionTask = Task { [weak self] in
-            let visibility = Self.resumeProgressAfterConflicts(sheet, on: window)
-            defer {
-                visibility.cancel()
-                sheet.finish()
-                self?.editProgressSheet = nil
-                self?.clearOperation()
+        operation.run(title: ArchiveProgressOperation.moving.title(bundle: bundle), detail: nodes.count == 1 ? nodes[0].name : "",
+                      on: window, resumesAfterConflicts: true) { [weak self, originalState] progress in
+            guard let resolver = self?.conflictResolver(on: window, session: session) else { throw CancellationError() }
+            let result = try await document.move(nodes, to: folder, progress: progress,
+                resolveConflict: resolver)
+            if result.published, let self {
+                let depth = ArchivePath.components(folder).count + 1
+                let renamed = Set(result.renamedPaths.map { ArchivePath.components($0).prefix(depth).joined(separator: "/") })
+                // 衝突の確認で残した項目は renamedPaths に含まれず、元の場所にある。
+                let moves: [PathMove] = nodes
+                    .filter { renamed.contains(ArchivePath.joined(folder, ArchivePath.components($0.path).last ?? "")) }
+                    .map { ($0.path, ArchivePath.joined(folder, $0.name)) }
+                self.followCurrentFolder(from: originalFolderPath, moves: moves)
+                var state = Self.viewState(originalState, following: moves).expandingAncestors(of: folder)
+                if !folder.isEmpty { state.expandedPaths.insert(folder) }
+                self.unfilteredViewState = self.unfilteredViewState.map { Self.viewState($0, following: moves) }
+                // 親の名前だけが検索に一致していた場合も、移動した項目を選択できるようにする。
+                if (!self.filterQuery.isEmpty &&
+                    state.resolve(in: self.root).selected.contains(where: { self.entryFilter?.contains($0) == false }))
+                    || self.requestedFilterQuery != self.filterQuery {
+                    self.setFilterQuery("")
+                }
+                self.restoreViewState(state)
             }
-            do {
-                guard let resolver = self?.conflictResolver(on: window, session: session, sheet: sheet) else { throw CancellationError() }
-                let result = try await document.move(nodes, to: folder, progress: progress,
-                    resolveConflict: resolver)
-                if result.published, let self {
-                    let depth = ArchivePath.components(folder).count + 1
-                    let renamed = Set(result.renamedPaths.map { ArchivePath.components($0).prefix(depth).joined(separator: "/") })
-                    let moved = nodes.filter { node in
-                        let leaf = ArchivePath.components(node.path).last ?? ""
-                        let path = folder.isEmpty ? leaf : folder + "/" + leaf
-                        return renamed.contains(path)
-                    }
-                    self.followCurrentFolder(from: originalFolderPath, moves: moved.map {
-                        ($0.path, (folder.isEmpty ? $0.name : folder + "/" + $0.name).precomposedStringWithCanonicalMapping)
-                    })
-                    var state = self.viewStateAfterMoving(originalState, nodes: moved, to: folder)
-                    let parts = ArchivePath.components(folder)
-                    for count in 1..<(parts.count + 1) { state.expandedPaths.insert(parts.prefix(count).joined(separator: "/")) }
-                    if let unfiltered = self.unfilteredViewState {
-                        self.unfilteredViewState = self.viewStateAfterMoving(unfiltered, nodes: moved, to: folder)
-                    }
-                    // 親の名前だけが検索に一致していた場合も、移動した項目を選択できるようにする。
-                    if (!self.filterQuery.isEmpty &&
-                        state.resolve(in: self.root).selected.contains(where: { self.entryFilter?.contains($0) == false }))
-                        || self.requestedFilterQuery != self.filterQuery {
-                        self.setFilterQuery("")
-                    }
-                    self.restoreViewState(state)
-                }
-                if let reason = result.reloadFailure {
-                    sheet.finish()
-                    self?.reportFailure(reason, .edit(published: true))
-                }
-            } catch {
-                sheet.finish()
-                if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportFailure(self.editFailureReason(error), .edit())
-                }
-            }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+            return .reloadFailure(result.reloadFailure, .edit(published: true))
+        } onFailure: { [weak self] in self?.reportEditFailure($0) }
         return true
     }
+
+    private func reportEditFailure(_ error: any Error) { reportFailure(editFailureReason(error), .edit()) }
 
     private func editFailureReason(_ error: any Error) -> String {
         switch error as? ArchiveEditError {
@@ -1730,23 +1657,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         return state
     }
 
-    private func viewStateAfterRenaming(_ original: ArchiveViewState, node: EntryNode, to name: String) -> ArchiveViewState {
-        let parent = ArchivePath.components(node.path).dropLast().joined(separator: "/")
-        let path = (parent.isEmpty ? name : parent + "/" + name).precomposedStringWithCanonicalMapping
-        return original.mappingPaths { ArchivePath.replacingPrefix(of: $0, from: node.path, to: path) ?? $0 }
-    }
-
-    private func viewStateAfterMoving(_ original: ArchiveViewState, nodes: [EntryNode], to folder: String) -> ArchiveViewState {
-        let moves = nodes.map { node in
-            (source: node.path, destination: (folder.isEmpty ? node.name : folder + "/" + node.name)
-                .precomposedStringWithCanonicalMapping)
-        }
-        return original.mappingPaths { old in
-            for move in moves {
-                if let path = ArchivePath.replacingPrefix(of: old, from: move.source, to: move.destination) { return path }
-            }
-            return old
-        }
+    /// 改名・移動した項目に、選択と展開を追従させる。
+    private static func viewState(_ original: ArchiveViewState, following moves: [PathMove]) -> ArchiveViewState {
+        original.mappingPaths { path($0, following: moves) }
     }
 
     private func captureViewState() -> ArchiveViewState {
@@ -1939,51 +1852,33 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard let document = document as? ArchiveDocument else { return }
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        let sheet = ExtractionProgressSheet(progress: progress, title: ArchiveProgressOperation.adding.title(bundle: bundle),
-            detail: urls.count == 1 ? urls[0].lastPathComponent : "", bundle: bundle)
-        editProgressSheet = sheet
-        sheet.begin(on: window)
-        extractionTask = Task { [weak self] in
-            let visibility = Self.resumeProgressAfterConflicts(sheet, on: window)
-            defer {
-                withExtendedLifetime(incoming) {}
-                visibility.cancel()
-                sheet.finish()
-                self?.editProgressSheet = nil
-                self?.clearOperation()
-            }
-            do {
-                let sources: [URL]
-                if let incoming { sources = try await incoming.receive(progress: progress, format: session.reservationFormat) }
-                else { sources = urls }
-                guard let resolver = self?.conflictResolver(on: window, session: session, sheet: sheet,
-                                                          incoming: incoming, incomingLocation: incomingLocation) else { throw CancellationError() }
-                let result = try await document.append(urls: sources, to: folder, progress: progress,
-                    resolveConflict: resolver)
-                // 非同期の圧縮が完了するまで、受信ファイルを保持する。
-                withExtendedLifetime(incoming) {}
-                sheet.finish()
-                if let reason = result.reloadFailure {
-                    self?.reportFailure(reason, .importing(added: true))
-                } else if !result.failures.isEmpty {
-                    self?.reportFailure(ArchiveFailureReport.describe(result.failures, name: \.name, reason: \.reason), .importing())
-                }
-            } catch {
-                sheet.finish()
-                if !(error is CancellationError), let self { self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle), .importing()) }
-            }
+        // 追加だけは、取り消した後に起きた失敗も知らせる。
+        operation.run(title: ArchiveProgressOperation.adding.title(bundle: bundle), detail: urls.count == 1 ? urls[0].lastPathComponent : "",
+                      on: window, resumesAfterConflicts: true, reportsFailureAfterCancellation: true) { [weak self] progress in
+            // 失敗した場合も含めて、非同期の圧縮が完了するまで受信ファイルを保持する。
+            defer { withExtendedLifetime(incoming) {} }
+            let sources: [URL]
+            if let incoming { sources = try await incoming.receive(progress: progress, format: session.reservationFormat) }
+            else { sources = urls }
+            guard let resolver = self?.conflictResolver(on: window, session: session,
+                                                      incoming: incoming, incomingLocation: incomingLocation) else { throw CancellationError() }
+            let result = try await document.append(urls: sources, to: folder, progress: progress,
+                resolveConflict: resolver)
+            if let reason = result.reloadFailure { return .failed(reason, .importing(added: true)) }
+            guard !result.failures.isEmpty else { return .completed }
+            return .failed(ArchiveFailureReport.describe(result.failures, name: \.name, reason: \.reason), .importing())
+        } onFailure: { [weak self] error in
+            guard let self else { return }
+            self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle), .importing())
         }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
     }
 
-    private func conflictResolver(on window: NSWindow, session: ArchiveSession, sheet: ExtractionProgressSheet,
+    private func conflictResolver(on window: NSWindow, session: ArchiveSession,
                                   incoming: ArchiveIncomingFiles? = nil,
                                   incomingLocation: String? = nil) -> ArchiveImportConflict.Resolver {
         { [weak self] conflict in
             guard let self else { throw CancellationError() }
-            sheet.finish()
+            self.editProgressSheet?.finish()
             func location(_ item: ArchiveConflictItem) -> String? {
                 guard case .file(let url) = item.source, let path = incoming?.originalPath(for: url) else { return nil }
                 return incomingLocation.map { $0 + "/" + path } ?? path
@@ -1991,22 +1886,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return try await self.conflictPresenter.response(to: conflict, on: window, session: session,
                 existingLocation: location(conflict.existing), incomingLocation: location(conflict.incoming),
                 canUndo: (self.document as? ArchiveDocument)?.canUndoNextMutation ?? false, bundle: self.bundle)
-        }
-    }
-
-    /// 衝突の確認シートが閉じ、進捗シートを出し直せるかを確かめる間隔。
-    private nonisolated static let conflictSheetPollInterval: Duration = .milliseconds(80)
-
-    private static func resumeProgressAfterConflicts(_ sheet: ExtractionProgressSheet, on window: NSWindow) -> Task<Void, Never> {
-        Task {
-            // 件数は全回答の後に確定する。複数の確認シートの間で進捗を点滅させない。
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: Self.conflictSheetPollInterval) } catch { return }
-                if sheet.progress.totalUnitCount > 0, window.attachedSheet == nil || window.attachedSheet === sheet.window {
-                    if sheet.window?.sheetParent == nil, !sheet.progress.isCancelled { sheet.begin(on: window) }
-                    return
-                }
-            }
         }
     }
 
@@ -2029,49 +1908,33 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     private func startConversion(urls: [URL], incoming: ArchiveIncomingFiles?, session: ArchiveSession) {
         guard let window, !operationInFlight else { return }
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
         let creator = ArchiveCreationController(store: preferencesStore)
         creationController = creator
-        extractionTask = Task { [weak self] in
-            defer {
-                // 保存先の入力中も、作成が完了するまで受信済みのファイルを消さない。
-                withExtendedLifetime(incoming) {}
-                self?.creationController = nil
-                self?.clearOperation()
-            }
-            do {
-                // パスワードの入力と全 entry の検証を、保存パネルや圧縮の前に済ませる。
-                let existing = try await ArchiveCreationController.existingArchive(from: session, progress: progress)
-                let sources: [URL]
-                if let incoming { sources = try await incoming.receive(progress: progress, format: nil) }
-                else { sources = urls }
-                try await creator.createAndOpen(sources: sources, existing: existing, on: window, progress: progress)
-            } catch {
-                if !(error is CancellationError), !Task.isCancelled { ArchiveCreationController.presentFailure(error) }
-            }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+        operation.run(on: window) { progress in
+            // 保存先の入力中も、作成が完了するまで受信済みのファイルを消さない。
+            defer { withExtendedLifetime(incoming) {} }
+            // パスワードの入力と全 entry の検証を、保存パネルや圧縮の前に済ませる。
+            let existing = try await ArchiveCreationController.existingArchive(from: session, progress: progress)
+            let sources: [URL]
+            if let incoming { sources = try await incoming.receive(progress: progress, format: nil) }
+            else { sources = urls }
+            try await creator.createAndOpen(sources: sources, existing: existing, on: window, progress: progress)
+            return .completed
+        } onFailure: {
+            ArchiveCreationController.presentFailure($0)
+        } cleanup: { [weak self] in self?.creationController = nil }
     }
 
     // MARK: - 別名で保存とパスワードの変更
 
     @objc func saveArchiveAs(_ sender: Any?) {
-        guard outlineView.commitRenaming(), canPerformEdit(#selector(saveArchiveAs(_:))) else { return }
-        let progress = Progress(totalUnitCount: 0)
-        extractionTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                extractionTask = nil
-                extractionCancellation?.invalidate()
-                extractionCancellation = nil
-            }
-            do { try await saveArchiveAs(using: ArchiveCreationController(store: preferencesStore), progress: progress) }
-            catch {
-                if !(error is CancellationError), !Task.isCancelled { ArchiveCreationController.presentFailure(error) }
-            }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+        guard outlineView.commitRenaming(), canPerformEdit(#selector(saveArchiveAs(_:))), let window else { return }
+        // 進捗シートは、保存先が決まった後に作成側が出す。
+        operation.run(on: window) { [weak self] progress in
+            guard let self else { return .completed }
+            try await self.saveArchiveAs(using: ArchiveCreationController(store: self.preferencesStore), progress: progress)
+            return .completed
+        } onFailure: { ArchiveCreationController.presentFailure($0) }
     }
 
     @objc func setArchivePassword(_ sender: Any?) { presentPasswordEditor(.set, selector: #selector(setArchivePassword(_:))) }
@@ -2083,56 +1946,42 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
               let format = session.passwordFormat, let window, let document = document as? ArchiveDocument else { return }
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        extractionTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                passwordEditor?.fields?.clear()
-                passwordEditor = nil
-                editProgressSheet?.finish()
-                editProgressSheet = nil
-                clearOperation()
-            }
-            do {
-                // 既知の鍵も CRC / HMAC まで検証してから変更する。
-                _ = try await session.preparedPassword(progress: progress)
-                try Task.checkCancellation()
-                let editor = ArchivePasswordEditor(action: action, format: format, archiveName: document.displayName,
-                                                   settings: await document.deferredEncryptionSettings(), canUndo: document.canUndoNextMutation, bundle: bundle)
-                passwordEditor = editor
-                let response: NSApplication.ModalResponse = await withTaskCancellationHandler {
-                    await withCheckedContinuation { continuation in
-                        guard !Task.isCancelled else { continuation.resume(returning: .alertSecondButtonReturn); return }
-                        editor.alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
-                        if let field = editor.fields?.passwordField { editor.alert.window.makeFirstResponder(field) }
-                    }
-                } onCancel: {
-                    Task { @MainActor [weak self] in
-                        if let alert = self?.passwordEditor?.alert, let parent = alert.window.sheetParent {
-                            parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
-                        }
+        operation.run(on: window) { [weak self] progress in
+            guard let self else { return .completed }
+            // 既知の鍵も CRC / HMAC まで検証してから変更する。
+            _ = try await session.preparedPassword(progress: progress)
+            try Task.checkCancellation()
+            let editor = ArchivePasswordEditor(action: action, format: format, archiveName: document.displayName,
+                                               settings: await document.deferredEncryptionSettings(), canUndo: document.canUndoNextMutation, bundle: self.bundle)
+            self.passwordEditor = editor
+            let response: NSApplication.ModalResponse = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    guard !Task.isCancelled else { continuation.resume(returning: .alertSecondButtonReturn); return }
+                    editor.alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+                    if let field = editor.fields?.passwordField { editor.alert.window.makeFirstResponder(field) }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    if let alert = self?.passwordEditor?.alert, let parent = alert.window.sheetParent {
+                        parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
                     }
                 }
-                guard response == .alertFirstButtonReturn else { return }
-                try Task.checkCancellation()
-                try editor.fields?.validate()
-                let settings = editor.fields?.settings ?? ArchiveEncryptionSettings()
-                editor.fields?.clear()
-                passwordEditor = nil
-                let sheet = ExtractionProgressSheet(progress: progress,
-                    title: String(localized: "アーカイブを書き直し中…", bundle: bundle), detail: document.displayName, bundle: bundle)
-                editProgressSheet = sheet
-                sheet.begin(on: window)
-                let result = try await document.updatePassword(action, settings: settings, progress: progress)
-                sheet.finish()
-                if let reason = result.reloadFailure { reportFailure(reason, .edit(published: true)) }
-            } catch {
-                editProgressSheet?.finish()
-                if !(error is CancellationError), !Task.isCancelled { reportFailure(editFailureReason(error), .edit()) }
             }
+            guard response == .alertFirstButtonReturn else { return .completed }
+            try Task.checkCancellation()
+            try editor.fields?.validate()
+            let settings = editor.fields?.settings ?? ArchiveEncryptionSettings()
+            editor.fields?.clear()
+            self.passwordEditor = nil
+            self.operation.showSheet(title: String(localized: "アーカイブを書き直し中…", bundle: self.bundle), detail: document.displayName, on: window)
+            let result = try await document.updatePassword(action, settings: settings, progress: progress)
+            return .reloadFailure(result.reloadFailure, .edit(published: true))
+        } onFailure: { [weak self] in
+            self?.reportEditFailure($0)
+        } cleanup: { [weak self] in
+            self?.passwordEditor?.fields?.clear()
+            self?.passwordEditor = nil
         }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
     }
 
     // 実際の保存・文書切り替えを共有し、テストでは保存先の選択だけを差し替える。
@@ -2166,7 +2015,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     // MARK: - 失敗の報告
 
-    private enum FailureKind {
+    enum FailureKind {
         case extraction(title: String? = nil)
         /// published は、変更を公開した後の読み直しだけが失敗したことを表す。
         case edit(published: Bool = false)
@@ -2252,50 +2101,36 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                                  destination: URL?, showProgress: Bool, entryCount: Int,
                                  didWrite: (@Sendable (Int) -> Void)? = nil) {
         guard let window, extractionTask == nil else { return }
-        let progress = Progress(totalUnitCount: Int64(entryCount))
-        extractionProgress = progress
-        let sheet = showProgress ? ExtractionProgressSheet(progress: progress,
-            title: ArchiveProgressOperation.expandingArchive(session.sourceURL.lastPathComponent).title(bundle: bundle),
-            detail: items.count == 1 ? items[0].path : "", bundle: bundle) : nil
-        extractionSheet = sheet
-        sheet?.begin(on: window)
+        let title = ArchiveProgressOperation.expandingArchive(session.sourceURL.lastPathComponent).title(bundle: bundle)
         // シートの表示後に worker を起動する。小さい copy も UI actor で stream を読まない。
-        extractionTask = Task { [weak self] in
-            defer {
-                self?.extractionSheet = nil
-                self?.clearOperation()
-            }
-            do {
-                var resolvedItems = items
-                if let document = self?.document as? ArchiveDocument {
-                    let previousURL = session.sourceURL
-                    try await document.synchronizeDeferredLocation()
-                    if session.sourceURL != previousURL {
-                        resolvedItems = items.map { item in
-                            item.sessionID == nil && item.archiveURL == previousURL
-                                ? ArchiveEntryPayload(archiveURL: session.sourceURL, generation: item.generation,
-                                                      entryIndex: item.entryIndex, path: item.path, isDirectory: item.isDirectory,
-                                                      revision: item.revision, origin: item.origin)
-                                : item
-                        }
+        operation.run(title: showProgress ? title : nil, detail: items.count == 1 ? items[0].path : "", on: window,
+                      progress: Progress(totalUnitCount: Int64(entryCount)), sheetRole: .extraction) { [weak self] progress in
+            var resolvedItems = items
+            if let document = self?.document as? ArchiveDocument {
+                let previousURL = session.sourceURL
+                try await document.synchronizeDeferredLocation()
+                if session.sourceURL != previousURL {
+                    resolvedItems = items.map { item in
+                        item.sessionID == nil && item.archiveURL == previousURL
+                            ? ArchiveEntryPayload(archiveURL: session.sourceURL, generation: item.generation,
+                                                  entryIndex: item.entryIndex, path: item.path, isDirectory: item.isDirectory,
+                                                  revision: item.revision, origin: item.origin)
+                            : item
                     }
                 }
-                if let destination {
-                    let result = try await ExtractionService.extract(resolvedItems, from: session, to: destination,
-                                                                     progress: progress, didWrite: didWrite)
-                    try ArchiveCopyOut.check(result)
-                } else {
-                    _ = try await ArchiveCopyOut.copy(resolvedItems, from: session, to: .general, progress: progress)
-                }
-                sheet?.finish()
-            } catch {
-                sheet?.finish()
-                if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle))
-                }
             }
+            if let destination {
+                let result = try await ExtractionService.extract(resolvedItems, from: session, to: destination,
+                                                                 progress: progress, didWrite: didWrite)
+                try ArchiveCopyOut.check(result)
+            } else {
+                _ = try await ArchiveCopyOut.copy(resolvedItems, from: session, to: .general, progress: progress)
+            }
+            return .completed
+        } onFailure: { [weak self] error in
+            guard let self else { return }
+            self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle))
         }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
     }
 
     func cancelExtraction() {
