@@ -30,25 +30,27 @@ final class ArchiveWindowOperation {
         self.reportFailure = reportFailure
     }
 
-    /// 進捗シートを出して `body` を始める。`onFailure` には、取消し以外の失敗だけを渡す。
+    /// `body` を始める。`title` があれば、先に進捗シートを出す。`onFailure` には、取消し以外の失敗だけを渡す。
     /// `resumesAfterConflicts` なら、衝突の確認のために閉じた進捗シートを、すべての回答の後に出し直す。
     /// `reportsFailureAfterCancellation` でなければ、取り消した後に起きた失敗は `onFailure` に渡さない。
-    func run(title: String, detail: String = "", on window: NSWindow,
+    func run(title: String? = nil, detail: String = "", on window: NSWindow,
              resumesAfterConflicts: Bool = false, reportsFailureAfterCancellation: Bool = false,
              body: @escaping @MainActor (Progress) async throws -> Outcome,
              onFailure: @escaping @MainActor (any Error) -> Void) {
         let progress = Progress(totalUnitCount: 0)
         self.progress = progress
-        let sheet = ExtractionProgressSheet(progress: progress, title: title, detail: detail, bundle: bundle)
-        self.sheet = sheet
-        sheet.begin(on: window)
+        if let title {
+            let sheet = ExtractionProgressSheet(progress: progress, title: title, detail: detail, bundle: bundle)
+            self.sheet = sheet
+            sheet.begin(on: window)
+        }
         // 操作が終わるまでは自身を保持し、ウインドウが先に閉じても進捗シートを残さない。
         let task = Task { [self] in
-            let visibility = resumesAfterConflicts ? Self.resumeAfterConflicts(sheet, on: window) : nil
+            let visibility = resumesAfterConflicts ? sheet.map { Self.resumeAfterConflicts($0, on: window) } : nil
             var followUp: (@MainActor () -> Void)?
             defer {
                 visibility?.cancel()
-                self.sheet?.finish()
+                sheet?.finish()
                 clear()
                 if !Task.isCancelled { followUp?() }
             }
@@ -56,12 +58,12 @@ final class ArchiveWindowOperation {
                 switch try await body(progress) {
                 case .completed: break
                 case .failed(let reason, let kind):
-                    self.sheet?.finish()
+                    sheet?.finish()
                     reportFailure(reason, kind)
                 case .followed(let action): followUp = action
                 }
             } catch {
-                self.sheet?.finish()
+                sheet?.finish()
                 if !(error is CancellationError), reportsFailureAfterCancellation || !Task.isCancelled { onFailure(error) }
             }
         }

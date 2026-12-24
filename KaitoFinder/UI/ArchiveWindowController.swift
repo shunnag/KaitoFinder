@@ -1968,21 +1968,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     // MARK: - 別名で保存とパスワードの変更
 
     @objc func saveArchiveAs(_ sender: Any?) {
-        guard outlineView.commitRenaming(), canPerformEdit(#selector(saveArchiveAs(_:))) else { return }
-        let progress = Progress(totalUnitCount: 0)
-        extractionTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                extractionTask = nil
-                extractionCancellation?.invalidate()
-                extractionCancellation = nil
-            }
-            do { try await saveArchiveAs(using: ArchiveCreationController(store: preferencesStore), progress: progress) }
-            catch {
-                if !(error is CancellationError), !Task.isCancelled { ArchiveCreationController.presentFailure(error) }
-            }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+        guard outlineView.commitRenaming(), canPerformEdit(#selector(saveArchiveAs(_:))), let window else { return }
+        // 進捗シートは、保存先が決まった後に作成側が出す。
+        operation.run(on: window) { [weak self] progress in
+            guard let self else { return .completed }
+            try await self.saveArchiveAs(using: ArchiveCreationController(store: self.preferencesStore), progress: progress)
+            return .completed
+        } onFailure: { ArchiveCreationController.presentFailure($0) }
     }
 
     @objc func setArchivePassword(_ sender: Any?) { presentPasswordEditor(.set, selector: #selector(setArchivePassword(_:))) }
