@@ -91,50 +91,13 @@ nonisolated struct ArchiveCreationPlan: Sendable {
         return Self.hasAcceptedExtension(destination, for: format)
     }
 
-    static func filenameExtension(for format: GyoshukuKit.ArchiveFormat) -> String {
-        switch format {
-        case .zip: "zip"
-        case .tar: "tar"
-        case .tarGzip: "tar.gz"
-        case .tarBzip2: "tar.bz2"
-        case .tarXZ: "tar.xz"
-        case .tarZstd: "tar.zst"
-        case .tarLzip: "tar.lz"
-        case .tarLZMA: "tar.lzma"
-        case .tarLZ4: "tar.lz4"
-        case .tarBrotli: "tar.br"
-        case .tarLZFSE: "tar.lzfse"
-        case .tarCompress: "tar.Z"
-        case .appleArchive: "aar"
-        case .sevenZip: "7z"
-        case .lha: "lzh"
-        }
-    }
+    static func filenameExtension(for format: GyoshukuKit.ArchiveFormat) -> String { format.primaryExtension }
 
-    static func acceptedExtensions(for format: GyoshukuKit.ArchiveFormat) -> [String] {
-        switch format {
-        case .zip: ["zip"]
-        case .tar: ["tar"]
-        case .tarGzip: ["tar.gz", "tgz"]
-        case .tarBzip2: ["tar.bz2", "tbz2", "tbz"]
-        case .tarXZ: ["tar.xz", "txz"]
-        case .tarZstd: ["tar.zst", "tzst"]
-        // .tlz は lzip と LZMA の両方で使われるため、出力の別名にはしない。
-        case .tarLzip: ["tar.lz"]
-        case .tarLZMA: ["tar.lzma"]
-        case .tarLZ4: ["tar.lz4"]
-        case .tarBrotli: ["tar.br", "tbr"]
-        case .tarLZFSE: ["tar.lzfse"]
-        case .tarCompress: ["tar.z", "taz"]
-        case .appleArchive: ["aar", "yaa"]
-        case .sevenZip: ["7z"]
-        case .lha: ["lzh", "lha"]
-        }
-    }
+    static func acceptedExtensions(for format: GyoshukuKit.ArchiveFormat) -> [String] { format.acceptedExtensions }
 
     static func hasAcceptedExtension(_ url: URL, for format: GyoshukuKit.ArchiveFormat) -> Bool {
         let name = url.lastPathComponent.lowercased()
-        return acceptedExtensions(for: format).contains { name.hasSuffix("." + $0) }
+        return format.acceptedExtensions.contains { name.hasSuffix("." + $0) }
     }
 
     static func defaultName(for sources: [URL], format: GyoshukuKit.ArchiveFormat) -> String {
@@ -146,15 +109,18 @@ nonisolated struct ArchiveCreationPlan: Sendable {
         archiveStem(for: archive) + "." + filenameExtension(for: format)
     }
 
+    /// 作成できる形式の二重拡張子と、読み取りだけに対応する二重拡張子。すべて小文字で持つ。
+    /// 単独の拡張子は `deletingPathExtension` に任せ、ドットで始まる名前だけのファイルを空の名前にしない。
+    private static let wrappers = ArchivePreferences.formats.flatMap(\.acceptedExtensions).filter { $0.contains(".") } + [
+        "tar.sz",
+        "cpio.gz", "cpio.bz2", "cpio.xz", "cpio.zst", "cpio.lz4", "cpio.lzma", "cpio.lz", "cpio.br", "cpio.lzfse", "cpio.sz", "cpio.z"
+    ]
+
     static func archiveStem(for archive: URL) -> String {
-        let name = archive.lastPathComponent
+        let name = archive.lastPathComponent, lowercased = name.lowercased()
         // 二重拡張子も一つのアーカイブ拡張子として外し、形式変換と一括展開で共有する。
-        let wrappers = [
-            "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz4", "tar.lzma", "tar.lz", "tar.br", "tar.lzfse", "tar.sz", "tar.Z",
-            "cpio.gz", "cpio.bz2", "cpio.xz", "cpio.zst", "cpio.lz4", "cpio.lzma", "cpio.lz", "cpio.br", "cpio.lzfse", "cpio.sz", "cpio.Z"
-        ]
         let stem: String
-        if let suffix = wrappers.first(where: { name.lowercased().hasSuffix("." + $0.lowercased()) }) {
+        if let suffix = wrappers.first(where: { lowercased.hasSuffix("." + $0) }) {
             stem = String(name.dropLast(suffix.count + 1))
         } else { stem = archive.deletingPathExtension().lastPathComponent }
         return stem.isEmpty ? String(localized: "アーカイブ") : stem

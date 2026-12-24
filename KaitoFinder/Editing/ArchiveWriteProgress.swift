@@ -97,9 +97,9 @@ nonisolated final class ArchiveWriteProgress: Sendable {
             case .writer(let f):
                 (format, deferred, drains) = (f, false, true)
             case .updater(let f, let atCommit):
-                (format, deferred, drains) = (f, false, !atCommit && [.zip, .lha, .sevenZip].contains(f))
+                (format, deferred, drains) = (f, false, !atCommit && f.drainsAdditionsBeforeCommit)
                 let existing = plan.changesExisting ? archiveBytes : 0
-                commit = max(1_000, (f.isTarFamily && f != .tar || f == .lha) ? Self.sum([added, existing]) : existing)
+                commit = max(1_000, f.commitCopiesAdditions ? Self.sum([added, existing]) : existing)
             case .rewriter(let f, let reads):
                 (format, deferred, drains) = (f, reads, false)
                 let pending = min(Self.sum([plan.carriedBytes, added]), options.maximumPendingInputBytes(for: f))

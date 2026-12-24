@@ -183,14 +183,7 @@ nonisolated struct ArchiveOutputProjection: Sendable {
 
     func validationFailure(_ reader: ArchiveReader, format: GyoshukuKit.ArchiveFormat? = nil) -> ArchiveVerificationFailure? {
         if let format {
-            let expected: KaitoKit.ArchiveFormat
-            switch format {
-            case .zip: expected = .zip
-            case .tar, .tarGzip, .tarBzip2, .tarXZ, .tarZstd, .tarLZMA, .tarLzip, .tarLZ4, .tarBrotli, .tarLZFSE, .tarCompress: expected = .tar
-            case .appleArchive: expected = .appleArchive
-            case .sevenZip: expected = .sevenZip
-            case .lha: expected = .lha
-            }
+            let expected = format.readerFormat
             guard reader.format == expected else {
                 return .format(expected: String(describing: expected), actual: String(describing: reader.format))
             }
@@ -277,7 +270,7 @@ nonisolated struct ArchiveOutputProjection: Sendable {
     }
 
     private func validateMode() throws {
-        if case .update(let format) = mode, ![.tar, .tarGzip, .tarBzip2, .tarXZ, .lha, .sevenZip].contains(format) {
+        if case .update(let format) = mode, !format.hasInPlaceUpdater {
             throw ArchiveEditError.staleSelection
         }
     }
