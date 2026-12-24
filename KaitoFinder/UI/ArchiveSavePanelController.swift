@@ -95,50 +95,44 @@ final class ArchiveSavePanelController {
         level = saved.level
     }
 
-    static func title(for format: GyoshukuKit.ArchiveFormat, bundle: Bundle = .main) -> String {
+    /// 書き込み形式ごとの、保存パネルでの見せ方。拡張子は `ArchiveCreationPlan` が決める。
+    private struct Presentation {
+        let title: String
+        let contentType: String
+        /// tar を包む圧縮の、単独のファイルとしての形式。tar を圧縮しない形式では nil。
+        var stream: SingleStreamFormat?
+    }
+
+    private static func presentation(of format: GyoshukuKit.ArchiveFormat, bundle: Bundle = .main) -> Presentation {
         switch format {
-        case .zip: String(localized: "ZIP", bundle: bundle)
-        case .tar: String(localized: "tar", bundle: bundle)
-        case .tarGzip: String(localized: "tar.gz", bundle: bundle)
-        case .tarBzip2: String(localized: "tar.bz2", bundle: bundle)
-        case .tarXZ: String(localized: "tar.xz", bundle: bundle)
-        case .tarZstd: String(localized: "tar.zst", bundle: bundle)
-        case .tarLzip: String(localized: "tar.lz", bundle: bundle)
-        case .tarLZMA: String(localized: "tar.lzma", bundle: bundle)
-        case .tarLZ4: String(localized: "tar.lz4", bundle: bundle)
-        case .tarBrotli: String(localized: "tar.br", bundle: bundle)
-        case .tarLZFSE: String(localized: "tar.lzfse", bundle: bundle)
-        case .tarCompress: String(localized: "tar.Z", bundle: bundle)
-        case .appleArchive: String(localized: "Apple Archive", bundle: bundle)
-        case .sevenZip: String(localized: "7z", bundle: bundle)
-        case .lha: String(localized: "LHA", bundle: bundle)
+        case .zip: .init(title: String(localized: "ZIP", bundle: bundle), contentType: "public.zip-archive")
+        case .tar: .init(title: String(localized: "tar", bundle: bundle), contentType: "public.tar-archive")
+        case .tarGzip: .init(title: String(localized: "tar.gz", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-gzip", stream: .gzip)
+        case .tarBzip2: .init(title: String(localized: "tar.bz2", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-bzip2", stream: .bzip2)
+        case .tarXZ: .init(title: String(localized: "tar.xz", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-xz", stream: .xz)
+        case .tarZstd: .init(title: String(localized: "tar.zst", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-zstd", stream: .zstd)
+        case .tarLzip: .init(title: String(localized: "tar.lz", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-lzip", stream: .lzip)
+        case .tarLZMA: .init(title: String(localized: "tar.lzma", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-lzma", stream: .lzma)
+        case .tarLZ4: .init(title: String(localized: "tar.lz4", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-lz4", stream: .lz4)
+        case .tarBrotli: .init(title: String(localized: "tar.br", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-brotli", stream: .brotli)
+        case .tarLZFSE: .init(title: String(localized: "tar.lzfse", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-lzfse", stream: .lzfse)
+        case .tarCompress: .init(title: String(localized: "tar.Z", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-compress", stream: .compress)
+        case .appleArchive: .init(title: String(localized: "Apple Archive", bundle: bundle), contentType: "com.apple.archive")
+        case .sevenZip: .init(title: String(localized: "7z", bundle: bundle), contentType: "org.7-zip.7-zip-archive")
+        case .lha: .init(title: String(localized: "LHA", bundle: bundle), contentType: "com.shunnag.KaitoFinder.lzh-archive")
         }
+    }
+
+    static func title(for format: GyoshukuKit.ArchiveFormat, bundle: Bundle = .main) -> String {
+        presentation(of: format, bundle: bundle).title
     }
 
     static func contentType(for format: GyoshukuKit.ArchiveFormat) -> UTType {
-        let identifier: String
-        switch format {
-        case .zip: return .zip
-        case .tar: identifier = "public.tar-archive"
-        case .tarGzip: identifier = "com.shunnag.KaitoFinder.save-tar-gzip"
-        case .tarBzip2: identifier = "com.shunnag.KaitoFinder.save-tar-bzip2"
-        case .tarXZ: identifier = "com.shunnag.KaitoFinder.save-tar-xz"
-        case .tarZstd: identifier = "com.shunnag.KaitoFinder.save-tar-zstd"
-        case .tarLzip: identifier = "com.shunnag.KaitoFinder.save-tar-lzip"
-        case .tarLZMA: identifier = "com.shunnag.KaitoFinder.save-tar-lzma"
-        case .tarLZ4: identifier = "com.shunnag.KaitoFinder.save-tar-lz4"
-        case .tarBrotli: identifier = "com.shunnag.KaitoFinder.save-tar-brotli"
-        case .tarLZFSE: identifier = "com.shunnag.KaitoFinder.save-tar-lzfse"
-        case .tarCompress: identifier = "com.shunnag.KaitoFinder.save-tar-compress"
-        case .appleArchive: identifier = "com.apple.archive"
-        case .sevenZip: identifier = "org.7-zip.7-zip-archive"
-        case .lha: identifier = "com.shunnag.KaitoFinder.lzh-archive"
-        }
-        return UTType(identifier) ?? UTType(filenameExtension: ArchiveCreationPlan.filenameExtension(for: format)) ?? .data
+        contentType(presentation(of: format).contentType, filenameExtension: ArchiveCreationPlan.filenameExtension(for: format))
     }
 
     static func contentType(for format: SingleStreamFormat) -> UTType {
-        let identifier: String = switch format {
+        let identifier = switch format {
         case .gzip: "org.gnu.gnu-zip-archive"
         case .bzip2: "public.bzip2-archive"
         case .xz: "org.tukaani.xz-archive"
@@ -150,23 +144,16 @@ final class ArchiveSavePanelController {
         case .lzfse: "com.shunnag.KaitoFinder.lzfse-archive"
         case .compress: "public.z-archive"
         }
-        return UTType(identifier) ?? UTType(filenameExtension: ArchiveCreationPlan.filenameExtension(for: format)) ?? .data
+        return contentType(identifier, filenameExtension: ArchiveCreationPlan.filenameExtension(for: format))
     }
 
+    private static func contentType(_ identifier: String, filenameExtension: String) -> UTType {
+        UTType(identifier) ?? UTType(filenameExtension: filenameExtension) ?? .data
+    }
+
+    /// 拡張子まで含む名前をパネルへ設定し直すときの型。圧縮した tar では、最後の拡張子（.gz など）の型にする。
     static func explicitFilenameContentType(for format: GyoshukuKit.ArchiveFormat) -> UTType {
-        switch format {
-        case .tarGzip: contentType(for: SingleStreamFormat.gzip)
-        case .tarBzip2: contentType(for: SingleStreamFormat.bzip2)
-        case .tarXZ: contentType(for: SingleStreamFormat.xz)
-        case .tarZstd: contentType(for: SingleStreamFormat.zstd)
-        case .tarLzip: contentType(for: SingleStreamFormat.lzip)
-        case .tarLZMA: contentType(for: SingleStreamFormat.lzma)
-        case .tarLZ4: contentType(for: SingleStreamFormat.lz4)
-        case .tarBrotli: contentType(for: SingleStreamFormat.brotli)
-        case .tarLZFSE: contentType(for: SingleStreamFormat.lzfse)
-        case .tarCompress: contentType(for: SingleStreamFormat.compress)
-        default: contentType(for: format)
-        }
+        presentation(of: format).stream.map { contentType(for: $0) } ?? contentType(for: format)
     }
 
     static func filenameStem(_ filename: String, format: GyoshukuKit.ArchiveFormat) -> String {
