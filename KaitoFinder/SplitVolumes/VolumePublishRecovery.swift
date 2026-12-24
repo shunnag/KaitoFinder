@@ -306,7 +306,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
                 let coordinator = VolumePublishCoordination(presenter: presenter)
                 let liveURLs = Set(record.oldVolumes.map(\.name) + record.newVolumes.map(\.name))
                     .map { parent.url.appendingPathComponent($0) }
-                return try coordinator.withAccess(gate: gateURL, additional: liveURLs, timeout: 10) {
+                return try coordinator.withAccess(gate: gateURL, additional: liveURLs, timeout: 10, stage: .splitRecoveryCoordinationWait) {
                     let prepared = transaction, chosenDirection = direction
                     return try UncancelledThread.run {
                         try self.finishUnderCoordination(prepared, direction: chosenDirection, journal: journal, record: record,

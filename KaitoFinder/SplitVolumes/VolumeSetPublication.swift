@@ -319,8 +319,10 @@ nonisolated final class VolumeSetPublication: Sendable {
         var transaction = prepared
         do {
             try hook(.s5)
-            try transaction.retireOld(hook: hook)
-            let inodes = try transaction.placeNew(hook: hook)
+            let inodes = try ArchiveStageDiagnostics.measure(.splitRetirePlace) {
+                try transaction.retireOld(hook: hook)
+                return try transaction.placeNew(hook: hook)
+            }
             do { try transaction.validateNew(in: parent, inodes: inodes, options: options, validation: validation) }
             catch let error as VolumePublishError {
                 if case .contentMismatch = error { throw error }
