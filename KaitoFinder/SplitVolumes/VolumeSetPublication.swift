@@ -253,11 +253,11 @@ nonisolated final class VolumeSetPublication: Sendable {
             try checkCancellation(progress)
             let work = try staging.directory(.work)
             guard let info = try work.info(initialRecord.workName), info.isRegularFile, info.st_size > 0 else { throw VolumePublishError.invalidPlan }
-            try Self.checkWorkLength(UInt64(info.st_size), fileSystem: operations.volumeInfo(parent).fileSystem)
+            let volume = try operations.volumeInfo(parent)
+            try Self.checkWorkLength(UInt64(info.st_size), fileSystem: volume.fileSystem)
             let plan = try VolumePlan(totalLength: UInt64(info.st_size), schedule: target.schedule, scheme: target.scheme, layout: target.layout)
             try Self.checkOccupancy(plan: plan, oldCount: initialRecord.oldVolumes.count, parent: parent)
-            try Self.checkSpace(requiredOutput: 0, additionalWorkBytes: 0, largest: plan.largestVolume,
-                                available: operations.volumeInfo(parent).available)
+            try Self.checkSpace(requiredOutput: 0, additionalWorkBytes: 0, largest: plan.largestVolume, available: volume.available)
             let draft: ArchiveVolumeMetadata.PublicationDraft?
             if target.writesVolumeMetadata {
                 if let layout = target.layout, try VolumePublishFS.usesAppleDouble(parent) {
