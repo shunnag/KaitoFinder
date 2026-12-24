@@ -19,6 +19,14 @@ nonisolated extension ArchiveExecutionPolicy {
                   explicitThreads: preferences.compressionThreads == 0 ? nil : preferences.compressionThreads,
                   dictionarySize: hardware.dictionarySize(for: preferences.dictionaryLimitGiB))
     }
+
+    /// 一回の drag のすべての行が分け合う、同時に本文を読み書きする thread の数。
+    /// 自動の並列数は、thread ごとに 1 GiB の物理メモリを見込んでいる。辞書上限がそれより大きいときは、その大きさを見込む。
+    func promiseThreads(on hardware: ArchiveHardware = .current) -> Int {
+        let automatic = hardware.automaticCompressionThreads(powerPolicy: powerPolicy.writerPolicy)
+        guard dictionarySize > ArchivePreferences.defaultDictionarySize else { return max(1, automatic) }
+        return max(1, min(automatic, Int(clamping: hardware.memory / dictionarySize)))
+    }
 }
 
 nonisolated extension ArchiveSession {

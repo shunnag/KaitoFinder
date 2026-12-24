@@ -2,7 +2,8 @@ import Foundation
 import KaitoKit
 import Synchronization
 
-// 最大4並列。同じ solid group は直列に流し、worker の reader と復号状態を引き継ぐ。
+// 一回の drag の行を、自動の並列数までの thread で並列に書き出す。大きいフォルダが一行だけのときは、その行が thread をすべて使う。
+// 同じ solid group は直列に流し、worker の reader と復号状態を引き継ぐ。
 nonisolated final class ArchivePromiseExtractionQueue: Sendable {
     struct Job: Sendable {
         let payload: ArchiveEntryPayload
@@ -32,6 +33,8 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
         private struct ScheduledJob {
             let job: Job
             let resources: Set<Resource>
+            /// この行だけを書き出すときに使う thread の数。
+            let threads: Int
             let order: Int
             let sequence: Int
         }
@@ -39,9 +42,12 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
             let worker = Worker()
             var resources = Set<Resource>()
             var solidGroups = Set<Resource>()
-            var busy = false
+            /// 書き出し中の行が使う thread の数。
+            var threads = 0
+            var busy: Bool { threads > 0 }
         }
-        private var slots = (0..<4).map { _ in Slot() }
+        /// 最初の行の文書の設定で、一度だけ数を決める。書き出し中の行の thread の合計は、この数を超えない。
+        private var slots: [Slot] = []
         private var incoming: [Job] = []
         private var pending: [ScheduledJob] = []
         private var sequence = 0
@@ -67,8 +73,11 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
                 let jobs = incoming
                 incoming.removeAll(keepingCapacity: true)
                 for job in jobs {
+                    let policy = job.session.executionPolicy
+                    if slots.isEmpty { slots = (0..<policy.promiseThreads()).map { _ in Slot() } }
                     let entries: [ArchiveEntry]
-                    if job.session.usesPendingReading || job.payload.revision != nil {
+                    let readsPending = job.session.usesPendingReading || job.payload.revision != nil
+                    if readsPending {
                         entries = (try? job.session.pendingReadSnapshot?.resolve(job.payload)) ?? []
                     } else {
                         let snapshot = await job.session.snapshot(classifying: job.payload)
@@ -81,13 +90,19 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
                     })
                     // 同じ provider の再要求は進捗を共有するため、独立した行とは区別する。
                     resources.insert(.progress(ObjectIdentifier(job.progress)))
-                    pending.append(.init(job: job, resources: resources,
+                    // 並列に書き出すかどうかと、その並列数の規則は、drag でない展開と同じ。
+                    var hardware = ArchiveHardware.current
+                    hardware.automaticThreads = slots.count
+                    let threads = ExtractionExecution.automatic.workerCount(entries: entries, hasSources: readsPending,
+                        hardware: hardware, dictionarySize: policy.dictionarySize)
+                    pending.append(.init(job: job, resources: resources, threads: threads,
                         order: entries.map(\.index).min() ?? job.payload.entryIndex ?? Int.max, sequence: sequence))
                     sequence += 1
                 }
             }
             pending.sort { $0.order == $1.order ? $0.sequence < $1.sequence : $0.order < $1.order }
-            while slots.contains(where: { !$0.busy }) {
+            var available = slots.count - slots.reduce(0) { $0 + $1.threads }
+            while available > 0 {
                 let occupied = slots.filter(\.busy).reduce(into: Set<Resource>()) { $0.formUnion($1.resources) }
                 var assignment: (job: Int, slot: Int)?
                 for next in pending.indices where pending[next].resources.isDisjoint(with: occupied) {
@@ -103,20 +118,24 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
                 }
                 guard let (next, slot) = assignment else { break }
                 let scheduled = pending.remove(at: next), job = scheduled.job
-                slots[slot].busy = true
+                let isAlone = pending.isEmpty && !slots.contains(where: \.busy)
+                let threads = isAlone ? scheduled.threads : 1
+                available -= threads
+                slots[slot].threads = threads
                 slots[slot].resources = scheduled.resources
                 slots[slot].solidGroups.formUnion(scheduled.resources.filter {
                     if case .solid = $0 { return true }
                     return false
                 })
                 let worker = slots[slot].worker
-                Task.detached {
+                // 書き出しは thread を長く塞ぐ。CPU の数だけ並ぶので、Swift concurrency の共有の thread では行わない。
+                Task.detached(executorPreference: DispatchQueue.global(qos: .userInitiated)) {
 #if DEBUG
                     let active = queue.activeCount.withLock { $0 += 1; return $0 }
                     queue.maximumActiveCount.withLock { $0 = max($0, active) }
 #endif
                     var failure: (any Error)?
-                    do { try await worker.extract(job, queue: queue) }
+                    do { try await worker.extract(job, execution: threads > 1 ? .parallel(workers: threads) : .serial, queue: queue) }
                     catch { failure = error }
 #if DEBUG
                     queue.activeCount.withLock { $0 -= 1 }
@@ -129,7 +148,7 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
         }
 
         private func finished(_ slot: Int, queue: ArchivePromiseExtractionQueue) {
-            slots[slot].busy = false
+            slots[slot].threads = 0
             startScheduling(queue)
         }
     }
@@ -139,7 +158,7 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
         private var session: ArchiveSession?
         private var revision: ArchiveSession.ReadRevision?
 
-        func extract(_ job: Job, queue: ArchivePromiseExtractionQueue) async throws {
+        func extract(_ job: Job, execution: ExtractionExecution, queue: ArchivePromiseExtractionQueue) async throws {
             try ArchiveImportPlan.checkCancellation(job.progress)
             let result: ExtractionResult
             if job.session.usesPendingReading || job.payload.revision != nil {
@@ -162,7 +181,8 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
 #endif
                 result = try ExtractionService.extractResolved(snapshot.selection.entries, reader: reader!, to: job.url,
                     progress: job.progress, promisedItem: job.payload,
-                    request: .init(quarantine: snapshot.quarantine, didWrite: job.didWrite), environment: .init(session: job.session))
+                    request: .init(quarantine: snapshot.quarantine, didWrite: job.didWrite, execution: execution),
+                    environment: .init(session: job.session))
             }
             try ArchiveCopyOut.check(result)
         }

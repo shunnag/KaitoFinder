@@ -47,6 +47,15 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         func writeZIP(_ entries: [(String, String)]) throws {
             try run(Self.zipScript(entries))
         }
+        /// `folder0/0` から始まる、並列展開の下限（64 file・8 MiB）を超えられるフォルダを並べる。本文は通し番号の byte の繰り返し。
+        func writeLargeFolders(_ folders: Int, files: Int, size: Int) throws {
+            try run("""
+            with zipfile.ZipFile(p, 'w') as z:
+                for folder in range(\(folders)):
+                    for i in range(\(files)):
+                        z.writestr(f'folder{folder}/{i}', bytes([(folder * \(files) + i) & 0xff]) * \(size))
+            """)
+        }
         // 置換で新しい inode を作り、旧 reader の reopen との差を検査する。
         private static func zipScript(_ entries: [(String, String)]) -> String {
             let pairs = entries.map { "('\($0.0)', '\($0.1)')" }.joined(separator: ",")
@@ -222,8 +231,12 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         await session.close()
     }
 
-    @MainActor func testNonSolidPromisesRunFourIndependentRowsAtATime() async throws {
-        let fixture = try Fixture(), count = 20
+    /// drag のすべての行が分け合う thread の数。実装の計数器とは別に、今の機械の自動の並列数から求める。
+    private static var promiseThreads: Int { ArchiveHardware.current.automaticCompressionThreads() }
+
+    @MainActor func testNonSolidPromisesRunOneIndependentRowPerThreadAtATime() async throws {
+        let threads = Self.promiseThreads
+        let fixture = try Fixture(), count = threads + 16
         try fixture.writeZIP((0..<count).map { ("file-\($0).txt", "contents-\($0)") })
         let session = try ArchiveSession(url: fixture.archive), entries = await session.entries()
         XCTAssertTrue(entries.allSatisfy { $0.solidGroup < 0 })
@@ -248,8 +261,6 @@ nonisolated final class DragCopyOutTests: XCTestCase {
                 }
             }
         }
-        // 同期 gate が cooperative pool を止めても、CPU 数相当以上、最大 4 行が進めばよい。
-        let concurrency = min(4, ProcessInfo.processInfo.activeProcessorCount)
         func releaseAndDrain() async {
             for gate in gates { gate.release() }
             await fulfillment(of: [completed], timeout: 30)
@@ -259,20 +270,18 @@ nonisolated final class DragCopyOutTests: XCTestCase {
             await session.close()
         }
         do {
-            try await scenarioWait { gates.filter(\.isEntered).count >= concurrency }
-            let entered = gates.filter(\.isEntered).count
-            XCTAssertGreaterThanOrEqual(entered, concurrency)
-            XCTAssertLessThanOrEqual(entered, 4)
-            XCTAssertLessThanOrEqual(queue.activeCount.withLock { $0 }, 4)
-            XCTAssertLessThanOrEqual(queue.maximumActiveCount.withLock { $0 }, 4)
-            XCTAssertFalse(gates.dropFirst(4).contains { $0.isEntered })
+            try await scenarioWait { gates.filter(\.isEntered).count >= threads }
+            XCTAssertEqual(gates.filter(\.isEntered).count, threads)
+            XCTAssertLessThanOrEqual(queue.activeCount.withLock { $0 }, threads)
+            XCTAssertLessThanOrEqual(queue.maximumActiveCount.withLock { $0 }, threads)
+            XCTAssertFalse(gates.dropFirst(threads).contains { $0.isEntered })
         } catch {
             await releaseAndDrain()
             throw error
         }
         await releaseAndDrain()
-        XCTAssertLessThanOrEqual(queue.maximumActiveCount.withLock { $0 }, 4)
-        XCTAssertLessThanOrEqual(queue.readerReopenCount.withLock { $0 }, 4)
+        XCTAssertLessThanOrEqual(queue.maximumActiveCount.withLock { $0 }, threads)
+        XCTAssertLessThanOrEqual(queue.readerReopenCount.withLock { $0 }, threads)
         for entry in entries {
             XCTAssertEqual(try String(contentsOf: fixture.output.appendingPathComponent(entry.name), encoding: .utf8),
                            "contents-\(entry.index)")
@@ -361,7 +370,7 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         ]
         for (fixture, rows, files, failing) in scenarios {
             var first: (tree: [String: Node], failures: [String: String])?
-            for (index, threads) in [1, 4, ArchiveHardware.current.automaticCompressionThreads()].enumerated() {
+            for (index, threads) in [1, 4, Self.promiseThreads].enumerated() {
                 let session = try ArchiveSession(url: fixture.archive), output = try fixture.scenario.folder("out-\(index)")
                 try Data("untouched".utf8).write(to: output.appendingPathComponent("taken"))
                 let drag = startDrag(rows, from: session, fixture: fixture, to: output, threads: threads)
@@ -369,6 +378,8 @@ nonisolated final class DragCopyOutTests: XCTestCase {
                 await session.close()
                 let failures = drag.failures.withLock { $0 }.mapValues { $0.replacingOccurrences(of: output.path, with: "") }
                 let tree = try Self.tree(output)
+                XCTAssertLessThanOrEqual(drag.queue.maximumActiveCount.withLock { $0 }, threads)
+                XCTAssertLessThanOrEqual(drag.queue.readerReopenCount.withLock { $0 }, threads)
                 XCTAssertEqual(Set(failures.keys), failing, "threads=\(threads)")
                 XCTAssertEqual(tree.compactMapValues(\.data), files.merging(["taken": Data("untouched".utf8)]) { _, new in new }, "threads=\(threads)")
                 if fixture === tar { XCTAssertEqual(tree["folder/deep/link"]?.links, 2) }
@@ -378,6 +389,104 @@ nonisolated final class DragCopyOutTests: XCTestCase {
                 } else { first = (tree, failures) }
             }
         }
+    }
+
+    /// 大きいフォルダを同時に drag しても、本文を書く thread の合計は、今の機械の自動の並列数を超えない。
+    @MainActor func testLargeFolderPromisesShareTheAutomaticThreadBudget() async throws {
+        let fixture = try Fixture(), folders = 4, files = 72, size = 131_072
+        try fixture.writeLargeFolders(folders, files: files, size: size)
+        let session = try ArchiveSession(url: fixture.archive), queue = ArchivePromiseExtractionQueue()
+        let meter = ExtractionThreadMeter(), completed = expectation(description: "Folder promises")
+        completed.expectedFulfillmentCount = folders
+        defer { meter.release() }
+        for folder in 0..<folders {
+            queue.enqueue(.init(payload: fixture.payload("folder\(folder)", session: session, directory: true), session: session,
+                url: fixture.output.appendingPathComponent("folder\(folder)"), progress: Progress(),
+                didWrite: { _ in meter.enter() }, completion: { error in
+                    XCTAssertNil(error)
+                    completed.fulfill()
+                }))
+        }
+        // 実装の計数器ではなく、書き込みの途中で止まっている thread を数える。上限も drag とは別に求める。
+        let budget = Self.promiseThreads
+        try await waitUntil { meter.active >= min(folders, budget) }
+        try await waitUntilStable(for: .milliseconds(500)) { meter.active }
+        XCTAssertLessThanOrEqual(meter.maximum, budget)
+        meter.release()
+        await fulfillment(of: [completed], timeout: 60)
+        XCTAssertLessThanOrEqual(meter.maximum, budget)
+        for folder in 0..<folders {
+            for file in 0..<files {
+                XCTAssertEqual(try Data(contentsOf: fixture.output.appendingPathComponent("folder\(folder)/\(file)")),
+                               Data(repeating: UInt8(truncatingIfNeeded: folder * files + file), count: size))
+            }
+        }
+        await session.close()
+    }
+
+    /// 行を同時に書くときは一行に一つずつ、全体で決めた数までの thread を使う。
+    @MainActor func testRowsNeverUseMoreThreadsThanTheirBudget() async throws {
+        let fixture = try Fixture(), folders = 4
+        try fixture.writeLargeFolders(folders, files: 72, size: 131_072)
+        let rows = (0..<folders).map { (path: "folder\($0)", isDirectory: true) }
+        for threads in [1, 3, 4, 13] {
+            let session = try ArchiveSession(url: fixture.archive), meter = ExtractionThreadMeter()
+            defer { meter.release() }
+            let output = try fixture.scenario.folder("out-\(threads)")
+            let drag = startDrag(rows, from: session, fixture: fixture, to: output, threads: threads, didWrite: { _ in meter.enter() })
+            try await waitUntil { meter.active >= min(threads, folders) }
+            try await waitUntilStable { meter.active }
+            XCTAssertLessThanOrEqual(meter.maximum, threads)
+            meter.release()
+            await fulfillment(of: [drag.completed], timeout: 60)
+            XCTAssertLessThanOrEqual(meter.maximum, threads)
+            XCTAssertLessThanOrEqual(drag.queue.maximumActiveCount.withLock { $0 }, threads)
+            XCTAssertTrue(drag.failures.withLock { $0.isEmpty })
+            XCTAssertEqual(try ScenarioFixture.files(under: output).count, folders * 72)
+            await session.close()
+        }
+    }
+
+    /// 一行だけの大きいフォルダがすべての thread を使っている間に届いた行は、thread が空くまで待つ。
+    @MainActor func testLateRowWaitsUntilALargeFolderReturnsItsThreads() async throws {
+        let fixture = try Fixture(), threads = 4
+        try fixture.writeLargeFolders(2, files: 72, size: 131_072)
+        let session = try ArchiveSession(url: fixture.archive), meter = ExtractionThreadMeter()
+        defer { meter.release() }
+        let first = startDrag([("folder0", true)], from: session, fixture: fixture, to: fixture.output, threads: threads,
+                                    didWrite: { _ in meter.enter() })
+        try await waitUntil { meter.active == threads }
+        let late = startDrag([("folder1", true)], from: session, fixture: fixture, to: fixture.output, threads: threads,
+                                   queue: first.queue, didWrite: { _ in meter.enter() })
+        try await assertStays({ meter.active == threads }, for: .milliseconds(200))
+        XCTAssertEqual(first.queue.activeCount.withLock { $0 }, 1)
+        meter.release()
+        await fulfillment(of: [first.completed, late.completed], timeout: 60)
+        XCTAssertLessThanOrEqual(meter.maximum, threads)
+        XCTAssertTrue(first.failures.withLock { $0.isEmpty })
+        XCTAssertTrue(late.failures.withLock { $0.isEmpty })
+        XCTAssertEqual(try ScenarioFixture.files(under: fixture.output).count, 2 * 72)
+        await session.close()
+    }
+
+    /// すべての行が書き込みで止まっていても、Swift concurrency の共有の thread は空いている。
+    @MainActor func testBlockedRowsLeaveTheCooperativePoolFree() async throws {
+        let threads = max(Self.promiseThreads, ProcessInfo.processInfo.activeProcessorCount)
+        let fixture = try Fixture()
+        try fixture.writeZIP((0..<threads).map { ("file-\($0)", "contents") })
+        let session = try ArchiveSession(url: fixture.archive), meter = ExtractionThreadMeter()
+        defer { meter.release() }
+        let drag = startDrag((0..<threads).map { (path: "file-\($0)", isDirectory: false) }, from: session, fixture: fixture,
+                                   to: fixture.output, threads: threads, didWrite: { _ in meter.enter() })
+        try await waitUntil { meter.active == threads }
+        let ran = expectation(description: "Cooperative pool")
+        Task.detached { ran.fulfill() }
+        await fulfillment(of: [ran], timeout: 10)
+        XCTAssertEqual(meter.active, threads)
+        meter.release()
+        await fulfillment(of: [drag.completed], timeout: 60)
+        XCTAssertTrue(drag.failures.withLock { $0.isEmpty })
+        await session.close()
     }
 
     @MainActor func testDifferentSolidGroupsRunConcurrentlyAndEachReusesItsOrderedReader() async throws {

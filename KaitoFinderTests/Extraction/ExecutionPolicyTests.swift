@@ -125,6 +125,29 @@ nonisolated final class ExecutionPolicyTests: XCTestCase {
         }
     }
 
+    /// 一回の drag で使う thread の数は、固定の上限を持たない。1 GiB より大きい辞書を許すときは、物理メモリに収まる数に減らす。
+    func testPromiseThreadsFollowTheHardwareAndTheDictionaryLimit() {
+        for (automatic, memory, limit, expected) in [
+            (1, 16, 1, 1), (4, 16, 1, 4), (10, 16, 1, 10), (36, 128, 1, 36), (128, 512, 1, 128), (0, 16, 1, 1),
+            // 物理メモリの 1/4 に収まらない 8 GiB の設定は、1 GiB に下がる。
+            (10, 16, 8, 10), (10, 32, 8, 4), (3, 32, 8, 3), (36, 128, 8, 16), (128, 512, 8, 64)
+        ] {
+            let hardware = ArchiveHardware(processors: 8, memory: UInt64(memory) << 30, automaticThreads: automatic)
+            let policy = ArchiveExecutionPolicy(preferences: .init(compressionThreads: 7, dictionaryLimitGiB: limit), hardware: hardware)
+            XCTAssertEqual(policy.promiseThreads(on: hardware), expected, "\(automatic) threads, \(memory) GiB, limit \(limit)")
+        }
+        for power in ArchivePreferences.PowerPolicy.allCases {
+            let asked = Mutex<[CompressionPowerPolicy]>([])
+            WriterOptions.$testingAutomaticThreads.withValue({ actual in
+                asked.withLock { $0.append(actual) }
+                return 5
+            }) {
+                XCTAssertEqual(ArchiveExecutionPolicy(preferences: .init(powerPolicy: power)).promiseThreads(), 5)
+            }
+            XCTAssertEqual(asked.withLock { $0 }, [power.writerPolicy])
+        }
+    }
+
     /// 開いた後の設定の変更は、次の展開から使う。辞書上限は、reader を開いたときの値のまま。
     @MainActor func testSessionPolicyFollowsTheCurrentDocumentPreferences() async throws {
         let archives = [try ScenarioFixture(script: ScenarioFixture.zipScript(count: 1, size: 1)),
