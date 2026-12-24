@@ -836,7 +836,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let original = currentFolderPath
         var path = original
         while directoryNode(at: path) == nil {
-            path = ArchivePath.components(path).dropLast().joined(separator: "/")
+            path = ArchivePath.parent(of: path)
         }
         currentFolder = directoryNode(at: path)!
         currentFolderPath = path
@@ -933,18 +933,23 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         if let state { reloadFilteredEntries(restoring: state, expandsMatches: false) }
     }
 
-    private func followCurrentFolder(from original: String, moves: [(String, String)]) {
-        guard folderOpening == .enter else { return }
-        func moved(_ path: String) -> String {
-            for (source, destination) in moves {
-                if let result = ArchivePath.replacingPrefix(of: path, from: source, to: destination) { return result }
-            }
-            return path
+    /// 改名・移動した項目の、変更前と変更後のパス。
+    private typealias PathMove = (source: String, destination: String)
+
+    /// `moves` の後の `path` のパス。どの項目の中にもなければ、そのまま返す。
+    private static func path(_ path: String, following moves: [PathMove]) -> String {
+        for move in moves {
+            if let result = ArchivePath.replacingPrefix(of: path, from: move.source, to: move.destination) { return result }
         }
-        let path = moved(original)
+        return path
+    }
+
+    private func followCurrentFolder(from original: String, moves: [PathMove]) {
+        guard folderOpening == .enter else { return }
+        let path = Self.path(original, following: moves)
         guard path != original, let node = directoryNode(at: path) else { return }
         relocateCurrentFolder(to: node)
-        navigationHistory.remap(moved)
+        navigationHistory.remap { Self.path($0, following: moves) }
     }
 
     private func missingImportFolderReason(_ folder: String) -> String {
@@ -1440,12 +1445,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard let target else { return }
         // 新しい名前が検索に一致しなくても、作成した場所で直ちに改名できるようにする。
         if (!filterQuery.isEmpty && entryFilter?.contains(target) == false) || requestedFilterQuery != filterQuery { setFilterQuery("") }
-        var state = captureViewState()
+        var state = captureViewState().expandingAncestors(of: path)
         state.selectedPaths = [path]
-        let parents = ArchivePath.components(path).dropLast()
-        for count in 1..<(parents.count + 1) {
-            state.expandedPaths.insert(parents.prefix(count).joined(separator: "/"))
-        }
         restoreViewState(state)
         renameEntry(nil)
     }
@@ -1519,12 +1520,15 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             if let expectedRevision, let expectedSession, let plan = try? validation.plan(for: name) {
                 validated = .init(plan: plan, generation: expectedGeneration, revision: expectedRevision, session: expectedSession)
             } else { validated = nil }
-            self.startEdit([node], name: name,
-                state: self.viewStateAfterRenaming(self.captureViewState(), node: node, to: name), validatedRename: validated)
+            let move = (source: node.path, destination: ArchivePath.joined(ArchivePath.parent(of: node.path), name))
+            self.startEdit([node], name: name, move: move,
+                state: Self.viewState(self.captureViewState(), following: [move]), validatedRename: validated)
         })
     }
 
-    private func startEdit(_ nodes: [EntryNode], name: String?, state: ArchiveViewState, validatedRename: ArchiveValidatedRename? = nil) {
+    /// `name` があれば先頭の項目を改名し、なければ `nodes` を削除する。改名には、変更前後のパスを `move` で渡す。
+    private func startEdit(_ nodes: [EntryNode], name: String?, move: PathMove? = nil, state: ArchiveViewState,
+                           validatedRename: ArchiveValidatedRename? = nil) {
         guard let window, let document = document as? ArchiveDocument,
               archiveSession?.capabilities.canEdit == true, !operationInFlight else { return }
         let originalFolderPath = currentFolderPath
@@ -1539,13 +1543,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 result = try await document.remove(nodes, progress: progress)
             }
             if result.published, let self {
-                if let name, let node = nodes.first {
-                    let parent = ArchivePath.components(node.path).dropLast().joined(separator: "/")
-                    let renamed = (parent.isEmpty ? name : parent + "/" + name).precomposedStringWithCanonicalMapping
-                    self.followCurrentFolder(from: originalFolderPath, moves: [(node.path, renamed)])
-                }
-                if let name, let node = nodes.first, let unfiltered = self.unfilteredViewState {
-                    self.unfilteredViewState = self.viewStateAfterRenaming(unfiltered, node: node, to: name)
+                if let move {
+                    self.followCurrentFolder(from: originalFolderPath, moves: [move])
+                    self.unfilteredViewState = self.unfilteredViewState.map { Self.viewState($0, following: [move]) }
                 }
                 self.restoreViewState(state)
             }
@@ -1569,20 +1569,14 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             if result.published, let self {
                 let depth = ArchivePath.components(folder).count + 1
                 let renamed = Set(result.renamedPaths.map { ArchivePath.components($0).prefix(depth).joined(separator: "/") })
-                let moved = nodes.filter { node in
-                    let leaf = ArchivePath.components(node.path).last ?? ""
-                    let path = folder.isEmpty ? leaf : folder + "/" + leaf
-                    return renamed.contains(path)
-                }
-                self.followCurrentFolder(from: originalFolderPath, moves: moved.map {
-                    ($0.path, (folder.isEmpty ? $0.name : folder + "/" + $0.name).precomposedStringWithCanonicalMapping)
-                })
-                var state = self.viewStateAfterMoving(originalState, nodes: moved, to: folder)
-                let parts = ArchivePath.components(folder)
-                for count in 1..<(parts.count + 1) { state.expandedPaths.insert(parts.prefix(count).joined(separator: "/")) }
-                if let unfiltered = self.unfilteredViewState {
-                    self.unfilteredViewState = self.viewStateAfterMoving(unfiltered, nodes: moved, to: folder)
-                }
+                // 衝突の確認で残した項目は renamedPaths に含まれず、元の場所にある。
+                let moves: [PathMove] = nodes
+                    .filter { renamed.contains(ArchivePath.joined(folder, ArchivePath.components($0.path).last ?? "")) }
+                    .map { ($0.path, ArchivePath.joined(folder, $0.name)) }
+                self.followCurrentFolder(from: originalFolderPath, moves: moves)
+                var state = Self.viewState(originalState, following: moves).expandingAncestors(of: folder)
+                if !folder.isEmpty { state.expandedPaths.insert(folder) }
+                self.unfilteredViewState = self.unfilteredViewState.map { Self.viewState($0, following: moves) }
                 // 親の名前だけが検索に一致していた場合も、移動した項目を選択できるようにする。
                 if (!self.filterQuery.isEmpty &&
                     state.resolve(in: self.root).selected.contains(where: { self.entryFilter?.contains($0) == false }))
@@ -1656,23 +1650,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         return state
     }
 
-    private func viewStateAfterRenaming(_ original: ArchiveViewState, node: EntryNode, to name: String) -> ArchiveViewState {
-        let parent = ArchivePath.components(node.path).dropLast().joined(separator: "/")
-        let path = (parent.isEmpty ? name : parent + "/" + name).precomposedStringWithCanonicalMapping
-        return original.mappingPaths { ArchivePath.replacingPrefix(of: $0, from: node.path, to: path) ?? $0 }
-    }
-
-    private func viewStateAfterMoving(_ original: ArchiveViewState, nodes: [EntryNode], to folder: String) -> ArchiveViewState {
-        let moves = nodes.map { node in
-            (source: node.path, destination: (folder.isEmpty ? node.name : folder + "/" + node.name)
-                .precomposedStringWithCanonicalMapping)
-        }
-        return original.mappingPaths { old in
-            for move in moves {
-                if let path = ArchivePath.replacingPrefix(of: old, from: move.source, to: move.destination) { return path }
-            }
-            return old
-        }
+    /// 改名・移動した項目に、選択と展開を追従させる。
+    private static func viewState(_ original: ArchiveViewState, following moves: [PathMove]) -> ArchiveViewState {
+        original.mappingPaths { path($0, following: moves) }
     }
 
     private func captureViewState() -> ArchiveViewState {
