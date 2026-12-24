@@ -98,33 +98,23 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private var openRefusals: OpenRefusals?
     private(set) var thumbnailProvider: ArchiveThumbnailProvider?
     private var entryFilter: EntryTreeFilter?
-    nonisolated static let asyncFilterThreshold = 20_000
-    /// 完成した絞り込みを保留しているあいだ、適用できるかを確かめ直す間隔。
-    private nonisolated static let filterHoldPollInterval: Duration = .milliseconds(100)
-    private enum FilterReason { case query, hiddenFiles }
-    private enum FilterDecision { case discard, hold, apply }
-    private struct FilterRequest {
-        let token: UUID
-        let root: EntryNode
-        let generation: UInt64
-        let configuration: EntryTreeFilter.Configuration
-        let reason: FilterReason
-        var task: Task<Void, Never>?
-        var revealTask: Task<Void, Never>?
-    }
-    private var filterRequest: FilterRequest?
+    private lazy var filterCoordinator = ArchiveListFilterCoordinator(
+        listLoading: listLoading,
+        closePreview: { [weak self] in self?.closePreview() },
+        canApplyNow: { [weak self] in self?.canApplyFilterNow() ?? false },
+        apply: { [weak self] in self?.applyFilter($0, configuration: $1, reason: $2) })
     var isFilterPendingVisible: Bool { listLoading.isFilterPending }
     #if DEBUG
-    nonisolated enum FilterExecution: Sendable { case automatic, synchronous, asynchronous }
-    nonisolated static let filterExecution = TaskLocal<FilterExecution>(wrappedValue: .automatic)
+    typealias FilterExecution = ArchiveListFilterCoordinator.FilterExecution
+    nonisolated static let filterExecution = ArchiveListFilterCoordinator.filterExecution
     nonisolated enum NavigationEvent: Sendable, Equatable {
         case navigated(from: String, to: String, history: History)
         case fellBack(from: String, to: String)
     }
     nonisolated static let navigationObserver = TaskLocal<(@MainActor @Sendable (NavigationEvent) -> Void)?>(wrappedValue: nil)
     var addFilesPanelForTesting: ((@escaping ([URL]) -> Void) -> Void)?
-    private(set) var filterTaskForTesting: Task<Void, Never>?
-    private(set) var filterSwapCountForTesting = 0
+    var filterTaskForTesting: Task<Void, Never>? { filterCoordinator.filterTaskForTesting }
+    var filterSwapCountForTesting: Int { filterCoordinator.filterSwapCountForTesting }
     private(set) var filterApplyCountForTesting = 0
     private(set) var preparedFilterMissesForTesting = 0
     func setDraggedNodesForTesting(_ nodes: [EntryNode]) { draggedNodes = nodes }
@@ -984,87 +974,24 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         requestFilter(reason: .query)
     }
 
-    func cancelFilterWork() {
-        filterRequest?.task?.cancel()
-        finishFilterWork()
-    }
+    func cancelFilterWork() { filterCoordinator.cancelFilterWork() }
 
-    private func finishFilterWork(token: UUID? = nil) {
-        if let token, filterRequest?.token != token { return }
-        filterRequest?.revealTask?.cancel()
-        filterRequest = nil
-        listLoading.update(filterPending: false)
-    }
-
-    private func requestFilter(reason: FilterReason) {
-        let root = self.root, configuration = filterConfiguration
-        var asynchronous = !configuration.query.isEmpty && root.nodeCount >= Self.asyncFilterThreshold
-        #if DEBUG
-        switch Self.filterExecution.get() {
-        case .automatic: break
-        case .synchronous: asynchronous = false
-        case .asynchronous: asynchronous = !configuration.query.isEmpty
-        }
-        #endif
-        guard asynchronous else {
-            applyFilter(EntryTreeFilter(root: root, query: configuration.query, showsHiddenFiles: configuration.showsHiddenFiles),
-                        configuration: configuration, reason: reason)
-            return
-        }
-        ArchiveStageDiagnostics.measure(.filterRequest) {
-            let token = UUID()
-            filterRequest = FilterRequest(token: token, root: root, generation: generation, configuration: configuration, reason: reason)
-            closePreview()
-            let revealAt = ContinuousClock.now + ArchiveProgressTiming.revealDelay
-            filterRequest?.revealTask = Task { [weak self] in
-                do { try await Task.sleep(until: revealAt, clock: .continuous) }
-                catch { return }
-                guard let self, self.filterRequest?.token == token else { return }
-                self.listLoading.update(filterPending: true)
-            }
-            let task = Task(priority: .userInitiated) { [weak self, root, configuration, token] in
-                var result = await EntryTreeFilter.build(root: root, configuration: configuration)
-                defer {
-                    self?.finishFilterWork(token: token)
-                    ArchiveBackgroundRelease.release(&result)
-                }
-                while !Task.isCancelled, result != nil {
-                    switch self?.filterDecision(for: result!, token: token) ?? .discard {
-                    case .discard: return
-                    case .apply: self?.applyRequestedFilter(&result, token: token); return
-                    case .hold: try? await Task.sleep(for: Self.filterHoldPollInterval)
-                    }
-                }
-            }
-            filterRequest?.task = task
-            #if DEBUG
-            filterTaskForTesting = task
-            #endif
+    private func requestFilter(reason: ArchiveListFilterCoordinator.FilterReason) {
+        let root = self.root, generation = self.generation, configuration = filterConfiguration
+        filterCoordinator.requestFilter(root: root, configuration: configuration, reason: reason) { [weak self] in
+            guard let self else { return false }
+            return self.root === root && self.filterConfiguration == configuration && self.generation == generation && !self.isLocked
         }
     }
 
-    private func filterDecision(for result: EntryTreeFilter, token: UUID) -> FilterDecision {
-        guard let request = filterRequest, request.token == token, request.root === root,
-              result.isBuilt(for: root, configuration: request.configuration), request.configuration == filterConfiguration,
-              request.generation == generation, !isLocked else { return .discard }
-        if outlineView.isRenaming || operationInFlight || !draggedNodes.isEmpty || quickLook.isActive
-            || window?.attachedSheet != nil || outlineView.isTrackingMenu { return .hold }
-        return .apply
+    /// 改名・操作・ドラッグ・プレビュー・シート・メニューの途中では、一覧を差し替えない。
+    private func canApplyFilterNow() -> Bool {
+        !(outlineView.isRenaming || operationInFlight || !draggedNodes.isEmpty || quickLook.isActive
+            || window?.attachedSheet != nil || outlineView.isTrackingMenu)
     }
 
-    private func applyRequestedFilter(_ result: inout EntryTreeFilter?, token: UUID) {
-        guard let request = filterRequest, request.token == token, let filter = result else { return }
-        finishFilterWork(token: token)
-        ArchiveStageDiagnostics.measure(.filterSwap) {
-            applyFilter(filter, configuration: request.configuration, reason: request.reason)
-        }
-        result = nil
-        #if DEBUG
-        filterSwapCountForTesting += 1
-        #endif
-    }
-
-    private func applyFilter(_ filter: EntryTreeFilter, configuration: EntryTreeFilter.Configuration, reason: FilterReason) {
+    private func applyFilter(_ filter: EntryTreeFilter, configuration: EntryTreeFilter.Configuration,
+                             reason: ArchiveListFilterCoordinator.FilterReason) {
         let state = captureViewState()
         var restored = state
         if reason == .query {
