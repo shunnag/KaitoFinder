@@ -83,7 +83,7 @@ nonisolated final class VolumePublishMountProbeTests: XCTestCase {
             try second.validateNew(in: staging.directory("new")); try second.phase(.prepared)
             try second.retireOld(hook: { _ in }); _ = try second.placeNew(hook: { _ in })
             try second.validateHashes(in: second.parent); try second.phase(.done)
-            _ = try second.dispose("old"); try second.removeEmptyStaging(); journal.release()
+            _ = try second.dispose(.old); try second.removeEmptyStaging(); journal.release()
             let current = ArchiveVolumeLayout(scheme: fixture.scheme, volumes: plan.volumes.map {
                 .init(url: fixture.root.appendingPathComponent($0.name), length: $0.length)
             }, openedVolumeIndex: 0)

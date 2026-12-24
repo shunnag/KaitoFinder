@@ -2,6 +2,27 @@ import Darwin
 import Foundation
 import KaitoKit
 
+/// staging の中の領域。rawValue はディスク上のディレクトリ名なので、以前の版が残した staging を回復できるよう変えない。
+nonisolated enum VolumePublishArea: String, Sendable {
+    case work, new, old, abandoned
+
+    /// この領域に置く巻として journal に載っている名前。work に置くのは巻ではなく単一の作業書庫。
+    func volumeNames(in record: VolumePublishJournalRecord) -> [String] {
+        switch self {
+        case .work: [record.workName]
+        case .old: record.oldVolumes.map(\.name)
+        case .new, .abandoned: record.newVolumes.map(\.name)
+        }
+    }
+}
+
+nonisolated extension VolumePublishDirectory {
+    func directory(_ area: VolumePublishArea, create: Bool = false) throws -> VolumePublishDirectory {
+        try directory(area.rawValue, create: create)
+    }
+    func info(_ area: VolumePublishArea) throws -> stat? { try info(area.rawValue) }
+}
+
 /// journal に載る名前と予約ディレクトリだけが判定対象。Finder/AppleDouble 等は判定に使わない。
 nonisolated struct VolumePublishTransaction: Sendable {
     let parent: VolumePublishDirectory
@@ -34,18 +55,18 @@ nonisolated struct VolumePublishTransaction: Sendable {
     var forwardNames: Set<String> { Set(record.newVolumes.map(\.name) + [record.nextName]) }
     func forwardObstacles(_ contents: Contents) -> Set<String> { contents.foreignFinal.intersection(forwardNames) }
 
-    func optionalDirectory(_ name: String) throws -> VolumePublishDirectory? {
-        guard let info = try staging.info(name) else { return nil }
-        guard info.isDirectory else { throw VolumePublishError.unsafePath(name) }
-        return try staging.directory(name)
+    func optionalDirectory(_ area: VolumePublishArea) throws -> VolumePublishDirectory? {
+        guard let info = try staging.info(area) else { return nil }
+        guard info.isDirectory else { throw VolumePublishError.unsafePath(area.rawValue) }
+        return try staging.directory(area)
     }
     func oldDirectoryEmpty() throws -> Bool {
-        guard let old = try optionalDirectory("old") else { return true }
+        guard let old = try optionalDirectory(.old) else { return true }
         return try record.oldVolumes.allSatisfy { try old.info($0.name) == nil }
     }
     func preparedIsDisposable() throws -> Bool {
-        guard record.phase == .prepared, try oldDirectoryEmpty(), try staging.info("abandoned") == nil else { return false }
-        let new = try optionalDirectory("new")
+        guard record.phase == .prepared, try oldDirectoryEmpty(), try staging.info(.abandoned) == nil else { return false }
+        let new = try optionalDirectory(.new)
         for volume in record.newVolumes {
             if try new?.info(volume.name) == nil, try volume.matches(in: parent) { return false }
         }
@@ -53,16 +74,16 @@ nonisolated struct VolumePublishTransaction: Sendable {
     }
 
     func abandonedIsDisposable() throws -> Bool {
-        guard record.phase == .abandoned, try oldDirectoryEmpty(), try staging.info("new") == nil else { return false }
-        guard let abandoned = try optionalDirectory("abandoned") else { return true }
+        guard record.phase == .abandoned, try oldDirectoryEmpty(), try staging.info(.new) == nil else { return false }
+        guard let abandoned = try optionalDirectory(.abandoned) else { return true }
         return try record.newVolumes.allSatisfy { try abandoned.info($0.name) == nil || $0.matches(in: abandoned) }
     }
 
     mutating func inspect() throws -> Contents {
         try record.validate(stagingName: staging.url.lastPathComponent)
         try parent.verifyPath(); try staging.verifyPath()
-        let old = try optionalDirectory("old"), new = try optionalDirectory("new")
-        let abandoned = try optionalDirectory("abandoned")
+        let old = try optionalDirectory(.old), new = try optionalDirectory(.new)
+        let abandoned = try optionalDirectory(.abandoned)
         guard new == nil || abandoned == nil else { throw VolumePublishError.validationFailed }
         var oldFinal: [Bool] = [], retired: [Bool] = []
         for volume in record.oldVolumes {
@@ -167,12 +188,12 @@ nonisolated struct VolumePublishTransaction: Sendable {
     mutating func retireOld(hook: (VolumePublishStep) throws -> Void) throws {
         guard record.phase != .done else { throw VolumePublishError.alreadyUsed }
         try phase(.retiring)
-        let old = try optionalDirectory("old")
+        let old = try optionalDirectory(.old)
         let gateRetired: Bool
         if let gate = record.oldVolumes.first, let old { gateRetired = try oldMatches(gate, in: old) }
         else { gateRetired = record.oldVolumes.isEmpty }
         if gateRetired, let gate = record.newVolumes.first, try newMatches(gate, in: parent) {
-            let new = try optionalDirectory("new") ?? staging.directory("new", create: true)
+            let new = try optionalDirectory(.new) ?? staging.directory(.new, create: true)
             try renamer.move(gate.name, from: parent, to: new)
         }
         if let gate = record.oldVolumes.first, let old { try retire(gate, to: old) }
@@ -191,7 +212,7 @@ nonisolated struct VolumePublishTransaction: Sendable {
             if forwardNames.contains(volume.name), try parent.info(volume.name) != nil {
                 guard let replacement = record.newVolumes.first(where: { $0.name == volume.name }),
                       try newMatches(replacement, in: parent),
-                      try optionalDirectory("new")?.info(volume.name) == nil else { throw VolumePublishError.nameOccupied(volume.name) }
+                      try optionalDirectory(.new)?.info(volume.name) == nil else { throw VolumePublishError.nameOccupied(volume.name) }
             }
             return
         }
@@ -212,7 +233,7 @@ nonisolated struct VolumePublishTransaction: Sendable {
     mutating func placeNew(hook: (VolumePublishStep) throws -> Void) throws -> [String: UInt64] {
         guard record.phase != .done else { throw VolumePublishError.alreadyUsed }
         try phase(.placing)
-        let new = try optionalDirectory("new")
+        let new = try optionalDirectory(.new)
         var inodes: [String: UInt64] = [:]
         for i in record.newVolumes.indices.dropFirst() {
             try place(record.newVolumes[i], from: new, inodes: &inodes)
@@ -325,11 +346,13 @@ nonisolated struct VolumePublishTransaction: Sendable {
 
     mutating func rollback(allowLiveMoves: Bool = true) throws {
         guard record.phase != .done else { throw VolumePublishError.alreadyUsed }
-        if try staging.info("abandoned") == nil {
-            if try staging.info("new") != nil { try renamer.move("new", from: staging, to: staging, as: "abandoned", verifyPaths: false) }
-            else { _ = try staging.directory("abandoned", create: true); try staging.sync() }
+        if try staging.info(.abandoned) == nil {
+            if try staging.info(.new) != nil {
+                try renamer.move(VolumePublishArea.new.rawValue, from: staging, to: staging,
+                                 as: VolumePublishArea.abandoned.rawValue, verifyPaths: false)
+            } else { _ = try staging.directory(.abandoned, create: true); try staging.sync() }
         }
-        let abandoned = try staging.directory("abandoned"), old = try optionalDirectory("old")
+        let abandoned = try staging.directory(.abandoned), old = try optionalDirectory(.old)
         var failure: (any Error)?
         // foreign gate でも停止せず、証明できる新巻をすべて先に引き戻す。
         for (i, volume) in record.newVolumes.enumerated() {
@@ -357,7 +380,7 @@ nonisolated struct VolumePublishTransaction: Sendable {
     private mutating func restoreOld() throws {
         // 何も退避していなければ戻す義務は無い。公開中の名前が別に変わっていても同じ。
         if try oldDirectoryEmpty() { return }
-        let old = try optionalDirectory("old")
+        let old = try optionalDirectory(.old)
         if let gate = record.oldVolumes.first, try gate.matches(in: parent, useHash: record.hashesOldVolumes),
            try !record.oldVolumes.allSatisfy({ try $0.matches(in: parent, useHash: record.hashesOldVolumes) }) {
             guard let old else { throw VolumePublishError.setChanged }
@@ -395,10 +418,10 @@ nonisolated struct VolumePublishTransaction: Sendable {
     }
 
     /// 保存時モードの置き換えは Trash を使う。取り消せないと確認した編集は、証明済みの旧データを直接除去する。
-    func dispose(_ name: String, allowRemoval: Bool = true) throws -> VolumeDisposal {
-        guard let directory = try optionalDirectory(name) else { return .none }
+    func dispose(_ area: VolumePublishArea, allowRemoval: Bool = true) throws -> VolumeDisposal {
+        guard let directory = try optionalDirectory(area) else { return .none }
         func volumesAreProven() throws -> Bool {
-            if name == "old" {
+            if area == .old {
                 return try record.phase == .done && record.oldVolumes.allSatisfy {
                     try directory.info($0.name) == nil || $0.matches(in: directory, useHash: record.hashesOldVolumes)
                 }
@@ -407,11 +430,10 @@ nonisolated struct VolumePublishTransaction: Sendable {
                 try directory.info($0.name) == nil || $0.matches(in: directory)
             }
         }
-        if name == "old", try !volumesAreProven() { return .kept(directory.url) }
+        if area == .old, try !volumesAreProven() { return .kept(directory.url) }
         try directory.verifyPath()
-        let names = name == "old" ? record.oldVolumes.map(\.name) : record.newVolumes.map(\.name)
-        if try names.allSatisfy({ try directory.info($0) == nil }) {
-            try VolumePublishRemoval.remove(name, from: staging, operations: operations)
+        if try area.volumeNames(in: record).allSatisfy({ try directory.info($0) == nil }) {
+            try VolumePublishRemoval.remove(area.rawValue, from: staging, operations: operations)
             try staging.sync()
             return .none
         }
@@ -419,7 +441,7 @@ nonisolated struct VolumePublishTransaction: Sendable {
             try directory.verifyPath()
             // Trash が失敗するまでの間にも変更されうるので、unlink の直前に証拠を更新する。
             guard allowRemoval, try volumesAreProven() else { return .kept(directory.url) }
-            if name == "old" {
+            if area == .old {
                 // durable な done は、公開中の巻が今も残っている証拠にはならない。
                 var proof = self
                 do {
@@ -427,13 +449,13 @@ nonisolated struct VolumePublishTransaction: Sendable {
                 }
                 catch { return .kept(directory.url) }
             }
-            do { try VolumePublishRemoval.remove(name, from: staging, operations: operations) }
+            do { try VolumePublishRemoval.remove(area.rawValue, from: staging, operations: operations) }
             catch is SimulatedCrash { throw SimulatedCrash() }
             catch { return .kept(directory.url) }
             try staging.sync(full: true)
             return .removed
         }
-        if name == "old", record.oldVolumeDisposal == .remove { return try removeProvenVolumes() }
+        if area == .old, record.oldVolumeDisposal == .remove { return try removeProvenVolumes() }
         let trashed: URL
         do { trashed = try operations.trash(directory.url) }
         catch { return try removeProvenVolumes() }
@@ -453,13 +475,12 @@ nonisolated struct VolumePublishTransaction: Sendable {
     func removeEmptyStaging(hook: (VolumePublishStep) throws -> Void = { _ in }) throws {
         let ownership = try stagingLock ?? VolumePublishLock.stagingLock(staging.url.lastPathComponent, directory: index.stagingLocksURL)
         defer { withExtendedLifetime(ownership) {} }
-        for name in ["old", "new", "abandoned"] {
-            if let directory = try optionalDirectory(name) {
-                let names = name == "old" ? record.oldVolumes.map(\.name) : record.newVolumes.map(\.name)
-                guard try names.allSatisfy({ try directory.info($0) == nil }) else { throw VolumePublishError.unsafePath(directory.url.path) }
+        for area in [VolumePublishArea.old, .new, .abandoned] {
+            if let directory = try optionalDirectory(area) {
+                guard try area.volumeNames(in: record).allSatisfy({ try directory.info($0) == nil }) else { throw VolumePublishError.unsafePath(directory.url.path) }
             }
         }
-        if let work = try optionalDirectory("work"), let info = try work.info(record.workName) {
+        if let work = try optionalDirectory(.work), let info = try work.info(record.workName) {
             guard info.isRegularFile, info.st_size == 0, info.st_nlink == 1 else { throw VolumePublishError.unsafePath(record.workName) }
         }
         try staging.verifyPath(); try journal.verifyPath(staging)

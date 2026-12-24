@@ -60,9 +60,9 @@ nonisolated enum VolumeSplitter {
                       additionalQuarantine: Data? = nil, checkCancellation: () throws -> Void = {}) throws
         -> [VolumePublishJournalRecord.NewVolume] {
         let work = try VolumePublishDirectory(workURL.deletingLastPathComponent())
-        guard work.url.lastPathComponent == "work",
+        guard work.url.lastPathComponent == VolumePublishArea.work.rawValue,
               work.url.deletingLastPathComponent() == newDirectory.url.deletingLastPathComponent(),
-              newDirectory.url.lastPathComponent == "new" else { throw VolumePublishError.unsafePath(workURL.path) }
+              newDirectory.url.lastPathComponent == VolumePublishArea.new.rawValue else { throw VolumePublishError.unsafePath(workURL.path) }
         let fd = try work.openFile(workURL.lastPathComponent, flags: O_RDWR)
         defer { close(fd) }
         var info = stat()

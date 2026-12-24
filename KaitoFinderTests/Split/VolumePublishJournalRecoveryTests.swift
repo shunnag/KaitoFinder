@@ -97,7 +97,7 @@ nonisolated final class VolumePublishJournalRecoveryTests: XCTestCase {
         }
         let transaction = VolumePublishTransaction(parent: try VolumePublishDirectory(fixture.root), staging: staging, journal: journal,
             renamer: .init(usesFallback: false), index: fixture.index, record: record, operations: operations)
-        _ = try transaction.dispose("old")
+        _ = try transaction.dispose(.old)
         XCTAssertEqual(try Data(contentsOf: sentinel), Data("user data".utf8))
     }
 
@@ -126,8 +126,8 @@ nonisolated final class VolumePublishJournalRecoveryTests: XCTestCase {
             var transaction = try fixture.stagedTransaction(operations: .refusingTrash())
             try transaction.proveOldBeforeRetiring(); try transaction.retireOld(hook: { _ in })
             _ = try transaction.placeNew(hook: { _ in })
-            if rollback { try transaction.rollback(); _ = try transaction.dispose("abandoned") }
-            else { try transaction.validateHashes(in: transaction.parent); try transaction.phase(.done); _ = try transaction.dispose("old") }
+            if rollback { try transaction.rollback(); _ = try transaction.dispose(.abandoned) }
+            else { try transaction.validateHashes(in: transaction.parent); try transaction.phase(.done); _ = try transaction.dispose(.old) }
             try transaction.removeEmptyStaging()
             for url in sentinels { XCTAssertEqual(try Data(contentsOf: url), Data("independent user file".utf8)) }
         }

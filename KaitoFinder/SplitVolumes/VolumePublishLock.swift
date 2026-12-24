@@ -37,7 +37,7 @@ nonisolated final class VolumePublishLock: Sendable {
 
     func removeIfResolved(_ stagingName: String, parent: VolumePublishDirectory, index: RecoverableWorkIndex) throws {
         guard let base = VolumePublishRemoval.stagingName(stagingName),
-              try parent.info(base) == nil, try parent.info(base + ".discard") == nil,
+              try !parent.hasStagingOrTombstone(base),
               try !index.entries().contains(where: { URL(fileURLWithPath: $0.stagingPath).lastPathComponent == base }) else { return }
         try remove() // 作業領域と索引の手がかりが両方消えた後、flock を解く前に unlink する。
     }

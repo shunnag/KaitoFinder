@@ -123,7 +123,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
                           requireStaging: Bool = false) throws -> Discovery? {
         try VolumePublishMountProbe.run(root: url) {
             let parent = try VolumePublishDirectory(url.deletingLastPathComponent())
-            let present = try Self.hasStaging(url, in: parent)
+            let present = try parent.hasStagingOrTombstone(url.lastPathComponent)
             if requireStaging && !present { return nil as Discovery? }
             let info = try volume ?? operations.volumeInfo(parent)
             if present, let entry { try Self.requireAttribution(url, entry: entry, parent: parent) }
@@ -131,13 +131,10 @@ nonisolated struct VolumePublishRecovery: Sendable {
         }
     }
 
-    private static func hasStaging(_ url: URL, in parent: VolumePublishDirectory) throws -> Bool {
-        try parent.info(url.lastPathComponent) != nil || parent.info(url.lastPathComponent + ".discard") != nil
-    }
-
     private static func requireAttribution(_ url: URL, entry: RecoverableWorkIndex.Entry,
                                            parent: VolumePublishDirectory) throws {
-        if try parent.info(url.lastPathComponent) == nil, try parent.info(url.lastPathComponent + ".discard") != nil { return }
+        if try parent.info(url.lastPathComponent) == nil,
+           try parent.info(VolumePublishRemoval.tombstoneName(url.lastPathComponent)) != nil { return }
         let record = try? VolumePublishJournal.inspect(parent.directory(url.lastPathComponent))
         if let record {
             try record.validate(stagingName: url.lastPathComponent)
@@ -179,7 +176,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
             let mounts: VolumePublishFS.MountScan
             if let suppliedMounts { mounts = suppliedMounts }
             else if alreadyLockedGate == nil, let entry, VolumePublishFS.knownUUID(entry.volumeUUID),
-                    try !Self.hasStaging(originalURL, in: parent) {
+                    try !parent.hasStagingOrTombstone(baseName) {
                 let types = Set([entry.fileSystem].compactMap { $0?.lowercased() })
                 mounts = try entry.nonLocalVolume == true ? operations.nonLocalMountedVolumes(types) : operations.mountedVolumes(types)
                 for failure in mounts.failures { NSLog("Volume recovery mount probe skipped: %@ (%@)", failure.root.path, failure.reason) }
@@ -210,7 +207,8 @@ nonisolated struct VolumePublishRecovery: Sendable {
                 }
                 let originalURL = parent.url.appendingPathComponent(baseName, isDirectory: true)
                 let indexedURL = entry.map { URL(fileURLWithPath: $0.stagingPath, isDirectory: true) } ?? originalURL
-                if try url.lastPathComponent.hasSuffix(".discard") || (parent.info(baseName) == nil && parent.info(baseName + ".discard") != nil) {
+                if try VolumePublishRemoval.isTombstone(url.lastPathComponent)
+                    || (parent.info(baseName) == nil && parent.info(VolumePublishRemoval.tombstoneName(baseName)) != nil) {
                     return try removeTombstone(baseName, parent: parent, indexedURL: indexedURL, staging: url)
                 }
                 if try parent.info(url.lastPathComponent) == nil {
@@ -253,7 +251,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
                     }
                     if record.phase == .done, allowRemoval { _ = transaction.persistMetadataWarning() }
                     return finishCleanup(&transaction, direction: .cleanup,
-                                         area: record.phase == .done ? "old" : nil, allowRemoval: allowRemoval,
+                                         area: record.phase == .done ? .old : nil, allowRemoval: allowRemoval,
                                          liveSetProven: record.phase != .done || allowRemoval)
                 }
                 if try transaction.preparedIsDisposable() {
@@ -303,7 +301,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
     }
     /// 破棄が確定した staging の墓標（<name>.discard）を消す。原本の名前がもう無ければ索引の項目も外す。
     private func removeTombstone(_ baseName: String, parent: VolumePublishDirectory, indexedURL: URL, staging url: URL) throws -> Result {
-        try VolumePublishRemoval.remove(baseName + ".discard", from: parent, operations: operations)
+        try VolumePublishRemoval.remove(VolumePublishRemoval.tombstoneName(baseName), from: parent, operations: operations)
         try parent.sync(full: true)
         if try parent.info(baseName) == nil { try index.removeCompleted(indexedURL) }
         return .recovered(staging: url, direction: .cleanup, disposal: .removed)
@@ -329,8 +327,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
         guard fstat(parent.fd, &actual) == 0, fstat(resolvedParent.fd, &expected) == 0,
               actual.st_dev == expected.st_dev, actual.st_ino == expected.st_ino,
               entry.parentInode == actual.st_ino,
-              try resolvedParent.info(resolved.lastPathComponent) == nil,
-              try resolvedParent.info(resolved.lastPathComponent + ".discard") == nil else { throw VolumePublishError.setChanged }
+              try !resolvedParent.hasStagingOrTombstone(resolved.lastPathComponent) else { throw VolumePublishError.setChanged }
         try index.removeCompleted(indexedURL)
         return .recovered(staging: url, direction: .cleanup, disposal: .none)
     }
@@ -429,19 +426,19 @@ nonisolated struct VolumePublishRecovery: Sendable {
             do { _ = try operations.openReader(transaction.parent.url.appendingPathComponent(transaction.record.newGate), options); report(nil) }
             catch { report(String(describing: error)) }
         }
-        return finishCleanup(&transaction, direction: .forward, area: "old")
+        return finishCleanup(&transaction, direction: .forward, area: .old)
     }
     private func finishBackward(_ transaction: inout VolumePublishTransaction) throws -> Result {
         _ = transaction.persistMetadataWarning(restored: true)
         let oldRestored = try transaction.record.oldVolumes.allSatisfy {
             try $0.matches(in: transaction.parent, useHash: transaction.record.hashesOldVolumes)
         }
-        return finishCleanup(&transaction, direction: .backward, area: "abandoned", liveSetProven: oldRestored)
+        return finishCleanup(&transaction, direction: .backward, area: .abandoned, liveSetProven: oldRestored)
     }
 
     /// commit・rollback・durable な片付けの許可の後にだけ呼ぶ。失敗したら片付けの作業を残す。
     private func finishCleanup(_ transaction: inout VolumePublishTransaction, direction: Direction,
-                               area: String?, allowRemoval: Bool = true, liveSetProven: Bool = true) -> Result {
+                               area: VolumePublishArea?, allowRemoval: Bool = true, liveSetProven: Bool = true) -> Result {
         func result(_ disposal: VolumeDisposal) -> Result {
             if case .kept = disposal, !liveSetProven {
                 return .held(staging: transaction.staging.url, reason: "Live set is not proved; backup retained", disposal: disposal)
@@ -461,9 +458,9 @@ nonisolated struct VolumePublishRecovery: Sendable {
     }
     private static func incompletePreparation(_ staging: VolumePublishDirectory) throws -> Bool {
         // journal 不明時は名前の whitelist も不明。空の reserved 領域だけを証拠にする。
-        for name in ["old", "new", "abandoned"] {
-            if try staging.info(name) != nil {
-                let directory = try staging.directory(name)
+        for area in [VolumePublishArea.old, .new, .abandoned] {
+            if try staging.info(area) != nil {
+                let directory = try staging.directory(area)
                 // journal が無ければ、AppleDouble の volume でも ._<巻> を自分のものと判断できない。
                 if try directory.names().contains(where: { $0 != ".DS_Store" }) { return false }
             }

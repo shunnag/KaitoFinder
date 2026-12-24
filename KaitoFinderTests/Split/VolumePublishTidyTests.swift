@@ -153,6 +153,28 @@ nonisolated final class VolumePublishTidyTests: XCTestCase {
         try fixture.assertOld(); try fixture.assertRemoved(transaction.staging.url)
     }
 
+    func testAreaAndTombstoneNamesMatchStagingsLeftByEarlierVersions() throws {
+        XCTAssertEqual([VolumePublishArea.work, .new, .old, .abandoned].map(\.rawValue), ["work", "new", "old", "abandoned"])
+        let fixture = try VolumePublishFixture(), transaction = try fixture.stagedTransaction(), record = transaction.record
+        XCTAssertEqual(VolumePublishArea.old.volumeNames(in: record), fixture.layout?.volumes.map(\.url.lastPathComponent))
+        XCTAssertEqual(VolumePublishArea.new.volumeNames(in: record), fixture.plan.volumes.map(\.name))
+        XCTAssertEqual(VolumePublishArea.abandoned.volumeNames(in: record), fixture.plan.volumes.map(\.name))
+        XCTAssertEqual(VolumePublishArea.work.volumeNames(in: record), ["archive.tar"])
+
+        let name = VolumePublishFS.stagingPrefix + UUID().uuidString, tombstone = name + ".discard"
+        XCTAssertEqual(VolumePublishRemoval.tombstoneName(name), tombstone)
+        XCTAssertEqual(VolumePublishRemoval.stagingName(name), name)
+        XCTAssertEqual(VolumePublishRemoval.stagingName(tombstone), name)
+        XCTAssertNil(VolumePublishRemoval.stagingName(tombstone + ".discard"))
+        XCTAssertFalse(try transaction.parent.hasStagingOrTombstone(name))
+        for present in [name, tombstone] {
+            let url = fixture.root.appendingPathComponent(present, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            XCTAssertTrue(try transaction.parent.hasStagingOrTombstone(name))
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
     // MARK: 組み立てた入力の照合
 
     func testAssembledSetIsRequiredExceptForSingleVolumeInput() throws {
