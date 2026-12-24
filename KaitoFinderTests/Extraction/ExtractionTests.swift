@@ -647,6 +647,62 @@ nonisolated final class ExtractionTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
     }
 
+    /// hard link の target の照合に使う inode は、選択に hard link があるときだけ覚える。どちらでも、書くものは変わらない。
+    func testIdentitiesAreNeededOnlyForHardlinksAndDoNotChangeTheOutput() async throws {
+        let fixture = try Fixture("""
+        with tarfile.open(p, 'w', format=tarfile.USTAR_FORMAT) as t:
+            for name, link in [('a/body', None), ('a/link', 'a/body'), ('a/chain', 'a/link'), ('early', 'z'), ('z', None), ('late', 'z')]:
+                i = tarfile.TarInfo(name)
+                i.mode = 0o640
+                if link:
+                    i.type = tarfile.LNKTYPE
+                    i.linkname = link
+                    t.addfile(i)
+                else:
+                    i.size = 4
+                    t.addfile(i, io.BytesIO(b'body'))
+        """, suffix: "tar")
+        let reader = try ArchiveReader.open(url: fixture.archive)
+        func links(_ root: URL) throws -> [String: nlink_t] {
+            var result: [String: nlink_t] = [:]
+            for file in try ScenarioFixture.files(under: root) {
+                var info = stat()
+                guard lstat(file.path, &info) == 0 else { throw ExtractionFailure.system(errno) }
+                XCTAssertEqual(info.st_mode & 0o777, 0o640)
+                XCTAssertEqual(try Data(contentsOf: file), Data("body".utf8))
+                result[file.lastPathComponent] = info.st_nlink
+            }
+            return result
+        }
+        let result = try await fixture.extract()
+        XCTAssertEqual(try links(fixture.destination), ["body": 3, "link": 3, "chain": 3, "z": 2, "late": 2])
+        // archive 順で target より前にある link は、これまでどおり拒む。
+        XCTAssertEqual(result.failures.map(\.name), ["early"])
+
+        // hard link を含まない選択は、inode を覚えずに同じ file を書く。
+        let files = try fixture.scenario.folder("files"), session = try ArchiveSession(url: fixture.archive)
+        let selected = await session.entries().filter { $0.kind == .file }
+        let filesOnly = try await ExtractionService.extract(ExtractionSelection(entries: selected), from: session, to: files)
+        XCTAssertTrue(filesOnly.failures.isEmpty)
+        XCTAssertEqual(try links(files), ["body": 1, "z": 1])
+
+        let body = try XCTUnwrap(reader.entries.first { $0.name == "a/body" })
+        var buffer = [UInt8](repeating: 0, count: 128)
+        for records in [true, false] {
+            let root = try fixture.scenario.folder("records-\(records)")
+            let destination = try ExtractionDestination(url: root, quarantine: nil, recordsIdentities: records)
+            try destination.file(["body"], entry: body, stream: reader.stream(body), buffer: &buffer) {}
+            if records {
+                try destination.hardlink(["link"], target: ["body"])
+                XCTAssertEqual(try links(root), ["body": 2, "link": 2])
+            } else {
+                XCTAssertThrowsError(try destination.hardlink(["link"], target: ["body"]))
+                XCTAssertEqual(try links(root), ["body": 1])
+            }
+        }
+        await session.close()
+    }
+
     func testBodylessHardlinkCannotUsePreexistingTargetFromAnotherExtraction() async throws {
         let fixture = try Fixture("""
         with tarfile.open(p, 'w', format=tarfile.USTAR_FORMAT) as t:

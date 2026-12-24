@@ -33,10 +33,10 @@ nonisolated extension ExtractionEnvironment {
 
 nonisolated extension ExtractionDestination {
     /// `request` の条件で書く。書いた byte 数は `counter` の `position` の項目と、呼び出し側へ伝える。
-    convenience init(url: URL, request: ExtractionRequest, budget: ExtractionOutputBudget, counter: ExtractionProgress,
-                     position: @escaping @Sendable () -> Int) throws {
+    convenience init(url: URL, request: ExtractionRequest, budget: ExtractionOutputBudget, recordsIdentities: Bool,
+                     counter: ExtractionProgress, position: @escaping @Sendable () -> Int) throws {
         try self.init(url: url, quarantine: request.quarantine, readOnly: request.readOnly, nameSyntax: request.mapping.syntax,
-                      budget: budget) { [didWrite = request.didWrite] count in
+                      budget: budget, recordsIdentities: recordsIdentities) { [didWrite = request.didWrite] count in
             counter.wrote(count, at: position())
             didWrite?(count)
         }
