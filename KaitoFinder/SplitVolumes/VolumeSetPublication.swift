@@ -280,7 +280,7 @@ nonisolated final class VolumeSetPublication: Sendable {
             try Self.verifyExpected(target, parent: parent)
             let gateURL = parent.url.appendingPathComponent(plan.gateName)
             try operations.willCoordinate(gateURL)
-            let coordinator = VolumePublishCoordination(gate: gateURL, presenter: target.filePresenter, request: operations.coordinate)
+            let coordinator = VolumePublishCoordination(presenter: target.filePresenter, request: operations.coordinate)
             #if DEBUG
             let observer = ArchiveStageDiagnostics.observer.get()
             #endif
@@ -312,7 +312,7 @@ nonisolated final class VolumeSetPublication: Sendable {
 
     /// S5 以降の臨界区間。旧巻の退避、新巻の配置、S10 の検証、durable done、旧巻の後片付けを順に行う。
     /// S11 の hook までの失敗は rollback して rolledBack を投げる（保留すべき検証失敗と SimulatedCrash はそのまま投げる）。
-    /// done を書いた後に残るのは後片付けだけで、その失敗は committed の cleanupFailed に載せる。
+    /// done を書いた後に残るのは後片付けだけで、その失敗は cleanupFailure に載せる。
     private func commitPrepared(_ prepared: VolumePublishTransaction, plan: VolumePlan,
                                 validation: (@Sendable (ArchiveReader) throws -> Void)?) throws -> PublishedVolumeSet {
         var transaction = prepared
@@ -373,9 +373,9 @@ nonisolated final class VolumeSetPublication: Sendable {
             else { try transaction.removeEmptyStaging(hook: hook) }
         } catch is SimulatedCrash { throw SimulatedCrash() }
         catch { cleanupFailure = String(describing: error) }
-        return PublishedVolumeSet(gateURL: layout.gateURL, layout: layout, identity: identity,
+        return PublishedVolumeSet(layout: layout, identity: identity,
             oldVolumesDisposal: disposal, usedExclusiveRenameFallback: renamer.usesFallback,
-            outcome: .committed(cleanupFailed: cleanupFailure), metadataWarning: metadataWarning)
+            cleanupFailure: cleanupFailure, metadataWarning: metadataWarning)
     }
 
     private static func requiresHold(_ error: VolumePublishError) -> Bool {

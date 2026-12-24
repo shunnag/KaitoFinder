@@ -68,7 +68,7 @@ nonisolated final class VolumePublishCoordination: @unchecked Sendable {
     private let queue = OperationQueue()
     private let request: Request?
 
-    init(gate: URL, presenter: (any NSFilePresenter)?, request: Request? = nil) {
+    init(presenter: (any NSFilePresenter)?, request: Request? = nil) {
         coordinator = NSFileCoordinator(filePresenter: presenter)
         self.request = request
         queue.maxConcurrentOperationCount = 1

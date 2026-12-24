@@ -38,7 +38,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
         for nanos in stride(from: 269_568_531, to: 269_568_660, by: 1) {
             var times = [timespec(tv_sec: 1_700_000_000, tv_nsec: 0), timespec(tv_sec: 1_700_000_000, tv_nsec: nanos)]
             XCTAssertEqual(utimensat(AT_FDCWD, fixture.gate.path, &times, 0), 0)
-            let result = ArchiveSplitSaveResult(published: .init(gateURL: fixture.gate, layout: layout,
+            let result = ArchiveSplitSaveResult(published: .init(layout: layout,
                 identity: try ArchiveSetIdentity.capture(layout: layout), oldVolumesDisposal: .none,
                 usedExclusiveRenameFallback: false), reloadFailure: nil, recompressedZIP: false)
             XCTAssertEqual(result.modificationDate,
@@ -311,8 +311,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
             try fixture.newBytes.write(to: publication.workURL)
             if direction == "commit" {
                 let result = try publication.publish(progress: Progress())
-                guard case .committed(let warning) = result.outcome else { return XCTFail("committed") }
-                XCTAssertNotNil(warning)
+                XCTAssertNotNil(result.cleanupFailure)
                 try fixture.assertNew()
             } else {
                 XCTAssertThrowsError(try publication.publish(progress: Progress())) { error in

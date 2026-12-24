@@ -175,6 +175,59 @@ nonisolated final class VolumePublishTidyTests: XCTestCase {
         }
     }
 
+    // MARK: 巻名の付け方
+
+    func testNextFileNameMatchesTheFormerDerivationsIncludingWidthOverflow() throws {
+        let numbered = ArchiveVolumeSet.Scheme.numbered(stem: "archive.tar", width: 3)
+        for scheme in [numbered, .numbered(stem: "a.7z", width: 4),
+                       .zipSpanned(stem: "a", volumePrefix: "z", lastExtension: "zip"),
+                       .zipSpanned(stem: "a", volumePrefix: "ZX", lastExtension: "ZIPX")] as [ArchiveVolumeSet.Scheme] {
+            for count in [0, 1, 2, 3, 9, 10, 98, 99, 100, 998, 999, 1000, 9999] {
+                XCTAssertEqual(scheme.nextFileName(after: count), scheme.fileName(forVolumeAt: count, count: count + 1))
+            }
+        }
+        XCTAssertEqual([0, 3, 998, 999].map(numbered.nextFileName(after:)),
+                       ["archive.tar.001", "archive.tar.004", "archive.tar.999", "archive.tar.1000"])
+        XCTAssertEqual(try VolumePlan(totalLength: 25, schedule: .uniform(size: 10), scheme: numbered).nextVolumeName, "archive.tar.004")
+
+        let fixture = try VolumePublishFixture()
+        var record = try fixture.stagedTransaction().record
+        XCTAssertEqual(record.nextName, "archive.tar.006")
+        XCTAssertEqual(record.nextName, fixture.plan.nextVolumeName)
+        record.newVolumes = []
+        XCTAssertEqual(record.nextName, "archive.tar.001")
+        XCTAssertEqual(fixture.layout?.nextVolumeName, numbered.nextFileName(after: fixture.oldParts.count))
+    }
+
+    func testPlanAndJournalAcceptTheSameNumberedSchemes() throws {
+        let transaction = try VolumePublishFixture().stagedTransaction()
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(transaction.record)) as? [String: Any])
+        // 巻名が 255 byte に収まる境界は、stem 251 byte + "." + 3 桁。
+        let cases: [(stem: String, width: Int, valid: Bool)] = [
+            ("a", 3, true), ("a", 253, true), ("a", 254, false), ("a", 2, false), ("a", 256, false),
+            (String(repeating: "a", count: 251), 3, true), (String(repeating: "a", count: 252), 3, false),
+            (String(repeating: "あ", count: 84), 3, false), ("", 3, false), ("..", 3, false), ("a/b", 3, false), ("a\0", 3, false)
+        ]
+        for (stem, width, valid) in cases {
+            let label = "\(stem.utf8.count) byte, width \(width)"
+            let scheme = ArchiveVolumeSet.Scheme.numbered(stem: stem, width: width)
+            XCTAssertEqual(ArchiveVolumeSet.Scheme.isValidNumberedScheme(stem: stem, width: width), valid, label)
+            let plan = Result { try VolumePlan(totalLength: 1, schedule: .single, scheme: scheme) }
+            if valid { XCTAssertNoThrow(try plan.get(), label) }
+            else { XCTAssertThrowsError(try plan.get(), label) { XCTAssertEqual($0 as? VolumePublishError, .invalidPlan, label) } }
+
+            // journal の検査は巻名も照合するので、巻の無い記録で scheme の判定だけを比べる。
+            var fields = json
+            fields["stem"] = stem; fields["width"] = width
+            fields["oldVolumes"] = [Any](); fields["newVolumes"] = [Any](); fields["oldGate"] = nil; fields["totalLength"] = 0
+            fields["newGate"] = scheme.fileName(forVolumeAt: 0, count: 1)
+            let record = try JSONDecoder().decode(VolumePublishJournalRecord.self, from: JSONSerialization.data(withJSONObject: fields))
+            let journal = Result { try record.validate(stagingName: record.stagingName) }
+            if valid { XCTAssertNoThrow(try journal.get(), label) }
+            else { XCTAssertThrowsError(try journal.get(), label) { XCTAssertEqual($0 as? VolumePublishError, .journalUnreadable, label) } }
+        }
+    }
+
     // MARK: 組み立てた入力の照合
 
     func testAssembledSetIsRequiredExceptForSingleVolumeInput() throws {

@@ -108,7 +108,7 @@ nonisolated struct VolumePublishTransaction: Sendable {
         var foreign: Set<String> = []
         let maximum = max(record.oldVolumes.count, record.newVolumes.count)
         let names = Set(record.oldVolumes.map(\.name) + record.newVolumes.map(\.name)
-                        + [record.scheme.fileName(forVolumeAt: maximum, count: maximum + 1)])
+                        + [record.scheme.nextFileName(after: maximum)])
         for name in names where !oldNames.contains(name) && !newNames.contains(name) {
             if try parent.info(name) != nil { foreign.insert(name) }
         }
@@ -394,12 +394,12 @@ nonisolated struct VolumePublishTransaction: Sendable {
             }
         }
         if !record.oldVolumes.isEmpty {
-            try parent.requireAbsent(record.scheme.fileName(forVolumeAt: record.oldVolumes.count, count: record.oldVolumes.count + 1))
+            try parent.requireAbsent(record.scheme.nextFileName(after: record.oldVolumes.count))
         }
         for volume in record.oldVolumes.dropFirst() { try restore(volume, from: old) }
         // 次の旧巻名は gate を戻す前に確認。離れた new-only の foreign 名には触れない。
         if !record.oldVolumes.isEmpty {
-            try parent.requireAbsent(record.scheme.fileName(forVolumeAt: record.oldVolumes.count, count: record.oldVolumes.count + 1))
+            try parent.requireAbsent(record.scheme.nextFileName(after: record.oldVolumes.count))
         }
         try barrier(.restoredSiblings)
         guard try record.oldVolumes.dropFirst().allSatisfy({ try $0.matches(in: parent, useHash: record.hashesOldVolumes) }) else {

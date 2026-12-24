@@ -247,7 +247,7 @@ nonisolated final class VolumePublishFaultInjectionTests: XCTestCase {
         }
         let publication = try fixture.begin(operations: operations)
         let result = try publication.publish(progress: Progress())
-        guard case .committed(.some) = result.outcome,
+        guard result.cleanupFailure != nil,
               case .kept(let directory) = result.oldVolumesDisposal else { return XCTFail("Changed old data must remain held") }
         XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("archive.tar.001")), foreign)
         try fixture.assertNew()
@@ -265,7 +265,7 @@ nonisolated final class VolumePublishFaultInjectionTests: XCTestCase {
         await fulfillment(of: [reached], timeout: 10)
         task.cancel(); resume.signal()
         let result = try await task.value
-        XCTAssertEqual(result.outcome, .committed(cleanupFailed: nil))
+        XCTAssertNil(result.cleanupFailure)
         try fixture.assertNew(); try fixture.assertRemoved(publication.stagingURL)
     }
 
@@ -316,7 +316,7 @@ nonisolated final class VolumePublishFaultInjectionTests: XCTestCase {
         let fixture = try VolumePublishFixture()
         let publication = try fixture.begin { if $0 == .oldDisposed { throw Injected.failure } }
         let result = try publication.publish(progress: Progress())
-        guard case .committed(.some(let message)) = result.outcome else { return XCTFail("Commit must be reported") }
+        guard let message = result.cleanupFailure else { return XCTFail("Commit must be reported") }
         XCTAssertTrue(message.contains("failure"))
         XCTAssertEqual(result.identity, try ArchiveSetIdentity.capture(layout: result.layout))
         try fixture.assertNew()

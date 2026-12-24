@@ -285,7 +285,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
                 let excluded = presenter.map { ObjectIdentifier($0) }
                 try Self.requireUnpresented(record, parent: parent, excluding: excluded)
                 try operations.willCoordinate(gateURL)
-                let coordinator = VolumePublishCoordination(gate: gateURL, presenter: presenter)
+                let coordinator = VolumePublishCoordination(presenter: presenter)
                 let liveURLs = Set(record.oldVolumes.map(\.name) + record.newVolumes.map(\.name))
                     .map { parent.url.appendingPathComponent($0) }
                 return try coordinator.withAccess(gate: gateURL, additional: liveURLs, timeout: 10) {
