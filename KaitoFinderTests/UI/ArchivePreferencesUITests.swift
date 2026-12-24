@@ -166,13 +166,13 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
             XCTAssertEqual(model.openingBehaviorIndex, index)
         }
         for (index, position) in PreferencesViewModel.additionPositions.enumerated() {
-            model.changeAdditionPosition(to: position)
+            model.selectAdditionPosition(at: index)
             expected.additionPosition = position
             check()
             XCTAssertEqual(model.additionPositionIndex, index)
         }
         for (index, owners) in PreferencesViewModel.tarCarriedOwnerPolicies.enumerated() {
-            model.changeTarCarriedOwnerIDs(to: owners)
+            model.selectTarCarriedOwnerIDs(at: index)
             expected.tarCarriedOwnerIDs = owners
             check()
             XCTAssertEqual(model.tarCarriedOwnerIDsIndex, index)
@@ -411,8 +411,9 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
         let catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf:
             root.appendingPathComponent("KaitoFinder/Resources/Localizable.xcstrings"))) as? [String: Any])
         let strings = try XCTUnwrap(catalog["strings"] as? [String: Any])
-        let source = try ["PreferencesWindowController.swift", "CompressionOptionHelp.swift"].map {
-            try String(contentsOf: root.appendingPathComponent("KaitoFinder/UI/" + $0), encoding: .utf8)
+        let source = try ["UI/PreferencesWindowController.swift", "UI/CompressionOptionHelp.swift",
+                          "Model/Preferences/ArchivePreferences.swift"].map {
+            try String(contentsOf: root.appendingPathComponent("KaitoFinder/" + $0), encoding: .utf8)
         }.joined(separator: "\n")
         let expression = try NSRegularExpression(pattern: #"String\(localized: "([^"]+)""#)
         let keys = expression.matches(in: source, range: NSRange(source.startIndex..., in: source)).map {

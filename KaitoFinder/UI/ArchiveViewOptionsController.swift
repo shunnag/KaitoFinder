@@ -27,7 +27,7 @@ final class ArchiveViewOptionsController: NSWindowController {
         super.init(window: panel)
         sortPopup.addItems(withTitles: ArchiveColumn.allCases.map { $0.title(bundle: bundle) })
         orderPopup.addItems(withTitles: [String(localized: "昇順", bundle: bundle), String(localized: "降順", bundle: bundle)])
-        iconSizePopup.addItems(withTitles: [String(localized: "小", bundle: bundle), String(localized: "大", bundle: bundle)])
+        iconSizePopup.addItems(withTitles: ArchivePreferences.ListIconSize.allCases.map { $0.title(bundle: bundle) })
         textSizePopup.addItems(withTitles: ArchivePreferences.listTextSizeRange.map(String.init))
         for (control, action) in [(sortPopup, #selector(changeSort(_:))), (orderPopup, #selector(changeSort(_:))),
                                   (iconSizePopup, #selector(changeIconSize(_:))), (textSizePopup, #selector(changeTextSize(_:)))] {
@@ -121,7 +121,7 @@ final class ArchiveViewOptionsController: NSWindowController {
         let preferences = store.preferences
         foldersOnTopCheckbox.state = preferences.keepsFoldersOnTop ? .on : .off
         hiddenFilesCheckbox.state = preferences.showsHiddenFiles ? .on : .off
-        iconSizePopup.selectItem(at: preferences.listIconSize == .small ? 0 : 1)
+        iconSizePopup.selectItem(at: ArchivePreferences.ListIconSize.allCases.firstIndex(of: preferences.listIconSize)!)
         textSizePopup.selectItem(withTitle: String(preferences.listTextSize))
     }
 
@@ -149,7 +149,9 @@ final class ArchiveViewOptionsController: NSWindowController {
     @objc private func changeFoldersOnTop(_ sender: NSButton) { store.preferences.keepsFoldersOnTop = sender.state == .on }
     @objc private func changeHiddenFiles(_ sender: NSButton) { store.preferences.showsHiddenFiles = sender.state == .on }
     @objc private func changeIconSize(_ sender: NSPopUpButton) {
-        store.preferences.listIconSize = sender.indexOfSelectedItem == 1 ? .large : .small
+        let sizes = ArchivePreferences.ListIconSize.allCases
+        guard sizes.indices.contains(sender.indexOfSelectedItem) else { return }
+        store.preferences.listIconSize = sizes[sender.indexOfSelectedItem]
     }
     @objc private func changeTextSize(_ sender: NSPopUpButton) {
         store.preferences.listTextSize = Int(sender.titleOfSelectedItem ?? "") ?? 13

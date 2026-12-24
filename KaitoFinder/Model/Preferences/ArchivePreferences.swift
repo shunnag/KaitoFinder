@@ -6,7 +6,21 @@ import Synchronization
 
 /// 書き込み処理へ安全に渡せる設定値。展開設定は一括展開の入口から参照する。
 nonisolated struct ArchivePreferences: Sendable, Equatable {
-    enum ZipMethod: String, Sendable { case deflate, stored, bzip2, lzma, xz, zstd, ppmd }
+    enum ZipMethod: String, Sendable {
+        case deflate, stored, bzip2, lzma, xz, zstd, ppmd
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .deflate: String(localized: "Deflate", bundle: bundle)
+            case .stored: String(localized: "無圧縮", bundle: bundle)
+            case .bzip2: "BZip2"
+            case .lzma: "LZMA"
+            case .xz: "XZ"
+            case .zstd: String(localized: "Zstandard", bundle: bundle)
+            case .ppmd: String(localized: "PPMd", bundle: bundle)
+            }
+        }
+    }
     enum SevenZipMethod: String, Sendable, CaseIterable { case lzma2, lzma, deflate, bzip2, ppmd, copy }
     enum SevenZipFilter: String, Sendable, CaseIterable {
         case none, auto, bcjX86, arm64, delta
@@ -33,17 +47,100 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
         }
     }
     enum LhaMethod: String, Sendable, CaseIterable { case lh5, lh6, lh7, stored }
-    enum ExtractionDestination: String, Sendable { case sameFolder, ask }
-    enum FolderPolicy: String, Sendable { case always, whenMultipleTopLevelItems, never }
-    enum SaveBehavior: String, Sendable, CaseIterable { case immediate, onSave }
-    enum OpeningBehavior: String, Sendable, CaseIterable { case system, newTab, newWindow }
-    enum FolderOpening: String, Sendable, CaseIterable { case enter, expand }
+    enum ExtractionDestination: String, Sendable, CaseIterable {
+        case sameFolder, ask
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .sameFolder: String(localized: "アーカイブと同じディレクトリ内", bundle: bundle)
+            case .ask: String(localized: "場所を選択…", bundle: bundle)
+            }
+        }
+    }
+    enum FolderPolicy: String, Sendable, CaseIterable {
+        case always, whenMultipleTopLevelItems, never
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .always: String(localized: "常に", bundle: bundle)
+            case .whenMultipleTopLevelItems: String(localized: "複数の項目があるとき", bundle: bundle)
+            case .never: String(localized: "作らない", bundle: bundle)
+            }
+        }
+    }
+    /// 展開を終えたアーカイブの扱い。保存する設定は真偽値の `trashesArchiveAfterExtraction`。
+    enum AfterExpansion: Sendable, CaseIterable {
+        case keepArchive, trashArchive
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .keepArchive: String(localized: "アーカイブをそのままにする", bundle: bundle)
+            case .trashArchive: String(localized: "アーカイブをゴミ箱に入れる", bundle: bundle)
+            }
+        }
+    }
+    enum SaveBehavior: String, Sendable, CaseIterable {
+        case immediate, onSave
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .immediate: String(localized: "すぐに書き込む", bundle: bundle)
+            case .onSave: String(localized: "保存時にまとめて書き込む", bundle: bundle)
+            }
+        }
+    }
+    enum OpeningBehavior: String, Sendable, CaseIterable {
+        case system, newTab, newWindow
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .system: String(localized: "macOSの設定に従う", bundle: bundle)
+            case .newTab: String(localized: "新しいタブ", bundle: bundle)
+            case .newWindow: String(localized: "新しいウインドウ", bundle: bundle)
+            }
+        }
+    }
+    enum FolderOpening: String, Sendable, CaseIterable {
+        case enter, expand
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .enter: String(localized: "フォルダに移動", bundle: bundle)
+            case .expand: String(localized: "その場で展開", bundle: bundle)
+            }
+        }
+    }
     enum ListIconSize: String, Sendable, CaseIterable {
         case small, large
         var pointSize: CGFloat { self == .small ? 16 : 32 }
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .small: String(localized: "小", bundle: bundle)
+            case .large: String(localized: "大", bundle: bundle)
+            }
+        }
     }
-    enum AdditionPosition: String, Sendable, CaseIterable { case end, beginning }
-    enum CarriedOwnerIDPolicy: String, Sendable, CaseIterable { case keep, reset }
+    enum AdditionPosition: String, Sendable, CaseIterable {
+        case end, beginning
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .end: String(localized: "末尾", bundle: bundle)
+            case .beginning: String(localized: "先頭（編集のたびに全体を書き直す）", bundle: bundle)
+            }
+        }
+    }
+    enum CarriedOwnerIDPolicy: String, Sendable, CaseIterable {
+        case keep, reset
+
+        func title(bundle: Bundle = .main) -> String {
+            switch self {
+            case .keep: String(localized: "そのまま保つ", bundle: bundle)
+            case .reset: String(localized: "0に戻す（編集のたびに全体を書き直す）", bundle: bundle)
+            }
+        }
+    }
     enum PowerPolicy: String, Sendable, CaseIterable {
         case reduceInLowPowerMode, reduceInLowPowerModeOrThermalPressure, alwaysUseAllCores
 
@@ -121,6 +218,11 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
     var listTextSize = 13
     var excludesDSStore = true
     var excludesHiddenFiles = false
+
+    var afterExpansion: AfterExpansion {
+        get { trashesArchiveAfterExtraction ? .trashArchive : .keepArchive }
+        set { trashesArchiveAfterExtraction = newValue == .trashArchive }
+    }
 
     var importOptions: ArchiveImportPlan.Options {
         .init(excludesDSStore: excludesDSStore, excludesHiddenFiles: excludesHiddenFiles)

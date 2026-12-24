@@ -62,7 +62,7 @@ struct PreferencesDisplay {
     var tarCarriedOwnerIDsIndex: Int { PreferencesViewModel.tarCarriedOwnerPolicies.firstIndex(of: preferences.tarCarriedOwnerIDs)! }
     var zipMethodIndex: Int { PreferencesViewModel.zipMethods.firstIndex(of: preferences.zipMethod)! }
     var extractionDestinationIndex: Int { PreferencesViewModel.extractionDestinations.firstIndex(of: preferences.extractionDestination)! }
-    var afterExpansionIndex: Int { preferences.trashesArchiveAfterExtraction ? 1 : 0 }
+    var afterExpansionIndex: Int { PreferencesViewModel.afterExpansions.firstIndex(of: preferences.afterExpansion)! }
     var folderPolicyIndex: Int { PreferencesViewModel.folderPolicies.firstIndex(of: preferences.folderPolicy)! }
     // 無圧縮を選んでいる間は、選べないスライダーに既定の方式のレベルを示す。
     var zipLevels: ClosedRange<Int> { compressionChoice(for: .zip).capability.codec.levels }
@@ -135,9 +135,11 @@ struct PreferencesDisplay {
         }
     }
 
+    // ポップアップの項目の並び。項目名・選択中の番号・番号からの保存は、どれもここから決める。
     static let zipMethods = CompressionCapability.zipMethods
-    static let extractionDestinations: [ArchivePreferences.ExtractionDestination] = [.sameFolder, .ask]
-    static let folderPolicies: [ArchivePreferences.FolderPolicy] = [.always, .whenMultipleTopLevelItems, .never]
+    static let extractionDestinations = ArchivePreferences.ExtractionDestination.allCases
+    static let folderPolicies = ArchivePreferences.FolderPolicy.allCases
+    static let afterExpansions = ArchivePreferences.AfterExpansion.allCases
     static let saveBehaviors = ArchivePreferences.SaveBehavior.allCases
     static let additionPositions = ArchivePreferences.AdditionPosition.allCases
     static let tarCarriedOwnerPolicies = ArchivePreferences.CarriedOwnerIDPolicy.allCases
@@ -165,9 +167,12 @@ struct PreferencesDisplay {
         store.preferences.compressionThreads = choices[index]
     }
 
-    func selectPowerPolicy(at index: Int) {
-        guard Self.powerPolicies.indices.contains(index) else { return }
-        store.preferences.powerPolicy = Self.powerPolicies[index]
+    func selectPowerPolicy(at index: Int) { select(at: index, of: Self.powerPolicies, for: \.powerPolicy) }
+
+    /// `index` は `choices` を並べたポップアップの番号。範囲外なら何も保存しない。
+    private func select<Value>(at index: Int, of choices: [Value], for path: WritableKeyPath<ArchivePreferences, Value>) {
+        guard choices.indices.contains(index) else { return }
+        store.preferences[keyPath: path] = choices[index]
     }
 
     func selectDictionaryLimit(at index: Int) {
@@ -240,39 +245,15 @@ struct PreferencesDisplay {
     }
 
     func changeSevenZipSolid(to enabled: Bool) { store.preferences.sevenZipSolid = enabled }
-    func selectSevenZipFilter(at index: Int) {
-        let filters = ArchivePreferences.SevenZipFilter.allCases
-        guard filters.indices.contains(index) else { return }
-        store.preferences.sevenZipFilter = filters[index]
-    }
+    func selectSevenZipFilter(at index: Int) { select(at: index, of: ArchivePreferences.SevenZipFilter.allCases, for: \.sevenZipFilter) }
 
-    func selectDefaultFormat(at index: Int) {
-        guard ArchivePreferences.formats.indices.contains(index) else { return }
-        store.preferences.defaultFormat = ArchivePreferences.formats[index]
-    }
-
-    func selectSaveBehavior(at index: Int) {
-        guard Self.saveBehaviors.indices.contains(index) else { return }
-        store.preferences.saveBehavior = Self.saveBehaviors[index]
-    }
-
-    func selectOpeningBehavior(at index: Int) {
-        guard Self.openingBehaviors.indices.contains(index) else { return }
-        store.preferences.openingBehavior = Self.openingBehaviors[index]
-    }
-
-    func selectFolderOpening(at index: Int) {
-        guard Self.folderOpenings.indices.contains(index) else { return }
-        store.preferences.folderOpening = Self.folderOpenings[index]
-    }
-
-    func selectZipMethod(at index: Int) {
-        guard Self.zipMethods.indices.contains(index) else { return }
-        store.preferences.zipMethod = Self.zipMethods[index]
-    }
-
-    func changeAdditionPosition(to value: ArchivePreferences.AdditionPosition) { store.preferences.additionPosition = value }
-    func changeTarCarriedOwnerIDs(to value: ArchivePreferences.CarriedOwnerIDPolicy) { store.preferences.tarCarriedOwnerIDs = value }
+    func selectDefaultFormat(at index: Int) { select(at: index, of: ArchivePreferences.formats, for: \.defaultFormat) }
+    func selectSaveBehavior(at index: Int) { select(at: index, of: Self.saveBehaviors, for: \.saveBehavior) }
+    func selectOpeningBehavior(at index: Int) { select(at: index, of: Self.openingBehaviors, for: \.openingBehavior) }
+    func selectFolderOpening(at index: Int) { select(at: index, of: Self.folderOpenings, for: \.folderOpening) }
+    func selectZipMethod(at index: Int) { select(at: index, of: Self.zipMethods, for: \.zipMethod) }
+    func selectAdditionPosition(at index: Int) { select(at: index, of: Self.additionPositions, for: \.additionPosition) }
+    func selectTarCarriedOwnerIDs(at index: Int) { select(at: index, of: Self.tarCarriedOwnerPolicies, for: \.tarCarriedOwnerIDs) }
 
     func changeZipLevel(to level: Int) { changeLevel(to: level, for: .zip) }
     func changeZipSkipsCompressedTypes(to enabled: Bool) { store.preferences.zipSkipsCompressedTypes = enabled }
@@ -294,21 +275,9 @@ struct PreferencesDisplay {
     func changeExcludesDSStore(to enabled: Bool) { store.preferences.excludesDSStore = enabled }
     func changeExcludesHiddenFiles(to enabled: Bool) { store.preferences.excludesHiddenFiles = enabled }
 
-    func selectExtractionDestination(at index: Int) {
-        guard Self.extractionDestinations.indices.contains(index) else { return }
-        store.preferences.extractionDestination = Self.extractionDestinations[index]
-    }
-
-    func selectFolderPolicy(at index: Int) {
-        guard Self.folderPolicies.indices.contains(index) else { return }
-        store.preferences.folderPolicy = Self.folderPolicies[index]
-    }
-
-    func selectAfterExpansion(at index: Int) {
-        guard (0...1).contains(index) else { return }
-        store.preferences.trashesArchiveAfterExtraction = index == 1
-    }
-
+    func selectExtractionDestination(at index: Int) { select(at: index, of: Self.extractionDestinations, for: \.extractionDestination) }
+    func selectFolderPolicy(at index: Int) { select(at: index, of: Self.folderPolicies, for: \.folderPolicy) }
+    func selectAfterExpansion(at index: Int) { select(at: index, of: Self.afterExpansions, for: \.afterExpansion) }
     func changeRevealsExtractedItemsInFinder(to enabled: Bool) { store.preferences.revealsExtractedItemsInFinder = enabled }
 }
 
@@ -819,22 +788,16 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     }
 
     private func configureControls() {
-        folderOpeningPopup.addItems(withTitles: [String(localized: "フォルダに移動", bundle: bundle),
-                                                 String(localized: "その場で展開", bundle: bundle)])
+        folderOpeningPopup.addItems(withTitles: PreferencesViewModel.folderOpenings.map { $0.title(bundle: bundle) })
         compressionThreadsPopup.addItems(withTitles: viewModel.compressionThreadTitles)
         powerPolicyPopup.addItems(withTitles: viewModel.powerPolicyTitles)
         dictionaryLimitPopup.addItems(withTitles: viewModel.dictionaryLimitTitles)
         defaultFormatPopup.addItems(withTitles: ArchivePreferences.formats.map { ArchiveSavePanelController.title(for: $0, bundle: bundle) })
-        saveBehaviorPopup.addItems(withTitles: [String(localized: "すぐに書き込む", bundle: bundle),
-                                               String(localized: "保存時にまとめて書き込む", bundle: bundle)])
-        openingBehaviorPopup.addItems(withTitles: [String(localized: "macOSの設定に従う", bundle: bundle),
-                                                  String(localized: "新しいタブ", bundle: bundle),
-                                                  String(localized: "新しいウインドウ", bundle: bundle)])
-        additionPositionPopup.addItems(withTitles: [String(localized: "末尾", bundle: bundle),
-            String(localized: "先頭（編集のたびに全体を書き直す）", bundle: bundle)])
-        tarCarriedOwnerIDsPopup.addItems(withTitles: [String(localized: "そのまま保つ", bundle: bundle),
-            String(localized: "0に戻す（編集のたびに全体を書き直す）", bundle: bundle)])
-        zipMethodPopup.addItems(withTitles: [String(localized: "Deflate", bundle: bundle), String(localized: "無圧縮", bundle: bundle), "BZip2", "LZMA", "XZ", String(localized: "Zstandard", bundle: bundle), String(localized: "PPMd", bundle: bundle)])
+        saveBehaviorPopup.addItems(withTitles: PreferencesViewModel.saveBehaviors.map { $0.title(bundle: bundle) })
+        openingBehaviorPopup.addItems(withTitles: PreferencesViewModel.openingBehaviors.map { $0.title(bundle: bundle) })
+        additionPositionPopup.addItems(withTitles: PreferencesViewModel.additionPositions.map { $0.title(bundle: bundle) })
+        tarCarriedOwnerIDsPopup.addItems(withTitles: PreferencesViewModel.tarCarriedOwnerPolicies.map { $0.title(bundle: bundle) })
+        zipMethodPopup.addItems(withTitles: PreferencesViewModel.zipMethods.map { $0.title(bundle: bundle) })
         let defaults = ArchivePreferences()
         if let index = PreferencesViewModel.zipMethods.firstIndex(of: defaults.zipMethod) {
             markStandardItem(in: zipMethodPopup, at: index)
@@ -864,11 +827,9 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         powerPolicyPopup.toolTip = CompressionOptionHelp.power(bundle: bundle)
         dictionaryLimitPopup.toolTip = viewModel.dictionaryLimitNote
         prefersSpeedCheckbox.toolTip = CompressionOptionHelp.speed(bundle: bundle)
-        extractionDestinationPopup.addItems(withTitles: [String(localized: "アーカイブと同じディレクトリ内", bundle: bundle), String(localized: "場所を選択…", bundle: bundle)])
-        afterExpansionPopup.addItems(withTitles: [String(localized: "アーカイブをそのままにする", bundle: bundle),
-                                                 String(localized: "アーカイブをゴミ箱に入れる", bundle: bundle)])
-        folderPolicyPopup.addItems(withTitles: [String(localized: "常に", bundle: bundle), String(localized: "複数の項目があるとき", bundle: bundle),
-                                              String(localized: "作らない", bundle: bundle)])
+        extractionDestinationPopup.addItems(withTitles: PreferencesViewModel.extractionDestinations.map { $0.title(bundle: bundle) })
+        afterExpansionPopup.addItems(withTitles: PreferencesViewModel.afterExpansions.map { $0.title(bundle: bundle) })
+        folderPolicyPopup.addItems(withTitles: PreferencesViewModel.folderPolicies.map { $0.title(bundle: bundle) })
         let actions: [(NSControl, Selector)] = [
             (showsWelcomeWindowAtLaunchCheckbox, #selector(changeShowsWelcomeWindowAtLaunch(_:))),
             (showsHiddenFilesCheckbox, #selector(changeShowsHiddenFiles(_:))),
@@ -1407,14 +1368,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     }
     @objc private func changeExcludesDSStore(_ sender: NSButton) { viewModel.changeExcludesDSStore(to: sender.state == .on) }
     @objc private func changeExcludesHiddenFiles(_ sender: NSButton) { viewModel.changeExcludesHiddenFiles(to: sender.state == .on) }
-    @objc private func changeAdditionPosition(_ sender: NSPopUpButton) {
-        guard PreferencesViewModel.additionPositions.indices.contains(sender.indexOfSelectedItem) else { return }
-        viewModel.changeAdditionPosition(to: PreferencesViewModel.additionPositions[sender.indexOfSelectedItem])
-    }
-    @objc private func changeTarCarriedOwnerIDs(_ sender: NSPopUpButton) {
-        guard PreferencesViewModel.tarCarriedOwnerPolicies.indices.contains(sender.indexOfSelectedItem) else { return }
-        viewModel.changeTarCarriedOwnerIDs(to: PreferencesViewModel.tarCarriedOwnerPolicies[sender.indexOfSelectedItem])
-    }
+    @objc private func changeAdditionPosition(_ sender: NSPopUpButton) { viewModel.selectAdditionPosition(at: sender.indexOfSelectedItem) }
+    @objc private func changeTarCarriedOwnerIDs(_ sender: NSPopUpButton) { viewModel.selectTarCarriedOwnerIDs(at: sender.indexOfSelectedItem) }
     @objc private func changeZipMethod(_ sender: NSPopUpButton) { viewModel.selectZipMethod(at: sender.indexOfSelectedItem) }
     @objc private func changeCompressionThreads(_ sender: NSPopUpButton) {
         viewModel.selectCompressionThreads(at: sender.indexOfSelectedItem)
