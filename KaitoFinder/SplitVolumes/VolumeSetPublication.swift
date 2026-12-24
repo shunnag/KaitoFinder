@@ -205,9 +205,7 @@ nonisolated final class VolumeSetPublication: Sendable {
             guard volumeSet == nil else { throw VolumePublishError.setChanged }
             return
         }
-        if let volumeSet {
-            guard ArchiveSetIdentity(volumeSet: volumeSet) == expected else { throw VolumePublishError.setChanged }
-        } else if expected.volumes.count != 1 { throw VolumePublishError.setChanged }
+        try ArchiveVolumeInput.verifyAssembledSet(volumeSet, matches: expected)
         try Self.verifyExpected(target, parent: parent)
         for old in initialRecord.oldVolumes {
             guard try old.matches(in: parent, useHash: initialRecord.hashesOldVolumes, checkCancellation: { try ArchiveImportPlan.checkCancellation(progress) }) else { throw VolumePublishError.setChanged }

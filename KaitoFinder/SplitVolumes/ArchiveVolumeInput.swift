@@ -24,12 +24,17 @@ nonisolated struct ArchiveVolumeInput: Sendable {
         self.layout = layout; self.expected = expected; self.oldVolumes = oldVolumes; self.usesHashes = usesHashes
     }
 
+    /// rewriter が URL から組み立てたセットが入力と同じことを確かめる。組み立てたセットが無くてよいのは、一巻だけの入力のとき。
+    static func verifyAssembledSet(_ set: ArchiveVolumeSet?, matches expected: ArchiveSetIdentity) throws {
+        if let set {
+            guard ArchiveSetIdentity(volumeSet: set) == expected else { throw VolumePublishError.setChanged }
+        } else if expected.volumes.count != 1 { throw VolumePublishError.setChanged }
+    }
+
     func verify(_ set: ArchiveVolumeSet?, requiresAssembledSet: Bool = true,
                 checkCancellation: () throws -> Void = {}, hashes: Bool = true) throws {
         try checkCancellation()
-        if let set {
-            guard ArchiveSetIdentity(volumeSet: set) == expected else { throw VolumePublishError.setChanged }
-        } else if requiresAssembledSet, expected.volumes.count != 1 { throw VolumePublishError.setChanged }
+        if set != nil || requiresAssembledSet { try Self.verifyAssembledSet(set, matches: expected) }
         guard try ArchiveSetIdentity.capture(layout: layout) == expected else { throw VolumePublishError.setChanged }
         let parent = try VolumePublishDirectory(layout.gateURL.deletingLastPathComponent())
         for volume in oldVolumes {

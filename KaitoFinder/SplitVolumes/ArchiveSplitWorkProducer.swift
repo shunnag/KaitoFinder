@@ -82,9 +82,7 @@ nonisolated enum ArchiveSplitWorkProducer {
             return Result(recompressedZIP: false, mode: .rewrite(format))
         }
         func verify(_ set: ArchiveVolumeSet?) throws {
-            if let set {
-                guard ArchiveSetIdentity(volumeSet: set) == expected else { throw VolumePublishError.setChanged }
-            } else if expected.volumes.count != 1 { throw VolumePublishError.setChanged }
+            try ArchiveVolumeInput.verifyAssembledSet(set, matches: expected)
             guard try ArchiveSetIdentity.capture(url: existing.url, layout: existing.volumeLayout) == expected else {
                 throw VolumePublishError.setChanged
             }
