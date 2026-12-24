@@ -290,7 +290,8 @@ nonisolated final class VolumePublishTidyTests: XCTestCase {
             while entered.wait(timeout: .now() + 0.2) == .success { started += 1 }
             unblock = resume
             if started != 4 {
-                for _ in 0..<started { resume.signal() }
+                // 数え終わった後に始まる worker も、待ったまま枠を塞がないように、いつも四つ分を戻す。
+                for _ in 0..<4 { resume.signal() }
                 Thread.sleep(forTimeInterval: 0.1)
             }
         }
