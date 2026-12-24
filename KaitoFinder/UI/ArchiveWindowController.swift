@@ -47,11 +47,22 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     var isListLoadingVisible: Bool { listLoading.isVisible }
     private let promiseOwner = UUID()
     private(set) var draggedNodes: [EntryNode] = []
-    private(set) var extractionTask: Task<Void, Never>?
+    /// 一度に一つだけ動かす操作。
+    private lazy var operation = ArchiveWindowOperation(bundle: bundle) { [weak self] in self?.reportFailure($0, $1) }
+    private(set) var extractionTask: Task<Void, Never>? {
+        get { operation.task }
+        set { operation.task = newValue }
+    }
     // 展開先の選択を差し替え、解決済みの対象をパネルなしで検証できるようにする。
     var extractionDestinationHandler: (([EntryNode]) -> Void)?
-    private var extractionProgress: Progress?
-    private var extractionCancellation: ArchiveProgressCancellation?
+    private var extractionProgress: Progress? {
+        get { operation.progress }
+        set { operation.progress = newValue }
+    }
+    private var extractionCancellation: ArchiveProgressCancellation? {
+        get { operation.cancellation }
+        set { operation.cancellation = newValue }
+    }
     private(set) var extractionSheet: ExtractionProgressSheet?
     private let passwordPresenter = ArchivePasswordPresenter()
     private let conflictPresenter = ArchiveConflictPresenter()
@@ -67,7 +78,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private(set) var conversionConfirmation: NSAlert?
     private(set) var creationController: ArchiveCreationController?
     private(set) var passwordEditor: ArchivePasswordEditor?
-    private(set) var editProgressSheet: ExtractionProgressSheet?
+    private(set) var editProgressSheet: ExtractionProgressSheet? {
+        get { operation.sheet }
+        set { operation.sheet = newValue }
+    }
     let capabilityNotice = NSTextField(wrappingLabelWithString: "")
     private let renameValidationNotice = NSTextField(wrappingLabelWithString: "")
     let outlineView = ArchiveOutlineView()
@@ -581,12 +595,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     /// 操作の Task が終わったときに、取消しの監視・進捗・Task を外す。操作ごとの片付けは呼び出し側に残す。
-    private func clearOperation() {
-        extractionCancellation?.invalidate()
-        extractionCancellation = nil
-        extractionProgress = nil
-        extractionTask = nil
-    }
+    private func clearOperation() { operation.clear() }
 
     // MARK: - 一覧の読み込みと表示
 
@@ -1437,33 +1446,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        let sheet = ExtractionProgressSheet(progress: progress, title: ArchiveProgressOperation.creatingFolder.title(bundle: bundle), bundle: bundle)
-        editProgressSheet = sheet
-        sheet.begin(on: window)
-        extractionTask = Task { [weak self] in
-            var createdPath: String?
-            defer {
-                sheet.finish()
-                self?.editProgressSheet = nil
-                self?.clearOperation()
-                if !Task.isCancelled, let createdPath { self?.renameCreatedFolder(at: createdPath) }
-            }
-            do {
-                let result = try await document.createFolder(in: folder, progress: progress)
-                if let reason = result.reloadFailure {
-                    sheet.finish()
-                    self?.reportFailure(reason, .edit(published: true))
-                } else { createdPath = result.addedPaths.first.map { String($0.dropLast()) } }
-            } catch {
-                sheet.finish()
-                if !(error is CancellationError), !Task.isCancelled, let self {
-                    self.reportFailure(self.editFailureReason(error), .edit())
-                }
-            }
-        }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
+        operation.run(title: ArchiveProgressOperation.creatingFolder.title(bundle: bundle), on: window) { [weak self] progress in
+            let result = try await document.createFolder(in: folder, progress: progress)
+            if let reason = result.reloadFailure { return .failed(reason, .edit(published: true)) }
+            guard let path = result.addedPaths.first.map({ String($0.dropLast()) }) else { return .completed }
+            return .followed(by: { [weak self] in self?.renameCreatedFolder(at: path) })
+        } onFailure: { [weak self] in self?.reportEditFailure($0) }
     }
 
     private func renameCreatedFolder(at path: String) {
@@ -1671,6 +1659,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         extractionCancellation = watchCancellation(progress, task: extractionTask)
         return true
     }
+
+    private func reportEditFailure(_ error: any Error) { reportFailure(editFailureReason(error), .edit()) }
 
     private func editFailureReason(_ error: any Error) -> String {
         switch error as? ArchiveEditError {
@@ -2166,7 +2156,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     // MARK: - 失敗の報告
 
-    private enum FailureKind {
+    enum FailureKind {
         case extraction(title: String? = nil)
         /// published は、変更を公開した後の読み直しだけが失敗したことを表す。
         case edit(published: Bool = false)
