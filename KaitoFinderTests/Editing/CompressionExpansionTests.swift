@@ -692,7 +692,8 @@ nonisolated final class CompressionExpansionTests: XCTestCase {
 
     func testExpandedStringsHaveAllTwentySixTranslations() throws {
         let strings = try LocalizationAcceptance.catalog().strings
-        for key in ["Zstandard", "PPMd", "x86 (BCJ)", "ARM64", "Delta", "tar.zst", "3（デフォルト）", "19（最高）", "ソリッド圧縮", "フィルタ", "なし", "自動", "tar.lz", "tar.lzma", "tar.lz4", "tar.br", "tar.lzfse", "tar.Z", "Apple Archive", "0（最速）", "1（最速）", "6（デフォルト）", "9（最高）",
+        // 形式名と方式名は訳さず、どの言語でも同じ表記を使う（PreferencesPopupTitleTests）。
+        for key in ["x86 (BCJ)", "ARM64", "Delta", "3（デフォルト）", "19（最高）", "ソリッド圧縮", "フィルタ", "なし", "自動", "0（最速）", "1（最速）", "6（デフォルト）", "9（最高）",
                     "1 ファイルの圧縮", "この形式は圧縮レベルを選べません", "このZIPはmacOSのアーカイブユーティリティやunzipでは開けません"] {
             let localizations = try XCTUnwrap(strings[key]).localizations
             XCTAssertEqual(Set(localizations.keys), Set(LocalizationAcceptance.languages))

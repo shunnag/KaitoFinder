@@ -702,7 +702,7 @@ nonisolated final class ArchivePasswordUITests: XCTestCase {
             levels.addItems(withTitles: ArchiveSavePanelController.Level.allCases.map { $0.title(bundle: bundle) })
             let checkbox = NSButton(checkboxWithTitle: String(localized: "暗号化", bundle: bundle), target: nil, action: nil)
             checkbox.state = .on
-            let fixedNote = ArchiveSavePanel.makeNote(String(localized: "tar.xz、7z、LHA の圧縮レベルは固定です", bundle: bundle), width: fields.width)
+            let fixedNote = ArchiveSavePanel.makeNote(String(localized: "この形式は圧縮レベルを選べません", bundle: bundle), width: fields.width)
             let encryptionNote = ArchiveSavePanel.makeNote(String(localized: "tar と LHA は暗号化できません", bundle: bundle), width: fields.width)
             let methods = NSPopUpButton(frame: .zero, pullsDown: false), filters = NSPopUpButton(frame: .zero, pullsDown: false)
             filters.addItems(withTitles: ArchivePreferences.SevenZipFilter.allCases.map { $0.title(bundle: bundle) })
@@ -726,7 +726,7 @@ nonisolated final class ArchivePasswordUITests: XCTestCase {
                 fields.selectFormat(format)
                 checkbox.isEnabled = ArchiveEncryptionSettings.supports(format)
                 fields.view.isHidden = !checkbox.isEnabled
-                fixedNote.isHidden = format != .sevenZip && format != .lha
+                fixedNote.isHidden = controller.isLevelEnabled
                 // 行と注記は本番と同じ条件で出し入れする。注記はどちらも、出る形式では必ず出して収まりを見る。
                 methods.removeAllItems()
                 methods.addItems(withTitles: controller.methods.map { $0.title(bundle: bundle) })

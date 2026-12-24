@@ -97,35 +97,34 @@ final class ArchiveSavePanelController {
 
     /// 書き込み形式ごとの、保存パネルでの見せ方。拡張子は `ArchiveCreationPlan` が決める。
     private struct Presentation {
+        /// どの言語でも同じ表記を使う形式名。訳さない。
         let title: String
         let contentType: String
         /// tar を包む圧縮の、単独のファイルとしての形式。tar を圧縮しない形式では nil。
         var stream: SingleStreamFormat?
     }
 
-    private static func presentation(of format: GyoshukuKit.ArchiveFormat, bundle: Bundle = .main) -> Presentation {
+    private static func presentation(of format: GyoshukuKit.ArchiveFormat) -> Presentation {
         switch format {
-        case .zip: .init(title: String(localized: "ZIP", bundle: bundle), contentType: "public.zip-archive")
-        case .tar: .init(title: String(localized: "tar", bundle: bundle), contentType: "public.tar-archive")
-        case .tarGzip: .init(title: String(localized: "tar.gz", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-gzip", stream: .gzip)
-        case .tarBzip2: .init(title: String(localized: "tar.bz2", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-bzip2", stream: .bzip2)
-        case .tarXZ: .init(title: String(localized: "tar.xz", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-xz", stream: .xz)
-        case .tarZstd: .init(title: String(localized: "tar.zst", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-zstd", stream: .zstd)
-        case .tarLzip: .init(title: String(localized: "tar.lz", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-lzip", stream: .lzip)
-        case .tarLZMA: .init(title: String(localized: "tar.lzma", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-lzma", stream: .lzma)
-        case .tarLZ4: .init(title: String(localized: "tar.lz4", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-lz4", stream: .lz4)
-        case .tarBrotli: .init(title: String(localized: "tar.br", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-brotli", stream: .brotli)
-        case .tarLZFSE: .init(title: String(localized: "tar.lzfse", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-lzfse", stream: .lzfse)
-        case .tarCompress: .init(title: String(localized: "tar.Z", bundle: bundle), contentType: "com.shunnag.KaitoFinder.save-tar-compress", stream: .compress)
-        case .appleArchive: .init(title: String(localized: "Apple Archive", bundle: bundle), contentType: "com.apple.archive")
-        case .sevenZip: .init(title: String(localized: "7z", bundle: bundle), contentType: "org.7-zip.7-zip-archive")
-        case .lha: .init(title: String(localized: "LHA", bundle: bundle), contentType: "com.shunnag.KaitoFinder.lzh-archive")
+        case .zip: .init(title: "ZIP", contentType: "public.zip-archive")
+        case .tar: .init(title: "tar", contentType: "public.tar-archive")
+        case .tarGzip: .init(title: "tar.gz", contentType: "com.shunnag.KaitoFinder.save-tar-gzip", stream: .gzip)
+        case .tarBzip2: .init(title: "tar.bz2", contentType: "com.shunnag.KaitoFinder.save-tar-bzip2", stream: .bzip2)
+        case .tarXZ: .init(title: "tar.xz", contentType: "com.shunnag.KaitoFinder.save-tar-xz", stream: .xz)
+        case .tarZstd: .init(title: "tar.zst", contentType: "com.shunnag.KaitoFinder.save-tar-zstd", stream: .zstd)
+        case .tarLzip: .init(title: "tar.lz", contentType: "com.shunnag.KaitoFinder.save-tar-lzip", stream: .lzip)
+        case .tarLZMA: .init(title: "tar.lzma", contentType: "com.shunnag.KaitoFinder.save-tar-lzma", stream: .lzma)
+        case .tarLZ4: .init(title: "tar.lz4", contentType: "com.shunnag.KaitoFinder.save-tar-lz4", stream: .lz4)
+        case .tarBrotli: .init(title: "tar.br", contentType: "com.shunnag.KaitoFinder.save-tar-brotli", stream: .brotli)
+        case .tarLZFSE: .init(title: "tar.lzfse", contentType: "com.shunnag.KaitoFinder.save-tar-lzfse", stream: .lzfse)
+        case .tarCompress: .init(title: "tar.Z", contentType: "com.shunnag.KaitoFinder.save-tar-compress", stream: .compress)
+        case .appleArchive: .init(title: "Apple Archive", contentType: "com.apple.archive")
+        case .sevenZip: .init(title: "7z", contentType: "org.7-zip.7-zip-archive")
+        case .lha: .init(title: "LHA", contentType: "com.shunnag.KaitoFinder.lzh-archive")
         }
     }
 
-    static func title(for format: GyoshukuKit.ArchiveFormat, bundle: Bundle = .main) -> String {
-        presentation(of: format, bundle: bundle).title
-    }
+    static func title(for format: GyoshukuKit.ArchiveFormat, bundle: Bundle = .main) -> String { presentation(of: format).title }
 
     static func contentType(for format: GyoshukuKit.ArchiveFormat) -> UTType {
         contentType(presentation(of: format).contentType, filenameExtension: ArchiveCreationPlan.filenameExtension(for: format))
@@ -231,8 +230,8 @@ nonisolated extension CompressionCapability.Level {
 nonisolated extension CompressionCapability.Method {
     func title(bundle: Bundle = .main) -> String {
         switch self {
-        case .zstd: String(localized: "Zstandard", bundle: bundle)
-        case .ppmd: String(localized: "PPMd", bundle: bundle)
+        case .zstd: "Zstandard"
+        case .ppmd: "PPMd"
         default: rawValue
         }
     }

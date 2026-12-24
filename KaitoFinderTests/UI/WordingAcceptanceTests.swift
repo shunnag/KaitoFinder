@@ -384,6 +384,49 @@ nonisolated final class WordingAcceptanceTests: XCTestCase {
         }
     }
 
+    /// どの画面も使わなくなって catalog から外した項目。形式名と方式名はどの言語でも同じ表記なので、訳さずに使う。
+    /// 外した項目を引く処理が残っていると、その文言だけ訳が出なくなる。
+    func testRemovedKeysHaveNoSourceReference() throws {
+        let removed: Set<String> = [
+            "変更日時が範囲外です。", "暗号化された項目にはパスワードが必要です。", "速い", "tar.xz、7z、LHA の圧縮レベルは固定です",
+            "分割されたアーカイブは変更できません。",
+            "ZIP", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz", "tar.lzma", "tar.lz4", "tar.br", "tar.lzfse", "tar.Z", "Apple Archive", "LHA",
+            "Deflate", "BZip2", "LZMA", "LZMA2", "XZ", "Zstandard", "PPMd", "lh5", "lh6", "lh7"
+        ]
+        let strings = try LocalizationAcceptance.catalog().strings
+        XCTAssertEqual(removed.intersection(strings.keys), [])
+        // 文字列リテラルは 1 行の中で対にする。補間を含む key は「外した項目」と一致しないので、そのまま比べる。
+        let literal = try NSRegularExpression(pattern: #"localized:\s*"((?:\\.|[^"\\\n])*)""#)
+        let quoted = try NSRegularExpression(pattern: #""((?:\\.|[^"\\\n])*)""#)
+        let dynamic = try NSRegularExpression(pattern: #"localized:\s*([^\s")])"#)
+        func captures(_ expression: NSRegularExpression, in source: String) -> Set<String> {
+            Set(expression.matches(in: source, range: NSRange(source.startIndex..., in: source))
+                .compactMap { Range($0.range(at: 1), in: source).map { String(source[$0]) } })
+        }
+        let root = LocalizationAcceptance.root.appendingPathComponent("KaitoFinder")
+        let paths = try XCTUnwrap(FileManager.default.enumerator(atPath: root.path)).compactMap { $0 as? String }.filter { $0.hasSuffix(".swift") }
+        var references: Set<String> = [], dynamicPaths: Set<String> = []
+        for path in paths {
+            let source = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+            let keys = captures(literal, in: source)
+            references.formUnion(keys)
+            XCTAssertEqual(removed.intersection(keys), [], path)
+            if !captures(dynamic, in: source).isEmpty { dynamicPaths.insert(path) }
+        }
+        XCTAssertGreaterThan(references.count, 300, "走査の失敗を、参照なしと取り違えない")
+        // 変数の文字列で引くのは取り消しの操作名だけ。操作名は次の 2 ファイルが文字列で渡し、訳は catalog に残す。
+        XCTAssertEqual(dynamicPaths, ["Documents/ArchiveUndoManager.swift"])
+        var names: Set<String> = []
+        for path in ["Documents/ArchiveDocument.swift", "Model/Session/ArchiveEncryptionSettings.swift"] {
+            names.formUnion(captures(quoted, in: try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)))
+        }
+        XCTAssertEqual(removed.intersection(names), [])
+        for name in ["追加", "新規フォルダ", "名称変更", "移動", "削除", "削除・名称変更", "パスワードの設定", "パスワードの変更", "パスワードの削除"] {
+            XCTAssertTrue(names.contains(name), name)
+            XCTAssertNotNil(strings[name], name)
+        }
+    }
+
     func testJapaneseStyle() throws {
         let spacing = try NSRegularExpression(pattern:
             #"[\p{Han}\p{Hiragana}\p{Katakana}] [A-Za-z]|[A-Za-z] [\p{Han}\p{Hiragana}\p{Katakana}]"#)
@@ -396,7 +439,7 @@ nonisolated final class WordingAcceptanceTests: XCTestCase {
             XCTAssertFalse(text.contains("／"), key)
             XCTAssertFalse(text.contains("「%@」"), key)
             // Wave A の指定ラベルは、形式名・ファイル名を区切る空白も仕様どおりに保つ。
-            if ![".DS_Store を含めない", "tar.xz、7z、LHA の圧縮レベルは固定です", "tar と LHA は暗号化できません",
+            if ![".DS_Store を含めない", "tar と LHA は暗号化できません",
                   "7z・tar.xz の圧縮では、最大で約 %@ のメモリを使います。",
                   "この形式は暗号化できません。別名で保存で ZIP か 7z にしてください。"].contains(key) {
                 XCTAssertNil(spacing.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), key)

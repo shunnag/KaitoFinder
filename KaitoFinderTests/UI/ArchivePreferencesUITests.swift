@@ -1207,8 +1207,7 @@ nonisolated final class ArchivePreferencesUITests: XCTestCase {
             let defaults = ArchivePreferences()
             let display = controller.viewModel.display
             let popups: [(NSPopUpButton, [String], Int)] = [
-                (controller.zipMethodPopup, [String(localized: "Deflate", bundle: bundle), String(localized: "無圧縮", bundle: bundle),
-                                             "BZip2", "LZMA", "XZ", String(localized: "Zstandard", bundle: bundle), String(localized: "PPMd", bundle: bundle)],
+                (controller.zipMethodPopup, ["Deflate", String(localized: "無圧縮", bundle: bundle), "BZip2", "LZMA", "XZ", "Zstandard", "PPMd"],
                  try XCTUnwrap(PreferencesViewModel.zipMethods.firstIndex(of: defaults.zipMethod))),
                 (controller.sevenZipMethodPopup, CompressionCapability.methods(for: .sevenZip).map { $0.title(bundle: bundle) },
                  display.methodIndex(for: .sevenZip)),

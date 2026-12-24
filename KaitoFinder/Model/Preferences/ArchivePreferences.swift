@@ -11,13 +11,13 @@ nonisolated struct ArchivePreferences: Sendable, Equatable {
 
         func title(bundle: Bundle = .main) -> String {
             switch self {
-            case .deflate: String(localized: "Deflate", bundle: bundle)
+            case .deflate: "Deflate"
             case .stored: String(localized: "無圧縮", bundle: bundle)
             case .bzip2: "BZip2"
             case .lzma: "LZMA"
             case .xz: "XZ"
-            case .zstd: String(localized: "Zstandard", bundle: bundle)
-            case .ppmd: String(localized: "PPMd", bundle: bundle)
+            case .zstd: "Zstandard"
+            case .ppmd: "PPMd"
             }
         }
     }
