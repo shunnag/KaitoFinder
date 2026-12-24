@@ -203,9 +203,7 @@ nonisolated enum VolumePublishFS {
     static func volumeInfo(_ parent: VolumePublishDirectory) throws -> VolumeInfo {
         var value = statfs()
         guard fstatfs(parent.fd, &value) == 0 else { throw VolumePublishError.system(errno) }
-        let kind = withUnsafePointer(to: &value.f_fstypename) {
-            $0.withMemoryRebound(to: CChar.self, capacity: 16) { String(cString: $0).lowercased() }
-        }
+        let kind = value.fileSystemName
         try parent.verifyPath()
         let resources = try parent.url.resourceValues(forKeys: [.volumeUUIDStringKey, .volumeIsLocalKey, .isUbiquitousItemKey])
         var directoryInfo = stat()
@@ -229,9 +227,7 @@ nonisolated enum VolumePublishFS {
     static func usesAppleDouble(_ directory: VolumePublishDirectory) throws -> Bool {
         var fileSystem = statfs()
         guard fstatfs(directory.fd, &fileSystem) == 0 else { throw VolumePublishError.system(errno) }
-        let kind = withUnsafePointer(to: &fileSystem.f_fstypename) {
-            $0.withMemoryRebound(to: CChar.self, capacity: 16) { String(cString: $0).lowercased() }
-        }
+        let kind = fileSystem.fileSystemName
         if ["apfs", "hfs"].contains(kind) { return false }
         var attributes = attrlist()
         attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
@@ -282,17 +278,10 @@ nonisolated enum VolumePublishFS {
             var mounts: UnsafeMutablePointer<statfs>?
             let count = getmntinfo(&mounts, MNT_NOWAIT)
             guard count > 0, let mounts else { throw VolumePublishError.system(errno) }
-            return (0..<Int(count)).compactMap { index in
-                let kind = withUnsafePointer(to: &mounts[index].f_fstypename) {
-                    $0.withMemoryRebound(to: CChar.self, capacity: 16) { String(cString: $0) }
-                }
-                guard shouldProbeMount(flags: mounts[index].f_flags, extendedFlags: mounts[index].f_flags_ext,
-                                       kind: kind, includeNonLocal: includeNonLocal, fileSystems: fileSystems) else { return nil }
-                return withUnsafePointer(to: &mounts[index].f_mntonname) {
-                    $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) {
-                        URL(fileURLWithPath: String(cString: $0), isDirectory: true)
-                    }
-                }
+            return UnsafeMutableBufferPointer(start: mounts, count: Int(count)).compactMap { mount in
+                guard shouldProbeMount(flags: mount.f_flags, extendedFlags: mount.f_flags_ext, kind: mount.fileSystemName,
+                                       includeNonLocal: includeNonLocal, fileSystems: fileSystems) else { return nil }
+                return URL(fileURLWithPath: mount.mountPoint, isDirectory: true)
             }
         }
         return probeMounts(roots) { root in
@@ -327,9 +316,7 @@ nonisolated enum VolumePublishFS {
     static func volumeRoot(_ directory: VolumePublishDirectory) throws -> URL {
         var value = statfs()
         guard fstatfs(directory.fd, &value) == 0 else { throw VolumePublishError.system(errno) }
-        let path = withUnsafePointer(to: &value.f_mntonname) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
-        }
+        let path = value.mountPoint
         // APFS firmlink で見えているパスには、その名前空間の volume URL を使う。
         let root = URL(fileURLWithPath: path, isDirectory: true)
         if directory.url.path == path || directory.url.path.hasPrefix(path + "/") || path == "/" { return root }
