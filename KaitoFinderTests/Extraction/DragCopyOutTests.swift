@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+@testable import GyoshukuKit
 import KaitoKit
 import Synchronization
 import UniformTypeIdentifiers
@@ -275,6 +276,107 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         for entry in entries {
             XCTAssertEqual(try String(contentsOf: fixture.output.appendingPathComponent(entry.name), encoding: .utf8),
                            "contents-\(entry.index)")
+        }
+    }
+
+    /// 一度に drag した行。失敗は行の path ごとに残す。
+    private final class Drag: Sendable {
+        let queue: ArchivePromiseExtractionQueue
+        let completed: XCTestExpectation
+        let failures = Mutex<[String: String]>([:])
+        init(queue: ArchivePromiseExtractionQueue, completed: XCTestExpectation) {
+            self.queue = queue
+            self.completed = completed
+        }
+    }
+
+    /// `rows` を一度に drag し、`output` へそれぞれの名前で書き出す。自動の並列数は `threads` に差し替える。
+    @MainActor private func startDrag(_ rows: [(path: String, isDirectory: Bool)], from session: ArchiveSession, fixture: Fixture,
+                                      to output: URL, threads: Int, queue: ArchivePromiseExtractionQueue = .init(),
+                                      didWrite: (@Sendable (Int) -> Void)? = nil) -> Drag {
+        let completed = expectation(description: "Promises")
+        completed.expectedFulfillmentCount = rows.count
+        let drag = Drag(queue: queue, completed: completed)
+        WriterOptions.$testingAutomaticThreads.withValue({ _ in threads }) {
+            for row in rows {
+                let path = row.path
+                queue.enqueue(.init(payload: fixture.payload(path, session: session, directory: row.isDirectory), session: session,
+                    url: output.appendingPathComponent((path as NSString).lastPathComponent), progress: Progress(),
+                    didWrite: didWrite, completion: { error in
+                        if let error { drag.failures.withLock { $0[path] = String(describing: error) } }
+                        drag.completed.fulfill()
+                    }))
+            }
+        }
+        return drag
+    }
+
+    private struct Node: Equatable {
+        let mode: mode_t
+        let links: nlink_t
+        let data: Data?
+    }
+
+    private static func tree(_ root: URL) throws -> [String: Node] {
+        var result: [String: Node] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: root.path) {
+            let url = root.appendingPathComponent(path)
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { throw ExtractionFailure.system(errno) }
+            result[path] = Node(mode: info.st_mode, links: info.st_nlink, data: try info.isRegularFile ? Data(contentsOf: url) : nil)
+        }
+        return result
+    }
+
+    /// 大きいフォルダ・小さい行・失敗する行を混ぜて drag する。同時に書く thread の数を変えても、出力と行ごとの失敗は変わらない。
+    @MainActor func testEveryThreadCountGivesTheSameOutputAndRowFailures() async throws {
+        let zip = try Fixture(), size = 131_072
+        try zip.run("""
+        with zipfile.ZipFile(p, 'w') as z:
+            for i in range(72): z.writestr(f'big/{i}', bytes([i]) * \(size))
+            z.writestr('small/a', 'a')
+            z.writestr('small/deep/b', 'b')
+            for i in range(12): z.writestr(f'file{i}', str(i))
+            z.writestr('taken', 'new')
+            z.writestr('broken', 'checksum')
+            z.writestr('twice', '1')
+            z.writestr('twice', '2')
+        data = bytearray(open(p, 'rb').read())
+        data[data.index(b'checksum')] ^= 1
+        open(p, 'wb').write(data)
+        """)
+        var zipFiles = ["small/a": Data("a".utf8), "small/deep/b": Data("b".utf8), "taken": Data("untouched".utf8)]
+        for index in 0..<72 { zipFiles["big/\(index)"] = Data(repeating: UInt8(index), count: size) }
+        for index in 0..<12 { zipFiles["file\(index)"] = Data(String(index).utf8) }
+        var zipRows: [(path: String, isDirectory: Bool)] = [("big", true), ("small", true), ("absent", true)]
+        for index in 0..<12 { zipRows.append(("file\(index)", false)) }
+        for path in ["taken", "broken", "twice", "missing"] { zipRows.append((path, false)) }
+        // フォルダの中の hard link は同じ inode に、単独の hard link は失敗になる。
+        let tar = try Fixture(tar: true)
+        let tarFiles = ["folder/a.txt": Data("hello".utf8), "folder/deep/link": Data("hello".utf8), "outside": Data("out".utf8)]
+        let tarRows: [(path: String, isDirectory: Bool)] = [("outer/folder/", true), ("outside", false), ("outer/folder/deep/link", false)]
+        let scenarios: [(Fixture, [(path: String, isDirectory: Bool)], [String: Data], Set<String>)] = [
+            (zip, zipRows, zipFiles, ["taken", "broken", "twice", "missing", "absent"]),
+            (tar, tarRows, tarFiles, ["outer/folder/deep/link"])
+        ]
+        for (fixture, rows, files, failing) in scenarios {
+            var first: (tree: [String: Node], failures: [String: String])?
+            for (index, threads) in [1, 4, ArchiveHardware.current.automaticCompressionThreads()].enumerated() {
+                let session = try ArchiveSession(url: fixture.archive), output = try fixture.scenario.folder("out-\(index)")
+                try Data("untouched".utf8).write(to: output.appendingPathComponent("taken"))
+                let drag = startDrag(rows, from: session, fixture: fixture, to: output, threads: threads)
+                await fulfillment(of: [drag.completed], timeout: 60)
+                await session.close()
+                let failures = drag.failures.withLock { $0 }.mapValues { $0.replacingOccurrences(of: output.path, with: "") }
+                let tree = try Self.tree(output)
+                XCTAssertEqual(Set(failures.keys), failing, "threads=\(threads)")
+                XCTAssertEqual(tree.compactMapValues(\.data), files.merging(["taken": Data("untouched".utf8)]) { _, new in new }, "threads=\(threads)")
+                if fixture === tar { XCTAssertEqual(tree["folder/deep/link"]?.links, 2) }
+                if let first {
+                    XCTAssertEqual(failures, first.failures, "threads=\(threads)")
+                    XCTAssertEqual(tree, first.tree, "threads=\(threads)")
+                } else { first = (tree, failures) }
+            }
         }
     }
 
