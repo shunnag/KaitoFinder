@@ -4,7 +4,7 @@ import XCTest
 
 /// テストバンドルの principal class（project.pbxproj の INFOPLIST_KEY_NSPrincipalClass）。全テストより先に 1 回だけ生成され、
 /// 1. PendingWorkRegistry / StagingRegistry をプロセス専用の一時領域へ、ArchivePreferencesStore をプロセス専用の suite へ向ける。
-///    suite の値は各テストの前と全テストの後にすべて消す（空の plist は残る）。利用者の設定キー（.standard）には触れない。
+///    suite は各テストの前に空にし、全テストの後に消す。利用者の設定キー（.standard）には触れない。
 /// 2. ウインドウの自動アニメーションを無効にする（理由は init のコメントと design.md 11.1）。
 /// 3. AppKit が .standard へ書く autosave 値（`autosaveKeys`）を開始時に退避し、各テストの前に消し、全テストの後に戻す。
 /// 名前順で最後に動く ZZProcessHealthTests が 2 の登録を検査する。
@@ -68,6 +68,10 @@ nonisolated final class TestProcessSetup: NSObject, XCTestObservation {
 
     func testBundleDidFinish(_ testBundle: Bundle) {
         Self.removePreferences()
+        // 値をすべて消しても空の plist が残る。実行のたびに増えないよう、書き出してからファイルも消す。
+        CFPreferencesAppSynchronize(Self.preferencesSuiteName as CFString)
+        try? FileManager.default.removeItem(at: URL.libraryDirectory
+            .appendingPathComponent("Preferences/\(Self.preferencesSuiteName).plist"))
         for key in Self.autosaveKeys {
             if let value = savedAutosaveValues[key] { UserDefaults.standard.set(value, forKey: key) }
             else { UserDefaults.standard.removeObject(forKey: key) }
