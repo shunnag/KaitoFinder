@@ -1,7 +1,7 @@
 import Foundation
 import GyoshukuKit
 
-/// 設定の説明とツールチップは同じ訳を使う。
+/// 圧縮の設定の説明。設定画面と保存パネル、説明とツールチップで同じ訳を使う。
 enum CompressionOptionHelp {
     static func zip(_ method: ArchivePreferences.ZipMethod, bundle: Bundle = .main) -> String {
         switch method {
@@ -59,6 +59,14 @@ enum CompressionOptionHelp {
 
     static func level(bundle: Bundle = .main) -> String {
         String(localized: "数字が大きいほど圧縮率が上がり、時間がかかります。", bundle: bundle)
+    }
+    /// Deflate と無圧縮のほかの方式を選んだ ZIP に付ける注記。
+    static func zipCompatibilityNote(bundle: Bundle = .main) -> String {
+        String(localized: "このZIPはmacOSのアーカイブユーティリティやunzipでは開けません", bundle: bundle)
+    }
+    /// ソリッド圧縮を選んだ 7z に付ける注記。
+    static func solidNote(bundle: Bundle = .main) -> String {
+        String(localized: "ソリッドブロック内の項目を削除すると、そのブロックを再圧縮します", bundle: bundle)
     }
     static func solid(bundle: Bundle = .main) -> String {
         String(localized: "複数のファイルをまとめて圧縮し、似たファイルが多いと圧縮率が上がります。ソリッドブロック内の項目を削除すると、そのブロックを再圧縮します。また、項目のサムネールや自動プレビューは表示されません。", bundle: bundle)

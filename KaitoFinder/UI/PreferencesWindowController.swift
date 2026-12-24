@@ -604,8 +604,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     let lhaMethodDescription = NSTextField(wrappingLabelWithString: "")
     let sevenZipSolidCheckbox: NSButton
     let sevenZipFilterPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let sevenZipSolidNote = NSTextField(wrappingLabelWithString: "")
-    private let zipCompatibilityNote = NSTextField(wrappingLabelWithString: "")
+    let sevenZipSolidNote: NSTextField
+    private let zipCompatibilityNote: NSTextField
     let zipMethodPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let zipLevelSlider = NSSlider(value: 6, minValue: 1, maxValue: 9, target: nil, action: nil)
     let zipLevelLabel = NSTextField(labelWithString: "")
@@ -636,17 +636,19 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         self.bundle = bundle
         prefersSpeedCheckbox = NSButton(
             checkboxWithTitle: String(localized: "速さを優先する（サイズが増える場合あり）", bundle: bundle), target: nil, action: nil)
-        prefersSpeedNote = NSTextField(wrappingLabelWithString:
-            String(localized: "コア数の多いMacで、対応する圧縮方式の処理を速めます。", bundle: bundle))
+        prefersSpeedNote = ArchiveFormRow.note(
+            String(localized: "コア数の多いMacで、対応する圧縮方式の処理を速めます。", bundle: bundle), width: 520)
+        zipCompatibilityNote = ArchiveFormRow.note(CompressionOptionHelp.zipCompatibilityNote(bundle: bundle), width: 520)
         sevenZipSolidCheckbox = NSButton(checkboxWithTitle: String(localized: "ソリッド圧縮", bundle: bundle), target: nil, action: nil)
+        sevenZipSolidNote = ArchiveFormRow.note(CompressionOptionHelp.solidNote(bundle: bundle), width: 520)
         self.softwareUpdater = softwareUpdater
         automaticallyChecksForUpdatesCheckbox = NSButton(
             checkboxWithTitle: String(localized: "アップデートを自動的に確認", bundle: bundle), target: nil, action: nil)
         automaticallyDownloadsUpdatesCheckbox = NSButton(
             checkboxWithTitle: String(localized: "アップデートを自動的にダウンロードしてインストール", bundle: bundle), target: nil, action: nil)
         checkForUpdatesButton = NSButton(title: String(localized: "アップデートを確認…", bundle: bundle), target: nil, action: nil)
-        updateAvailabilityLabel = NSTextField(wrappingLabelWithString:
-            String(localized: "ダウンロードしたアップデートは、KaitoFinderの終了時にインストールされます。", bundle: bundle))
+        updateAvailabilityLabel = ArchiveFormRow.note(
+            String(localized: "ダウンロードしたアップデートは、KaitoFinderの終了時にインストールされます。", bundle: bundle), width: 520)
         showsWelcomeWindowAtLaunchCheckbox = NSButton(
             checkboxWithTitle: String(localized: "起動時にようこそウインドウを表示", bundle: bundle), target: nil, action: nil)
         keepsFoldersOnTopCheckbox = NSButton(
@@ -681,20 +683,12 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         tabController.canPropagateSelectedChildViewControllerTitle = false
         configureControls()
         compressionMemoryNote.stringValue = viewModel.maximumMemoryNote
-        compressionMemoryNote.preferredMaxLayoutWidth = 360
-        compressionMemoryNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        compressionMemoryNote.textColor = .secondaryLabelColor
+        ArchiveFormRow.styleAsNote(compressionMemoryNote, width: 360)
         // 警告を含む最長の注記の高さを先に確保し、選択でタブの高さが変わらないようにする。
         let memoryNoteSize = compressionMemoryNote.sizeThatFits(NSSize(width: 360, height: CGFloat.greatestFiniteMagnitude))
         compressionMemoryNote.heightAnchor.constraint(greaterThanOrEqualToConstant: ceil(memoryNoteSize.height)).isActive = true
-        let saveNote = NSTextField(wrappingLabelWithString: String(localized: "次に開くアーカイブから有効になります。", bundle: bundle))
-        saveNote.preferredMaxLayoutWidth = 360
-        saveNote.textColor = .secondaryLabelColor
-        saveNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let additionNote = NSTextField(wrappingLabelWithString: String(localized: "ZIPでは常に末尾に追加します。", bundle: bundle))
-        additionNote.preferredMaxLayoutWidth = 360
-        additionNote.textColor = .secondaryLabelColor
-        additionNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let saveNote = ArchiveFormRow.note(String(localized: "次に開くアーカイブから有効になります。", bundle: bundle), width: 360)
+        let additionNote = ArchiveFormRow.note(String(localized: "ZIPでは常に末尾に追加します。", bundle: bundle), width: 360)
         addTab(.general, sections: [
             group(rows: [
                 row(String(localized: "新規アーカイブのデフォルトフォーマット:", bundle: bundle), control: defaultFormatPopup),
@@ -712,17 +706,6 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
                 row(String(localized: "フォルダを開くとき:", bundle: bundle), control: folderOpeningPopup)
             ], spanningRows: [0, 1, 2, 3])
         ])
-        sevenZipSolidNote.stringValue = String(localized: "ソリッドブロック内の項目を削除すると、そのブロックを再圧縮します", bundle: bundle)
-        sevenZipSolidNote.preferredMaxLayoutWidth = 520
-        sevenZipSolidNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        sevenZipSolidNote.textColor = .secondaryLabelColor
-        zipCompatibilityNote.stringValue = String(localized: "このZIPはmacOSのアーカイブユーティリティやunzipでは開けません", bundle: bundle)
-        zipCompatibilityNote.textColor = .secondaryLabelColor
-        zipCompatibilityNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        zipCompatibilityNote.preferredMaxLayoutWidth = 520
-        prefersSpeedNote.preferredMaxLayoutWidth = 520
-        prefersSpeedNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        prefersSpeedNote.textColor = .secondaryLabelColor
         reserveDescription(zipMethodDescription, texts: PreferencesViewModel.zipMethods.map { CompressionOptionHelp.zip($0, bundle: bundle) })
         reserveDescription(sevenZipMethodDescription, texts: CompressionCapability.methods(for: .sevenZip).map {
             CompressionOptionHelp.sevenZip($0, bundle: bundle)
@@ -745,8 +728,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
                 checkboxRow(revealsExtractedItemsInFinderCheckbox)
             ], spanningRows: [1])
         ])
-        let powerNote = secondaryNote(String(localized: "圧縮と展開の両方で、自動の並列数に使います。", bundle: bundle), width: 360)
-        let dictionaryNote = secondaryNote(viewModel.dictionaryLimitNote, width: 360)
+        let powerNote = ArchiveFormRow.note(String(localized: "圧縮と展開の両方で、自動の並列数に使います。", bundle: bundle), width: 360)
+        let dictionaryNote = ArchiveFormRow.note(viewModel.dictionaryLimitNote, width: 360)
         addTab(.performance, sections: [
             group(rows: [
                 row(String(localized: "圧縮の並列数:", bundle: bundle), control: compressionThreadsPopup),
@@ -763,12 +746,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
         let versionLabel = NSTextField(labelWithString: "KaitoFinder \(version) (\(build))")
         versionLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        updateAvailabilityLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        updateAvailabilityLabel.textColor = .secondaryLabelColor
-        updateAvailabilityLabel.preferredMaxLayoutWidth = 520
         // 状態や日時の変化でウインドウを揺らさない。文言は既存の設定幅で折り返す。
-        lastUpdateCheckLabel.textColor = .secondaryLabelColor
-        lastUpdateCheckLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        ArchiveFormRow.styleAsNote(lastUpdateCheckLabel)
         lastUpdateCheckLabel.lineBreakMode = .byTruncatingTail
         lastUpdateCheckLabel.widthAnchor.constraint(equalToConstant: 520).isActive = true
         let updateActions = NSStackView(views: [checkForUpdatesButton, lastUpdateCheckLabel])
@@ -931,18 +910,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         tarBzip2LevelSlider.setAccessibilityLabel(String(localized: "bzip2レベル", bundle: bundle))
     }
 
-    private func secondaryNote(_ text: String, width: CGFloat = 520) -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: text)
-        label.preferredMaxLayoutWidth = width
-        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        label.textColor = .secondaryLabelColor
-        return label
-    }
-
     private func reserveDescription(_ label: NSTextField, texts: [String]) {
-        label.preferredMaxLayoutWidth = 520
-        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        label.textColor = .secondaryLabelColor
+        ArchiveFormRow.styleAsNote(label, width: 520)
         label.identifier = NSUserInterfaceItemIdentifier("preferences.compression.methodDescription")
         let height = texts.reduce(CGFloat(0)) { height, text in
             label.stringValue = text
@@ -997,7 +966,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
                 checkboxRow(tarPreservesOwnerIDsCheckbox),
                 row(String(localized: "変更しない項目の所有者ID:", bundle: bundle), control: tarCarriedOwnerIDsPopup)
             ], spanningRows: [6]),
-             secondaryNote(String(localized: "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。", bundle: bundle))]
+             ArchiveFormRow.note(String(localized: "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。", bundle: bundle), width: 520)]
         case .lha:
             [group(rows: [
                 row(String(localized: "圧縮方式:", bundle: bundle), control: lhaMethodPopup),
@@ -1147,13 +1116,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
 
     private func group(title: String? = nil, rows: [[NSView]], spanningRows: [Int] = []) -> NSView {
         let grid = NSGridView(views: rows)
-        grid.rowSpacing = 14
-        grid.columnSpacing = 20
-        grid.yPlacement = .center
-        grid.column(at: 0).xPlacement = .leading
-        grid.column(at: 0).leadingPadding = 2
-        grid.column(at: 1).xPlacement = .trailing
-        grid.column(at: 1).trailingPadding = 2
+        ArchiveFormRow.configureTwoColumnGrid(grid, spacing: NSSize(width: 20, height: 14), xPlacement: (.leading, .trailing))
         for row in spanningRows {
             grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 2), verticalRange: NSRange(location: row, length: 1))
             grid.cell(atColumnIndex: 0, rowIndex: row).xPlacement = .leading

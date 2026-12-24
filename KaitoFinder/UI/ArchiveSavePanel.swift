@@ -210,9 +210,9 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         encryptionCheckbox = NSButton(checkboxWithTitle: String(localized: "暗号化", bundle: bundle), target: nil, action: nil)
         encryptionNote = Self.makeNote(String(localized: "tar と LHA は暗号化できません", bundle: bundle), width: passwordFields.width)
         fixedLevelNote = Self.makeNote(String(localized: "この形式は圧縮レベルを選べません", bundle: bundle), width: passwordFields.width)
-        compatibilityNote = Self.makeNote(String(localized: "このZIPはmacOSのアーカイブユーティリティやunzipでは開けません", bundle: bundle), width: passwordFields.width)
+        compatibilityNote = Self.makeNote(CompressionOptionHelp.zipCompatibilityNote(bundle: bundle), width: passwordFields.width)
         sevenZipSolidCheckbox = NSButton(checkboxWithTitle: String(localized: "ソリッド圧縮", bundle: bundle), target: nil, action: nil)
-        sevenZipSolidNote = Self.makeNote(String(localized: "ソリッドブロック内の項目を削除すると、そのブロックを再圧縮します", bundle: bundle), width: passwordFields.width)
+        sevenZipSolidNote = Self.makeNote(CompressionOptionHelp.solidNote(bundle: bundle), width: passwordFields.width)
         controller = ArchiveSavePanelController(store: store, sources: sources, allowsSingleStream: existingURL == nil)
         super.init()
         estimatedSplitLength = max(1, sourceLayout?.volumes.reduce(UInt64(0)) { $0 + $1.length }
@@ -339,14 +339,8 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         if let splitControls {
             rows.addRow(with: [NSTextField(labelWithString: String(localized: "分割:", bundle: bundle)), splitControls.view])
         }
-        rows.columnSpacing = 12
-        rows.rowSpacing = 10
-        rows.column(at: 0).width = passwordFields.labelWidth
-        rows.column(at: 0).xPlacement = .trailing
-        rows.column(at: 0).leadingPadding = 2
-        rows.column(at: 1).trailingPadding = 2
-        rows.column(at: 1).xPlacement = .fill
-        rows.yPlacement = .center
+        ArchiveFormRow.configureTwoColumnGrid(rows, labelWidth: passwordFields.labelWidth, spacing: NSSize(width: 12, height: 10),
+                                              xPlacement: (.trailing, .fill))
         for row in 0..<rows.numberOfRows {
             (rows.cell(atColumnIndex: 0, rowIndex: row).contentView as? NSTextField)?.alignment = .right
         }
@@ -355,11 +349,8 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         separator.boxType = .separator
         separator.widthAnchor.constraint(equalToConstant: width).isActive = true
         let encryptionRow = NSGridView(views: [[NSGridCell.emptyContentView, encryptionCheckbox]])
-        encryptionRow.columnSpacing = 12
-        encryptionRow.column(at: 0).width = passwordFields.labelWidth
-        encryptionRow.column(at: 0).leadingPadding = 2
-        encryptionRow.column(at: 1).xPlacement = .leading
-        encryptionRow.column(at: 1).trailingPadding = 2
+        ArchiveFormRow.configureTwoColumnGrid(encryptionRow, labelWidth: passwordFields.labelWidth, spacing: NSSize(width: 12, height: 10),
+                                              xPlacement: (.inherited, .leading), yPlacement: nil)
         encryptionRow.widthAnchor.constraint(equalToConstant: width).isActive = true
         let form = ArchiveAccessoryLayout.stack([rows, fixedLevelNote, compatibilityNote, sevenZipSolidNote,
                                                  separator, encryptionRow, passwordFields.view, encryptionNote],
@@ -374,12 +365,10 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         return accessory
     }
 
+    /// 文言の長さでフォームの幅が変わらないよう、幅も固定する。
     static func makeNote(_ text: String, width: CGFloat) -> NSTextField {
-        let note = NSTextField(wrappingLabelWithString: text)
+        let note = ArchiveFormRow.note(text, width: width)
         note.alignment = .left
-        note.textColor = .secondaryLabelColor
-        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        note.preferredMaxLayoutWidth = width
         note.widthAnchor.constraint(equalToConstant: width).isActive = true
         return note
     }

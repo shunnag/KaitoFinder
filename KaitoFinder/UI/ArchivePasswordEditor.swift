@@ -37,14 +37,7 @@ final class ArchivePasswordFields: NSObject, NSTextFieldDelegate {
         methodRow = NSGridView(views: [[methodLabel, methodPopup]])
         headersRow = NSGridView(views: [[NSGridCell.emptyContentView, headersCheckbox]])
         for rows in [grid, methodRow, headersRow] {
-            rows.columnSpacing = 12
-            rows.rowSpacing = 8
-            rows.column(at: 0).width = labelWidth
-            rows.column(at: 0).xPlacement = .trailing
-            rows.column(at: 0).leadingPadding = 2
-            rows.column(at: 1).trailingPadding = 2
-            rows.column(at: 1).xPlacement = .fill
-            rows.yPlacement = .center
+            ArchiveFormRow.configureTwoColumnGrid(rows, labelWidth: labelWidth, spacing: NSSize(width: 12, height: 8), xPlacement: (.trailing, .fill))
         }
         headersRow.column(at: 1).xPlacement = .leading
         let formatControl = NSView()
@@ -82,9 +75,7 @@ final class ArchivePasswordFields: NSObject, NSTextFieldDelegate {
         methodLabel.alignment = .right
         passwordField.nextKeyView = verifyField
         verifyField.nextKeyView = methodPopup
-        notice.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        notice.textColor = .secondaryLabelColor
-        notice.preferredMaxLayoutWidth = width - 4
+        ArchiveFormRow.styleAsNote(notice, width: width - 4)
         // エラーの有無でシートや保存パネルの高さを変えない。
         let messages = [String(localized: "パスワードを入力してください。", bundle: bundle),
                         String(localized: "パスワードが一致しません。", bundle: bundle)]

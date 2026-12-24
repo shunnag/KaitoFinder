@@ -60,13 +60,7 @@ final class ArchiveViewOptionsController: NSWindowController {
             ArchiveFormRow.make(String(localized: "文字のサイズ:", bundle: bundle), control: textSizePopup)
         ]
         let grid = NSGridView(views: rows)
-        grid.rowSpacing = 12
-        grid.columnSpacing = 16
-        grid.yPlacement = .center
-        grid.column(at: 0).xPlacement = .leading
-        grid.column(at: 0).leadingPadding = 2
-        grid.column(at: 1).xPlacement = .leading
-        grid.column(at: 1).trailingPadding = 2
+        ArchiveFormRow.configureTwoColumnGrid(grid, spacing: NSSize(width: 16, height: 12), xPlacement: (.leading, .leading))
         grid.cell(atColumnIndex: 0, rowIndex: 2).yPlacement = .top
         for index in [3, 4] {
             grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 2), verticalRange: NSRange(location: index, length: 1))
