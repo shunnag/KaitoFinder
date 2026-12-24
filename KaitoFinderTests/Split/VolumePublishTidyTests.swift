@@ -311,4 +311,28 @@ nonisolated final class VolumePublishTidyTests: XCTestCase {
         }
         XCTAssertEqual(value, 5)
     }
+
+    func testConcurrentHealthyProbesDoNotUseUpTheWorkerLimit() throws {
+        let entered = DispatchSemaphore(value: 0), unblock = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
+        let outcomes = Mutex<[String]>([]), roots = probeRoots(5)
+        for (index, root) in roots.enumerated() {
+            Thread.detachNewThread {
+                let outcome: String
+                do {
+                    outcome = String(try VolumePublishMountProbe.run(root: root, timeout: 10) {
+                        entered.signal()
+                        _ = unblock.wait(timeout: .now() + 10)
+                        return index
+                    })
+                } catch { outcome = String(describing: error) }
+                outcomes.withLock { $0.append(outcome) }
+                finished.signal()
+            }
+        }
+        let started = roots.filter { _ in entered.wait(timeout: .now() + 2) == .success }.count
+        for _ in roots { unblock.signal() }
+        for _ in roots { XCTAssertEqual(finished.wait(timeout: .now() + 5), .success) }
+        XCTAssertEqual(started, 5, "まだ時間切れになっていない確認は上限に数えない")
+        XCTAssertEqual(outcomes.withLock { $0.sorted() }, ["0", "1", "2", "3", "4"])
+    }
 }
