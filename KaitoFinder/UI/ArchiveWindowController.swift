@@ -12,7 +12,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     static let viewOptionsDidChange = Notification.Name("ArchiveViewOptionsDidChange")
     var canChangeViewOptions: Bool { !isLocked }
 
-    private let bundle: Bundle
+    let bundle: Bundle
     private let preferencesStore: ArchivePreferencesStore
     /// 一覧に反映済みの検索語と表示範囲。絞り込みを組み立てる間は requestedFilter に遅れる。
     private var appliedFilter: EntryTreeFilter.Configuration
@@ -2063,7 +2063,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
     }
 
-    private func readableSelection(skippingDirectories: Bool = false) -> [ArchivePreviewItem]? {
+    func readableSelection(skippingDirectories: Bool = false) -> [ArchivePreviewItem]? {
         let items = previewItems().filter { !skippingDirectories || !$0.payload.isDirectory }
         guard !items.isEmpty, !operationInFlight else { return nil }
         if let item = items.first(where: { !$0.capability.canOpen }), let reason = item.capability.reason {
@@ -2105,12 +2105,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         outlineView.scrollRowToVisible(row)
     }
 
-    @objc func openWithEntry(_ sender: Any?) {
-        guard let application = (sender as? NSMenuItem)?.representedObject as? URL else { return }
-        openSelection(application: application)
-    }
-
-    private func openSelection(application: URL?, skippingDirectories: Bool = false) {
+    func openSelection(application: URL?, skippingDirectories: Bool = false) {
         guard let items = readableSelection(skippingDirectories: skippingDirectories), let materialization else { return }
         closePreview()
         materialization.setSelection(items)
@@ -2180,44 +2175,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return
         }
         guard menu === openWithMenu else { return }
-        menu.removeAllItems()
-        guard let items = readableSelection(), let item = items.first, let materialization else { return }
-        // 既知のファイル種別（UTType）は一時展開せず LaunchServices へ直接照会し、大容量・ソリッド項目の不要な展開を避ける。
-        if let node = selectedNodes.first, !node.isDirectory {
-            let type = kindResolver.kind(for: node).type
-            if !type.isDynamic && type != .data {
-                let applications = NSWorkspace.shared.urlsForApplications(toOpen: type)
-                if !applications.isEmpty {
-                    populateOpenWithMenu(menu, applications: applications)
-                    return
-                }
-            }
-        }
-        // 未知・動的種別だけ実体を作って URL ベースで handler を照会する。
-        let loading = menu.addItem(withTitle: String(localized: "アプリケーションを調べています…", bundle: bundle), action: nil, keyEquivalent: "")
-        loading.isEnabled = false
-        closePreview()
-        materialization.setSelection([item])
-        materialization.display(index: 0) { [weak self, weak menu] item in
-            guard let self, let menu, let url = item.previewItemURL else { return }
-            self.populateOpenWithMenu(menu, applications: NSWorkspace.shared.urlsForApplications(toOpen: url))
-        }
-    }
-
-    private func populateOpenWithMenu(_ menu: NSMenu, applications: [URL]) {
-        menu.removeAllItems()
-        let sorted = applications.sorted {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
-        }
-        for application in sorted {
-            let action = menu.addItem(withTitle: FileManager.default.displayName(atPath: application.path),
-                action: #selector(openWithEntry(_:)), keyEquivalent: "")
-            action.target = self
-            action.representedObject = application
-        }
-        if sorted.isEmpty {
-            menu.addItem(withTitle: String(localized: "対応するアプリケーションが見つかりません", bundle: bundle), action: nil, keyEquivalent: "")
-        }
+        updateOpenWithMenu(menu)
     }
 
     // MARK: - Quick Look
@@ -2243,7 +2201,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         quickLook.previewPanel(panel, previewItemAt: index)
     }
 
-    private func closePreview() { quickLook.closePreview() }
+    func closePreview() { quickLook.closePreview() }
 
     @MainActor private func forwardQuickLookKey(_ event: NSEvent) -> Bool {
         guard outlineView.selectedRowIndexes.count == 1,
