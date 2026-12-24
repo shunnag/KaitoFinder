@@ -194,28 +194,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         outlineView.permitsInteraction = { [weak self] in self?.operationInFlight != true }
         NotificationCenter.default.addObserver(self, selector: #selector(preferencesDidChange(_:)),
                                                name: ArchivePreferencesStore.didChange, object: preferencesStore)
-        window.minSize = NSSize(width: 600, height: 300)
-        window.center()
-        window.setFrameAutosaveName(Self.frameAutosaveName)
-        window.delegate = self
-        window.autorecalculatesKeyViewLoop = true
-        window.initialFirstResponder = outlineView
-        window.tabbingIdentifier = "KaitoFinder.archive"
-        window.tabbingMode = .automatic
-        window.tab.accessoryView = ArchiveTabSpringLoading(window: window)
-        let scrollView = NSScrollView()
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.automaticallyAdjustsContentInsets = true
-        outlineView.style = .fullWidth
-        outlineView.usesAlternatingRowBackgroundColors = true
-        outlineView.allowsMultipleSelection = true
-        outlineView.columnAutoresizingStyle = .noColumnAutoresizing
-        outlineView.rowSizeStyle = .default
+        let layout = ArchiveWindowLayout(bundle: bundle, outlineView: outlineView, searchItem: searchItem, pathControl: pathControl,
+                                         statusBar: statusBar, capabilityNotice: capabilityNotice,
+                                         renameValidationNotice: renameValidationNotice, lockedPlaceholder: lockedPlaceholder,
+                                         listLoadingIndicator: listLoadingIndicator,
+                                         previewSplitController: previewSplitController, previewSplitItem: previewSplitItem)
+        layout.configure(window, delegate: self)
+        let scrollView = layout.makeListScrollView()
         defaultRowHeight = outlineView.rowHeight
         applyListSizing()
-        configureColumns()
+        layout.configureColumns()
         let columnsMenu = NSMenu(title: String(localized: "列", bundle: bundle))
         columnsMenu.delegate = self
         outlineView.headerView?.menu = columnsMenu
@@ -241,138 +229,17 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         scrollView.documentView = outlineView
         unlockButton.target = self
         unlockButton.action = #selector(unlockArchive(_:))
-        let footer = NSStackView(views: [renameValidationNotice, capabilityNotice])
-        footer.identifier = NSUserInterfaceItemIdentifier("archive.footer")
-        footer.orientation = .vertical
-        footer.alignment = .leading
-        // ラベルの整列用余白もスタックの表示領域に収める。
-        footer.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
-        capabilityNotice.identifier = NSUserInterfaceItemIdentifier("archive.capability-notice")
-        capabilityNotice.textColor = .secondaryLabelColor
-        capabilityNotice.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        capabilityNotice.isHidden = true
-        renameValidationNotice.textColor = .systemRed
-        renameValidationNotice.isHidden = true
-        let content = NSView()
-        searchItem.label = ArchiveToolbarItem.search.label(bundle: bundle)
-        searchItem.paletteLabel = searchItem.label
-        searchItem.toolTip = searchItem.label
-        searchItem.isBordered = true
-        searchItem.target = self
-        searchField.placeholderString = String(localized: "検索", bundle: bundle)
-        searchField.setAccessibilityLabel(String(localized: "検索", bundle: bundle))
-        searchField.target = self
-        searchField.action = #selector(filterEntries(_:))
-        searchField.sendsSearchStringImmediately = false
-        searchField.sendsWholeSearchString = false
-        let toolbar = NSToolbar(identifier: NSToolbar.Identifier(Self.toolbarAutosaveName))
-        toolbar.delegate = self
-        toolbar.allowsUserCustomization = true
-        toolbar.autosavesConfiguration = true
-        toolbar.displayMode = .iconOnly
-        window.toolbar = toolbar
-        window.toolbarStyle = .unified
-        pathControl.pathStyle = .standard
-        pathControl.isEditable = false
-        pathControl.target = self
-        pathControl.action = #selector(selectClickedPathItem(_:))
-        statusBar.identifier = NSUserInterfaceItemIdentifier("archive.status")
-        statusBar.alignment = .center
-        statusBar.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        statusBar.textColor = .secondaryLabelColor
-        statusBar.setContentHuggingPriority(.required, for: .vertical)
-        pathControl.setContentHuggingPriority(.required, for: .vertical)
-        footer.setHuggingPriority(.required, for: .vertical)
-        statusBar.translatesAutoresizingMaskIntoConstraints = false
-        pathControl.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        footer.translatesAutoresizingMaskIntoConstraints = false
-        let separator = NSBox()
-        separator.boxType = .separator
-        separator.translatesAutoresizingMaskIntoConstraints = false
-        let listController = NSViewController()
-        listController.view = scrollView
-        let listItem = NSSplitViewItem(viewController: listController)
-        listItem.minimumThickness = 280
-        previewSplitItem.minimumThickness = 260
-        previewSplitItem.maximumThickness = 520
-        previewSplitItem.canCollapse = true
-        previewSplitItem.canCollapseFromWindowResize = false
-        // 一覧より幅を保ちつつ、ユーザーの divider drag の優先度を超えない。
-        previewSplitItem.holdingPriority = NSLayoutConstraint.Priority(251)
-        previewSplitItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
-        previewSplitItem.isCollapsed = true
-        previewSplitController.splitView.isVertical = true
-        previewSplitController.splitView.dividerStyle = .thin
-        previewSplitController.addSplitViewItem(listItem)
-        previewSplitController.addSplitViewItem(previewSplitItem)
-        let splitView = previewSplitController.view
-        splitView.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(splitView)
-        content.addSubview(separator)
-        content.addSubview(lockedPlaceholder)
-        content.addSubview(footer)
-        content.addSubview(statusBar)
-        content.addSubview(listLoadingIndicator)
-        content.addSubview(pathControl)
-        NSLayoutConstraint.activate([
-            splitView.topAnchor.constraint(equalTo: content.safeAreaLayoutGuide.topAnchor),
-            splitView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            splitView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            splitView.bottomAnchor.constraint(equalTo: separator.topAnchor),
-            separator.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1),
-            separator.bottomAnchor.constraint(equalTo: pathControl.topAnchor, constant: -4),
-            pathControl.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            pathControl.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            pathControl.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -6),
-            footer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            footer.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            footer.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -6),
-            statusBar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 38),
-            statusBar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -38),
-            statusBar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -6),
-            listLoadingIndicator.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            listLoadingIndicator.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
-            listLoadingIndicator.widthAnchor.constraint(equalToConstant: 16),
-            listLoadingIndicator.heightAnchor.constraint(equalToConstant: 16),
-            lockedPlaceholder.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
-            lockedPlaceholder.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
-            lockedPlaceholder.topAnchor.constraint(equalTo: content.safeAreaLayoutGuide.topAnchor),
-            lockedPlaceholder.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor)
-        ])
-        let contentController = NSViewController()
-        contentController.view = content
-        contentController.addChild(previewSplitController)
-        window.contentViewController = contentController
+        let footer = layout.makeFooter()
+        layout.configureSearch(target: self, action: #selector(filterEntries(_:)))
+        layout.installToolbar(on: window, delegate: self)
+        layout.configurePathControl(target: self, action: #selector(selectClickedPathItem(_:)))
+        window.contentViewController = layout.makeContentController(list: scrollView, footer: footer)
         previewVisibilityObservation = previewSplitItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.previewSidebarVisibilityDidChange() }
         }
     }
 
     required init?(coder: NSCoder) { nil }
-
-    /// 列の目録から表の列を作る。並べ順の既定と、列の幅・表示の自動保存もここで決める。
-    private func configureColumns() {
-        for definition in ArchiveColumn.allCases {
-            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(definition.rawValue))
-            column.title = definition.title(bundle: bundle)
-            column.width = definition.width
-            column.minWidth = 60
-            column.resizingMask = [.userResizingMask]
-            column.sortDescriptorPrototype = NSSortDescriptor(key: definition.rawValue, ascending: true)
-            // 保存データにない追加列だけが既定値を使い、既存列は後で AppKit が復元する。
-            column.isHidden = definition.hiddenByDefault
-            if definition.hiddenByDefault && definition.isNumeric { column.headerCell.alignment = .right }
-            outlineView.addTableColumn(column)
-            if definition == .name { outlineView.outlineTableColumn = column }
-        }
-        outlineView.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
-        outlineView.autosaveName = Self.columnsAutosaveName
-        outlineView.autosaveTableColumns = true
-        outlineView.outlineTableColumn?.isHidden = false
-    }
 
     /// 行の文脈メニューと空き領域のメニューを組み、一覧に付ける。
     private func configureEntryContextMenus() {
