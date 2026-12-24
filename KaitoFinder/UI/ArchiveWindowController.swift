@@ -1884,43 +1884,25 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard let document = document as? ArchiveDocument else { return }
         closePreview()
         materialization?.cancel()
-        let progress = Progress(totalUnitCount: 0)
-        extractionProgress = progress
-        let sheet = ExtractionProgressSheet(progress: progress, title: ArchiveProgressOperation.adding.title(bundle: bundle),
-            detail: urls.count == 1 ? urls[0].lastPathComponent : "", bundle: bundle)
-        editProgressSheet = sheet
-        sheet.begin(on: window)
-        extractionTask = Task { [weak self] in
-            let visibility = ArchiveWindowOperation.resumeAfterConflicts(sheet, on: window)
-            defer {
-                withExtendedLifetime(incoming) {}
-                visibility.cancel()
-                sheet.finish()
-                self?.editProgressSheet = nil
-                self?.clearOperation()
-            }
-            do {
-                let sources: [URL]
-                if let incoming { sources = try await incoming.receive(progress: progress, format: session.reservationFormat) }
-                else { sources = urls }
-                guard let resolver = self?.conflictResolver(on: window, session: session,
-                                                          incoming: incoming, incomingLocation: incomingLocation) else { throw CancellationError() }
-                let result = try await document.append(urls: sources, to: folder, progress: progress,
-                    resolveConflict: resolver)
-                // 非同期の圧縮が完了するまで、受信ファイルを保持する。
-                withExtendedLifetime(incoming) {}
-                sheet.finish()
-                if let reason = result.reloadFailure {
-                    self?.reportFailure(reason, .importing(added: true))
-                } else if !result.failures.isEmpty {
-                    self?.reportFailure(ArchiveFailureReport.describe(result.failures, name: \.name, reason: \.reason), .importing())
-                }
-            } catch {
-                sheet.finish()
-                if !(error is CancellationError), let self { self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle), .importing()) }
-            }
+        // 追加だけは、取り消した後に起きた失敗も知らせる。
+        operation.run(title: ArchiveProgressOperation.adding.title(bundle: bundle), detail: urls.count == 1 ? urls[0].lastPathComponent : "",
+                      on: window, resumesAfterConflicts: true, reportsFailureAfterCancellation: true) { [weak self] progress in
+            // 失敗した場合も含めて、非同期の圧縮が完了するまで受信ファイルを保持する。
+            defer { withExtendedLifetime(incoming) {} }
+            let sources: [URL]
+            if let incoming { sources = try await incoming.receive(progress: progress, format: session.reservationFormat) }
+            else { sources = urls }
+            guard let resolver = self?.conflictResolver(on: window, session: session,
+                                                      incoming: incoming, incomingLocation: incomingLocation) else { throw CancellationError() }
+            let result = try await document.append(urls: sources, to: folder, progress: progress,
+                resolveConflict: resolver)
+            if let reason = result.reloadFailure { return .failed(reason, .importing(added: true)) }
+            guard !result.failures.isEmpty else { return .completed }
+            return .failed(ArchiveFailureReport.describe(result.failures, name: \.name, reason: \.reason), .importing())
+        } onFailure: { [weak self] error in
+            guard let self else { return }
+            self.reportFailure(ArchiveErrorText.describe(error, bundle: self.bundle), .importing())
         }
-        extractionCancellation = watchCancellation(progress, task: extractionTask)
     }
 
     private func conflictResolver(on window: NSWindow, session: ArchiveSession,

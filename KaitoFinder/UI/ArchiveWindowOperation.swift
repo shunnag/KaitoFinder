@@ -32,7 +32,9 @@ final class ArchiveWindowOperation {
 
     /// 進捗シートを出して `body` を始める。`onFailure` には、取消し以外の失敗だけを渡す。
     /// `resumesAfterConflicts` なら、衝突の確認のために閉じた進捗シートを、すべての回答の後に出し直す。
-    func run(title: String, detail: String = "", on window: NSWindow, resumesAfterConflicts: Bool = false,
+    /// `reportsFailureAfterCancellation` でなければ、取り消した後に起きた失敗は `onFailure` に渡さない。
+    func run(title: String, detail: String = "", on window: NSWindow,
+             resumesAfterConflicts: Bool = false, reportsFailureAfterCancellation: Bool = false,
              body: @escaping @MainActor (Progress) async throws -> Outcome,
              onFailure: @escaping @MainActor (any Error) -> Void) {
         let progress = Progress(totalUnitCount: 0)
@@ -60,7 +62,7 @@ final class ArchiveWindowOperation {
                 }
             } catch {
                 self.sheet?.finish()
-                if !(error is CancellationError), !Task.isCancelled { onFailure(error) }
+                if !(error is CancellationError), reportsFailureAfterCancellation || !Task.isCancelled { onFailure(error) }
             }
         }
         self.task = task
@@ -70,7 +72,7 @@ final class ArchiveWindowOperation {
     /// 衝突の確認シートが閉じ、進捗シートを出し直せるかを確かめる間隔。
     private nonisolated static let conflictSheetPollInterval: Duration = .milliseconds(80)
 
-    static func resumeAfterConflicts(_ sheet: ExtractionProgressSheet, on window: NSWindow) -> Task<Void, Never> {
+    private static func resumeAfterConflicts(_ sheet: ExtractionProgressSheet, on window: NSWindow) -> Task<Void, Never> {
         Task {
             // 件数は全回答の後に確定する。複数の確認シートの間で進捗を点滅させない。
             while !Task.isCancelled {
