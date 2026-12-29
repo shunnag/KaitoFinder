@@ -95,9 +95,9 @@ nonisolated final class VolumePublishTestDisk: Sendable {
     }
     /// hdiutil の終了を `timeLimit` まで待ち、終わったかを返す。`answersApproval` なら、main thread で待つ間は main run loop を回す。
     ///
-    /// AppDelegate が NSWorkspace の通知を観測するので、AppKit は main run loop に DiskArbitration の session を持ち、
-    /// unmount のたびに承認を求められる。main thread を止めて待つと答えられず、diskarbitrationd が応答のない client と
-    /// みなすまで、detach のたびに 10 秒待たされる。それ以外の thread で待つ間は、main run loop が自分で答える。
+    /// main thread を止めて待つと、diskarbitrationd が unmount の承認への返事を待ち、detach のたびに 10 秒かかる（実測）。
+    /// main run loop を回せば待たされない。AppDelegate が NSWorkspace の通知を観測するので、AppKit が main run loop に
+    /// DiskArbitration の session を持つためと考えられる。それ以外の thread で待つ間は、main run loop が自分で答える。
     ///
     /// session の source は common mode にある。回すのは eventTracking にして、default mode だけの timer や要求は進めない。
     /// main queue に溜まった仕事は、同期のテストでは進む。main actor の async なテストでは、main queue の仕事の中で待つので進まない。
