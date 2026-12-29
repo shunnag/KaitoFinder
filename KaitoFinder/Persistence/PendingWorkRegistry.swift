@@ -31,6 +31,51 @@ nonisolated final class PendingWorkRegistry: Sendable {
 
     init(fileURL: URL) { ledger = LockedJSONFile(fileURL: fileURL, corruptPolicy: .resetToEmpty) }
 
+    /// 作業ディレクトリを台帳に記録できなかったときの扱い。
+    enum RegistrationFailurePolicy: Sendable { case log, `throw` }
+
+    /// `makeWorkDirectory` が作った作業ディレクトリ。`remove()` は、消してから台帳の記録を外す。
+    struct WorkDirectory: Sendable {
+        let url: URL
+        fileprivate let registry: PendingWorkRegistry
+        func remove() { registry.removeAndUnregister(url) }
+    }
+
+    /// `archive` の隣に、`prefix` と UUID を名前にした mode 0700 の作業ディレクトリを作る。
+    /// 台帳への記録、mkdir、同一性の記録の順に行い、台帳は段階ごとに書く。どこで終了しても、次回起動時の `sweep` が回収できる。
+    /// `onRegistrationFailure` は使う側で違う。取り込みと新規作成の作業コピーは作り直せるので、台帳に書けなくても `.log` で
+    /// 知らせるだけにして続ける。退避は利用者の入力を持ち、台帳になければ次回起動時に見つけられないので、`.throw` で失敗させる。
+    func makeWorkDirectory(named prefix: String, beside archive: URL,
+                           onRegistrationFailure policy: RegistrationFailurePolicy) throws -> WorkDirectory {
+        let work = WorkDirectory(url: archive.deletingLastPathComponent()
+            .appendingPathComponent(prefix + UUID().uuidString, isDirectory: true), registry: self)
+        do { try register(work.url) }
+        catch {
+            guard policy == .log else { throw error }
+            NSLog("台帳への記録に失敗しました: %@", String(describing: error))
+        }
+        do {
+            try FileManager.default.createDirectory(at: work.url, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch {
+            // 退避の記録は、ディレクトリがないと確かめられたときだけ外す。
+            switch policy {
+            case .log: unregister(work.url)
+            case .throw: work.remove()
+            }
+            throw error
+        }
+        do { try recordIdentity(work.url) }
+        catch {
+            guard policy == .log else {
+                work.remove()
+                throw error
+            }
+            NSLog("同一性の記録に失敗しました: %@", String(describing: error))
+        }
+        return work
+    }
+
     func register(_ directory: URL) throws {
         try ledger.withExclusiveAccess(mutex: Self.lock) {
             var entries = try ledger.read()

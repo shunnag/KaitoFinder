@@ -88,7 +88,7 @@ nonisolated enum ArchiveImportTransaction {
     }
 
     // 追加・削除・改名で公開境界を共有し、undo が退避する原本を必ず一致させる。
-    // 段階は prepareWorkDirectory → produceWork → verifyWork → publishWork。原本へ触るのは publishWork の rename だけ。
+    // 段階は makeWorkDirectory → produceWork → verifyWork → publishWork。原本へ触るのは publishWork の rename だけ。
     @discardableResult static func publish(archive: URL, mode: ArchiveCapabilities.Mode, options: WriterOptions, password: String? = nil, progress: Progress,
                         ledger: ArchiveWriteProgress,
                         commitProgress: ((ArchiveUpdater.CommitProgress) throws -> Void)? = nil,
@@ -108,13 +108,11 @@ nonisolated enum ArchiveImportTransaction {
         let original = try ArchiveSetIdentity.capture(url: archive)
         let archiveBytes = ArchiveWriteProgress.sum(original.volumes.lazy.map(\.size))
         if let expectedIdentity, original != expectedIdentity { throw ArchiveEditError.archiveChanged }
-        let directory = try prepareWorkDirectory(beside: archive, registry: registry)
-        defer { registry.removeAndUnregister(directory) }
-        do { try registry.recordIdentity(directory) }
-        catch { NSLog("同一性の記録に失敗しました: %@", String(describing: error)) }
+        let directory = try registry.makeWorkDirectory(named: WorkAreaName.add, beside: archive, onRegistrationFailure: .log)
+        defer { directory.remove() }
         let outputFormat = mode.outputFormat
         let context = PublishContext(archive: archive,
-            work: directory.appendingPathComponent("archive." + ArchiveCreationPlan.filenameExtension(for: outputFormat)),
+            work: directory.url.appendingPathComponent("archive." + ArchiveCreationPlan.filenameExtension(for: outputFormat)),
             outputFormat: outputFormat, password: password, options: options, progress: progress, ledger: ledger,
             archiveBytes: archiveBytes, deferredPlan: deferredPlan, expectedOutput: expectedOutput)
         let produced = try produceWork(mode: mode, context: context,
@@ -166,21 +164,6 @@ nonisolated enum ArchiveImportTransaction {
         let hint: URL
         let adoptable: Bool
         let dictionarySizeLimit: UInt64
-    }
-
-    /// 台帳に記録してから作業ディレクトリを作る。作成に失敗したら記録も取り消す。
-    private static func prepareWorkDirectory(beside archive: URL, registry: PendingWorkRegistry) throws -> URL {
-        let directory = archive.deletingLastPathComponent().appendingPathComponent(WorkAreaName.add + UUID().uuidString)
-        do { try registry.register(directory) }
-        catch { NSLog("台帳への記録に失敗しました: %@", String(describing: error)) }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                   attributes: [.posixPermissions: 0o700])
-        } catch {
-            registry.unregister(directory)
-            throw error
-        }
-        return directory
     }
 
     /// rewriter 経路。作業ファイルが既にあれば EEXIST として拒否し、最後に原本の属性を写す。
