@@ -27,12 +27,19 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         let session: ArchiveSession
         let materializer: EntryMaterializer
         private let references: ExtractionTemporaryDirectory
+        /// 項目を読むために開いた reader の数。
+        var openCount: Int { materializer.readerOpenCount.withLock { $0 } }
+        /// 項目を読んだ順番に並べた、使った reader の番号。
+        var serials: [Int] { materializer.readerUses.withLock { $0.filter(\.began).map(\.serial) } }
 
-        init(_ archive: URL, in directory: ArchiveTestDirectory, password: String? = nil) throws {
+        /// `readerIdleInterval` の既定は、遅い環境でもテストの途中で reader を手放さない長さにする。
+        init(_ archive: URL, in directory: ArchiveTestDirectory, password: String? = nil, maximumIdleReaders: Int = 2,
+             readerIdleInterval: Duration = .seconds(600)) throws {
             self.directory = directory
             session = try ArchiveSession(url: archive, password: password)
             materializer = EntryMaterializer(session: session,
-                temporaryDirectory: .init(root: directory.url.appendingPathComponent("preview")))
+                temporaryDirectory: .init(root: directory.url.appendingPathComponent("preview")),
+                maximumIdleReaders: maximumIdleReaders, readerIdleInterval: readerIdleInterval)
             references = .init(root: directory.url.appendingPathComponent("reference"))
         }
 
@@ -57,6 +64,16 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
                 await EntryMaterializer.discard(url)
                 return .bytes(data)
             } catch { return .failed(String(describing: error)) }
+        }
+
+        /// 同じ reader を、二つの読み取りが同時に使わなかったこと。
+        func assertExclusiveUse(file: StaticString = #filePath, line: UInt = #line) {
+            var active = Set<ObjectIdentifier>()
+            for use in materializer.readerUses.withLock({ $0 }) {
+                if use.began { XCTAssertTrue(active.insert(use.reader).inserted, "\(use)", file: file, line: line) }
+                else { XCTAssertNotNil(active.remove(use.reader), "\(use)", file: file, line: line) }
+            }
+            XCTAssertTrue(active.isEmpty, "\(active)", file: file, line: line)
         }
 
         /// 新しい reader を作って、同じ項目を同じ条件で読む。
@@ -122,6 +139,7 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
             let outcome = await subject.materialized(payloads[index])
             XCTAssertEqual(outcome, expected[index], "\(message): \(payloads[index].path)")
         }
+        subject.assertExclusiveUse()
         return expected
     }
 
@@ -147,9 +165,11 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         for (name, format, options) in cases {
             let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name)
             try Self.write(items, to: archive, format: format, options: options)
-            let subject = try Subject(archive, in: directory, password: options.password)
-            try await verify(subject, name, contents: contents)
-            await subject.close()
+            for limit in [0, 2] {
+                let subject = try Subject(archive, in: directory, password: options.password, maximumIdleReaders: limit)
+                try await verify(subject, name, contents: contents)
+                await subject.close()
+            }
         }
     }
 
@@ -189,10 +209,12 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         if name.hasSuffix(".gz"), !name.hasSuffix(".tar.gz") { name.removeLast(3) }
         let archive = directory.url.appendingPathComponent(name)
         try Self.fixture(path).write(to: archive)
-        let subject = try Subject(archive, in: directory, password: password)
-        try await verify(subject, path)
-        await subject.close()
-        return subject.session.format
+        for limit in [0, 2] {
+            let subject = try Subject(archive, in: directory, password: password, maximumIdleReaders: limit)
+            try await verify(subject, path)
+            await subject.close()
+        }
+        return try ArchiveSession(url: archive, password: password).format
     }
 
     // MARK: - 失敗・編集・取り消し
@@ -213,10 +235,12 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
             let damaged = bytes.range(of: items[2].data).map { $0.lowerBound + 20_000 } ?? bytes.count / 2
             bytes[damaged] ^= 0xff
             try bytes.write(to: archive)
-            let subject = try Subject(archive, in: directory)
-            let outcomes = try await verify(subject, name)
-            XCTAssertTrue(outcomes.contains { if case .failed = $0 { true } else { false } }, "\(name): \(outcomes)")
-            await subject.close()
+            for limit in [0, 2] {
+                let subject = try Subject(archive, in: directory, maximumIdleReaders: limit)
+                let outcomes = try await verify(subject, name)
+                XCTAssertTrue(outcomes.contains { if case .failed = $0 { true } else { false } }, "\(name): \(outcomes)")
+                await subject.close()
+            }
         }
     }
 
@@ -241,6 +265,8 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         }
         let removed = await subject.materialized(old[0]), reference = try await subject.fresh(old[0])
         XCTAssertEqual(removed, reference)
+        // 編集の前の reader は使わず、その後は新しい reader を使い回す。
+        XCTAssertEqual(subject.serials, [1, 1, 1, 1] + [Int](repeating: 2, count: 6))
         await subject.close()
     }
 
@@ -253,10 +279,14 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
             let before = await subject.materialized(payloads[0])
             XCTAssertEqual(before, .bytes(items[0].data))
             try await cancelRead(of: payloads[1], in: subject, cancelsTask: cancelsTask)
+            let idle = await subject.materializer.idleReaderCount
+            XCTAssertEqual(idle, 0)
             for index in [1, 2, 0, 3] {
                 let outcome = await subject.materialized(payloads[index])
                 XCTAssertEqual(outcome, .bytes(items[index].data), "\(index)")
             }
+            // 取り消した読み取りが使っていた 1 番は、二度と使わない。
+            XCTAssertEqual(subject.serials, [1, 1, 2, 2, 2, 2])
             await subject.close()
         }
     }
@@ -277,11 +307,11 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
 
     // MARK: - 同時の読み取り
 
-    /// 指定した範囲の読み取りを、release() するまで止める。
+    /// block() してから release() するまで、指定した範囲で始まる読み取りを止める。
     private final class GatedSource: ByteSource {
         private let source: FileByteSource
         private let gated: Range<UInt64>
-        private let state = Mutex((waiting: 0, open: false))
+        private let state = Mutex((waiting: 0, open: true))
         private let opened = DispatchSemaphore(value: 0)
         var length: UInt64 { source.length }
         /// 止めている読み取りの数。
@@ -305,6 +335,8 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
             return try source.read(into: buffer, at: offset)
         }
 
+        func block() { state.withLock { $0.open = false } }
+
         func release() {
             state.withLock { $0.open = true }
             opened.signal()
@@ -324,6 +356,10 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         let subject = try Subject(archive, in: directory), source = try GatedSource(archive, gated: UInt64(lower)..<UInt64(upper))
         defer { source.release() }
         await subject.session.setPromiseSourceForTesting(source)
+        // 残っている reader が一つある状態から始める。
+        let warm = await subject.materialized(try await subject.payload("tail.bin"))
+        XCTAssertEqual(warm, .bytes(items[4].data))
+        source.block()
 
         let entries = await subject.session.entries(), nodes = EntryNode.tree(from: entries).children
         var thumbnails: [String: Data] = [:]
@@ -340,13 +376,221 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         preview.setSelection([item])
         preview.display(index: 0) { _ in }
         try await waitUntil("三つの読み取りが同時に本文を読むこと: \(source.waiting)") { source.waiting == 3 }
+        // 三つとも本文を読んでいる途中で、それぞれ別の reader を使っている。
+        let uses = subject.materializer.readerUses.withLock { $0.dropFirst(2) }
+        XCTAssertTrue(uses.allSatisfy(\.began))
+        XCTAssertEqual(Set(uses.map(\.serial)), [1, 2, 3])
+        XCTAssertEqual(Set(uses.map(\.reader)).count, 3)
         source.release()
         await preview.task?.value
         try await waitUntil { provider.isIdle }
         XCTAssertEqual(thumbnails, ["a.png": items[1].data, "b.png": items[2].data])
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(item.previewItemURL)), items[3].data)
+        subject.assertExclusiveUse()
+        let idle = await subject.materializer.idleReaderCount
+        XCTAssertEqual(idle, 2)
+        let head = await subject.materialized(try await subject.payload("head.bin"))
+        XCTAssertEqual(head, .bytes(items[0].data))
+        XCTAssertEqual(subject.openCount, 3)
         await preview.close().value
         await provider.cancelAll().value
+        await subject.close()
+    }
+
+    func testConcurrentReadsNeverShareAReader() async throws {
+        let items = (0..<6).map { (name: "item\($0).bin", data: Self.data($0, count: 90_000 + $0)) }
+        let cases: [(name: String, format: GyoshukuKit.ArchiveFormat, options: WriterOptions)] = [
+            ("deflate.zip", .zip, .init()), ("solid.7z", .sevenZip, .init(sevenZipSolid: .on()))
+        ]
+        for (name, format, options) in cases {
+            let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name)
+            try Self.write(items, to: archive, format: format, options: options)
+            let subject = try Subject(archive, in: directory), payloads = await subject.payloads()
+            await withTaskGroup(of: (Int, Outcome).self) { group in
+                for index in (0..<8).flatMap({ _ in payloads.indices }) {
+                    group.addTask { (index, await subject.materialized(payloads[index])) }
+                }
+                for await (index, outcome) in group { XCTAssertEqual(outcome, .bytes(items[index].data), "\(name): \(index)") }
+            }
+            subject.assertExclusiveUse()
+            XCTAssertEqual(subject.serials.count, 48)
+            let idle = await subject.materializer.idleReaderCount
+            XCTAssertTrue((1...2).contains(idle), "\(idle)")
+            await subject.close()
+        }
+    }
+
+    // MARK: - reader の使い回しと後始末
+
+    /// 読んだ byte 数を数え、壊したことにした後は読み取りを失敗させる。reader が残っているかどうかは、弱参照で確かめる。
+    private final class TrackedSource: ByteSource {
+        private let source: FileByteSource
+        private let state = Mutex((bytes: UInt64(0), broken: false))
+        var length: UInt64 { source.length }
+        /// これまでに読んだ byte 数。
+        var bytesRead: UInt64 { state.withLock { $0.bytes } }
+
+        init(_ url: URL) throws { source = try FileByteSource(url: url) }
+
+        func read(into buffer: UnsafeMutableRawBufferPointer, at offset: UInt64) throws -> Int {
+            if state.withLock({ $0.broken }) { throw POSIXError(.EIO) }
+            let count = try source.read(into: buffer, at: offset)
+            state.withLock { $0.bytes += UInt64(count) }
+            return count
+        }
+
+        func breakReads() { state.withLock { $0.broken = true } }
+    }
+
+    func testConsecutiveReadsReuseARetainedReader() async throws {
+        let items = (0..<12).map { (name: "item\($0).bin", data: Self.data($0)) }
+        let contents = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.data) })
+        // opens は、順方向と逆方向に一度ずつ読む間に開く数。solid group が四つの 7z では、残せる二つの外の group へ移るたびに開く。
+        let cases: [(name: String, format: GyoshukuKit.ArchiveFormat, options: WriterOptions, opens: Int)] = [
+            ("deflate.zip", .zip, .init(), 1), ("aes.zip", .zip, .init(password: "secret"), 1),
+            ("separate.7z", .sevenZip, .init(), 1), ("solid.7z", .sevenZip, .init(sevenZipSolid: .on()), 1),
+            ("groups.7z", .sevenZip, .init(sevenZipSolid: .on(filesPerBlock: 3)), 6),
+            ("gzip.tar.gz", .tarGzip, .init(), 1), ("lha.lzh", .lha, .init(), 1)
+        ]
+        for (name, format, options, opens) in cases {
+            let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name)
+            try Self.write(items, to: archive, format: format, options: options)
+            for limit in [0, 2] {
+                let subject = try Subject(archive, in: directory, password: options.password, maximumIdleReaders: limit)
+                let payloads = await subject.payloads()
+                XCTAssertEqual(payloads.count, items.count)
+                for payload in payloads + payloads.reversed() {
+                    let outcome = await subject.materialized(payload)
+                    XCTAssertEqual(outcome, contents[payload.path].map(Outcome.bytes), "\(name): \(payload.path)")
+                    let idle = await subject.materializer.idleReaderCount
+                    XCTAssertLessThanOrEqual(idle, limit)
+                }
+                XCTAssertEqual(subject.openCount, limit == 0 ? 2 * payloads.count : opens, name)
+                await subject.close()
+            }
+        }
+    }
+
+    /// 複数の group がある書庫でも、最後の group だけを持つ形式は一つの reader で読む。
+    func testReaderThatKeepsOneSolidGroupServesEveryGroup() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("multi-folder.cab")
+        try Self.fixture("cab-lzx/multi-folder.cab").write(to: archive)
+        let subject = try Subject(archive, in: directory), entries = await subject.session.entries()
+        XCTAssertGreaterThan(Set(entries.map(\.solidGroup)).count, 1)
+        try await verify(subject, "multi-folder.cab")
+        XCTAssertEqual(subject.openCount, 1)
+        await subject.close()
+    }
+
+    func testReaderOfAFailedReadIsNotReused() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("damaged.zip")
+        let items = (0..<4).map { (name: "item\($0).bin", data: Self.data($0, count: 40_000 + $0)) }
+        try Self.write(items, to: archive, format: .zip, options: .init(compressionMethod: .stored))
+        var bytes = try Data(contentsOf: archive)
+        bytes[try XCTUnwrap(bytes.range(of: items[2].data)).lowerBound + 20_000] ^= 0xff
+        try bytes.write(to: archive)
+        let subject = try Subject(archive, in: directory), payloads = await subject.payloads()
+        let first = await subject.materialized(payloads[0]), damaged = await subject.materialized(payloads[2])
+        let reference = try await subject.fresh(payloads[2]), last = await subject.materialized(payloads[3])
+        XCTAssertEqual(first, .bytes(items[0].data))
+        XCTAssertEqual(damaged, reference)
+        guard case .failed = damaged else { return XCTFail("項目の CRC の不一致を見逃さない") }
+        XCTAssertEqual(last, .bytes(items[3].data))
+        // 1 番で失敗した項目を 2 番で確かめ、どちらも残さない。
+        XCTAssertEqual(subject.serials, [1, 1, 2, 3])
+        await subject.close()
+    }
+
+    /// 残しておいた reader だけの理由で読めないときは、要求ごとに開くときと同じように読める。
+    func testReadThatFailsOnlyWithTheRetainedReaderUsesANewOne() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("retry.zip")
+        let items = (0..<3).map { (name: "item\($0).bin", data: Self.data($0, count: 400_000 + $0)) }
+        try Self.write(items, to: archive, format: .zip)
+        let subject = try Subject(archive, in: directory), payloads = await subject.payloads(), source = try TrackedSource(archive)
+        await subject.session.setPromiseSourceForTesting(source)
+        let first = await subject.materialized(payloads[0])
+        XCTAssertEqual(first, .bytes(items[0].data))
+        source.breakReads()
+        await subject.session.setPromiseSourceForTesting(try TrackedSource(archive))
+        for index in [1, 2] {
+            let outcome = await subject.materialized(payloads[index])
+            XCTAssertEqual(outcome, .bytes(items[index].data), "\(index)")
+        }
+        XCTAssertEqual(subject.serials, [1, 1, 2, 2])
+        await subject.close()
+    }
+
+    func testPasswordEnteredAfterAReadReplacesTheRetainedReader() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("mixed.zip")
+        let plain = Self.data(0), secret = Self.data(1)
+        try plain.write(to: directory.url.appendingPathComponent("plain.bin"))
+        try secret.write(to: directory.url.appendingPathComponent("secret.bin"))
+        try directory.run(ExternalTool.zip, ["-q", archive.path, "plain.bin"])
+        try directory.run(ExternalTool.zip, ["-q", "-P", "secret", archive.path, "secret.bin"])
+        let subject = try Subject(archive, in: directory)
+        subject.session.setPasswordPrompt(PasswordPrompts.fixed("secret"))
+        for (name, data) in [("plain.bin", plain), ("secret.bin", secret), ("plain.bin", plain), ("secret.bin", secret)] {
+            let outcome = await subject.materialized(try await subject.payload(name))
+            XCTAssertEqual(outcome, .bytes(data), name)
+        }
+        XCTAssertEqual(subject.serials, [1, 2, 2, 2])
+        await subject.close()
+    }
+
+    /// 項目を一つ読み、使った書庫の source を弱参照で返す。session は別の source に替えるので、残るのは reader からの参照だけになる。
+    @MainActor private func readEntry(of subject: Subject, from archive: URL) async throws -> () -> TrackedSource? {
+        let source = try TrackedSource(archive)
+        await subject.session.setPromiseSourceForTesting(source)
+        let payloads = await subject.payloads(), outcome = await subject.materialized(try XCTUnwrap(payloads.first))
+        guard case .bytes = outcome else { XCTFail("\(outcome)"); return { nil } }
+        XCTAssertGreaterThan(source.bytesRead, 0)
+        await subject.session.setPromiseSourceForTesting(try TrackedSource(archive))
+        return { [weak source] in source }
+    }
+
+    @MainActor func testClosingReleasesTheRetainedReaders() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("closed.zip")
+        let items = (0..<2).map { (name: "item\($0).bin", data: Self.data($0, count: 400_000 + $0)) }
+        try Self.write(items, to: archive, format: .zip)
+        let subject = try Subject(archive, in: directory), source = try await readEntry(of: subject, from: archive)
+        XCTAssertNotNil(source())
+        await subject.materializer.close()
+        try await waitUntil("close() で reader を手放すこと") { source() == nil }
+        let payload = try await subject.payload("item1.bin"), outcome = await subject.materialized(payload)
+        XCTAssertEqual(outcome, .failed(String(describing: CancellationError())))
+        await subject.session.close()
+    }
+
+    /// 読み取りの途中で閉じても、終わった読み取りの reader を残さない。
+    @MainActor func testReadFinishingAfterCloseDoesNotRetainItsReader() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("closing.zip")
+        let items = (0..<2).map { (name: "item\($0).bin", data: Self.data($0, count: 400_000 + $0)) }
+        try Self.write(items, to: archive, format: .zip)
+        let subject = try Subject(archive, in: directory), source = try await readEntry(of: subject, from: archive)
+        let payload = try await subject.payload("item1.bin"), gate = ScenarioGate(), materializer = subject.materializer
+        defer { gate.release() }
+        let task = Task { _ = try? await materializer.materialize(payload, progress: Progress(), didWrite: { _ in gate.pauseOnce() }) }
+        try await waitUntil { gate.isEntered }
+        await materializer.close()
+        XCTAssertNotNil(source())
+        gate.release()
+        await task.value
+        let idle = await materializer.idleReaderCount
+        XCTAssertEqual(idle, 0)
+        try await waitUntil("閉じた後に終わった読み取りも reader を手放すこと") { source() == nil }
+        await subject.session.close()
+    }
+
+    @MainActor func testRetainedReadersAreReleasedAfterTheIdleInterval() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("idle.7z")
+        let items = (0..<2).map { (name: "item\($0).bin", data: Self.data($0, count: 400_000 + $0)) }
+        try Self.write(items, to: archive, format: .sevenZip, options: .init(sevenZipSolid: .on()))
+        let subject = try Subject(archive, in: directory, readerIdleInterval: .milliseconds(50))
+        let source = try await readEntry(of: subject, from: archive)
+        try await waitUntil("使わない reader を手放すこと") { source() == nil }
+        let outcome = await subject.materialized(try await subject.payload("item1.bin"))
+        XCTAssertEqual(outcome, .bytes(items[1].data))
+        XCTAssertEqual(subject.openCount, 2)
         await subject.close()
     }
 }
