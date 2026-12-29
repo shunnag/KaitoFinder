@@ -9,10 +9,12 @@ import XCTest
 /// 一回の drag の promise をすべて書き終えるまでの時間と、その間の process の thread 数・メモリの最大値を測る。
 /// KAITOFINDER_PERFORMANCE_PROBES=1 に加えて KAITOFINDER_PROBE_PROMISE_SHAPES を渡したときだけ動く。
 /// - KAITOFINDER_PROBE_PROMISE_SHAPES: カンマ区切りの形。files は独立した file を一行ずつ、folders は大きいフォルダを数行、
-///   mixed は大きいフォルダ一つと小さい file 一つを、一度に drag する
+///   mixed は大きいフォルダ一つと小さい file 一つを、behind は小さい file の行と、書庫でその後ろにある大きいフォルダ一つを、
+///   一度に drag する
 /// - KAITOFINDER_PROBE_PROMISE_FILES: files の行の数（既定 2000）
 /// - KAITOFINDER_PROBE_PROMISE_FOLDERS: folders の行の数（既定 4）
 /// - KAITOFINDER_PROBE_PROMISE_FOLDER_FILES: フォルダごとの file の数（既定 5000）
+/// - KAITOFINDER_PROBE_PROMISE_SMALL_ROWS: behind の小さい file の行の数（既定は自動の並列数の 2 倍）
 /// - KAITOFINDER_PROBE_PROMISE_BYTES: 一つの file の byte 数（既定 16384）。カンマで複数渡せる
 /// - KAITOFINDER_PROBE_ITERATIONS: 繰り返す回数（既定 5）。先頭に暖機の 1 回（iteration 0）を足す
 ///
@@ -20,13 +22,14 @@ import XCTest
 /// 開始前の値を引かない。変更前の tree へ単独で複写して比べるため、どちらの tree にもある API だけを使い、環境変数は
 /// TestEnvironment の enum ではなく文字列で読む。
 nonisolated final class PromiseDragProbeTests: XCTestCase {
-    private enum Shape: String { case files, folders, mixed }
+    private enum Shape: String { case files, folders, mixed, behind }
 
     private struct Configuration {
         let shapes: [Shape]
         let files: Int
         let folders: Int
         let folderFiles: Int
+        let smallRows: Int
         let bytes: [Int]
         let iterations: Int
 
@@ -47,6 +50,8 @@ nonisolated final class PromiseDragProbeTests: XCTestCase {
             files = try integers("KAITOFINDER_PROBE_PROMISE_FILES", default: 2_000)[0]
             folders = try integers("KAITOFINDER_PROBE_PROMISE_FOLDERS", default: 4)[0]
             folderFiles = try integers("KAITOFINDER_PROBE_PROMISE_FOLDER_FILES", default: 5_000)[0]
+            smallRows = try integers("KAITOFINDER_PROBE_PROMISE_SMALL_ROWS",
+                                     default: 2 * ArchiveHardware.current.automaticCompressionThreads())[0]
             bytes = try integers("KAITOFINDER_PROBE_PROMISE_BYTES", default: 16_384)
             iterations = try integers("KAITOFINDER_PROBE_ITERATIONS", default: 5)[0]
         }
@@ -55,12 +60,13 @@ nonisolated final class PromiseDragProbeTests: XCTestCase {
             NSError(domain: "PromiseDragProbeTests", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         }
 
-        /// 行の名前と、その行に入る file の数。file そのものの行は 0。
+        /// 行の名前と、その行に入る file の数。file そのものの行は 0。書庫にもこの順番で入れる。
         func rows(_ shape: Shape) -> [(name: String, files: Int)] {
             switch shape {
             case .files: (0..<files).map { (String(format: "item-%06d.bin", $0), 0) }
             case .folders: (0..<folders).map { ("folder\($0)", folderFiles) }
             case .mixed: [("folder", folderFiles), ("readme.txt", 0)]
+            case .behind: (0..<smallRows).map { (name: String(format: "item-%06d.bin", $0), files: 0) } + [(name: "folder", files: folderFiles)]
             }
         }
     }
