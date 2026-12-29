@@ -323,7 +323,7 @@ import Synchronization
         let response = try await request()
         try checkPasswordRequest(session, generation: expectedGeneration)
         // 閉じた session は、正しい候補でも callback を据える前に拒否しなければならない。
-        _ = try await session.extractionReader()
+        try await session.requireOpen()
         try checkPasswordRequest(session, generation: expectedGeneration)
         session.setPasswordAcceptance(nil)
         if response.remember {

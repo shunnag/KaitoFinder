@@ -164,9 +164,9 @@ actor ArchiveSession {
         guard try Self.currentIdentity(url: url, layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
     }
 
-    func extractionReader() throws -> sending ArchiveReader {
-        let reader = try requireCurrentReader()
-        return try reader.reopenForFinder()
+    /// 閉じておらず、開いた書庫がそのまま読めることだけを確かめる。reader は複製しない。
+    func requireOpen() throws {
+        _ = try requireCurrentReader()
     }
 
     func extractionSnapshot(entries: [ArchiveEntry]? = nil, progress: Progress? = nil) async throws -> sending (reader: ArchiveReader, quarantine: Data?) {
@@ -1196,8 +1196,13 @@ nonisolated extension ArchiveSession {
 }
 
 #if DEBUG
-/// 試験から単独の編集と一覧の取得を行う入口。
+/// 試験から単独の編集と、一覧・reader の取得を行う入口。
 extension ArchiveSession {
+    func extractionReader() throws -> sending ArchiveReader {
+        let reader = try requireCurrentReader()
+        return try reader.reopenForFinder()
+    }
+
     func remove(_ selections: [ArchiveEditSelection], progress: Progress,
                 willPublish: (@Sendable () throws -> Void)? = nil) throws -> ArchiveEditResult {
         try edit(removing: selections, progress: progress, willPublish: willPublish)

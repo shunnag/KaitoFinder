@@ -167,6 +167,24 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
         }
     }
 
+    /// 確認だけの門は、読み出しの門と同じ理由で断る。
+    func testRequireOpenRefusesLikeTheReadingGate() async throws {
+        let directory = try ArchiveTestDirectory(), url = try archive(directory.url, format: .zip)
+        let changed = try ArchiveSession(url: url), closed = try ArchiveSession(url: url)
+        await closed.close()
+        try await changed.requireOpen()
+        do { try await closed.requireOpen(); XCTFail("closed") } catch { XCTAssertTrue(error is CancellationError) }
+        try FileManager.default.removeItem(at: url)
+        try Data("replaced".utf8).write(to: url)
+        do { try await changed.requireOpen(); XCTFail("changed") } catch { XCTAssertEqual(error as? ArchiveEditError, .archiveChanged) }
+        do { try await changed.reloadAfterMutation(); XCTFail("unreadable") } catch { }
+        do { try await changed.requireOpen(); XCTFail("invalidated") } catch {
+            guard case ExtractionFailure.refused(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(message, String(localized: "変更後のアーカイブを読み直せませんでした。"))
+        }
+        await changed.close()
+    }
+
     // MARK: - パスワードの変更と保存
 
     private final class PublicationTrace: Sendable {
