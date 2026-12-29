@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -31,7 +32,13 @@ nonisolated final class VolumePublishTestDisk: Sendable {
         image = base.appendingPathComponent("volume.dmg")
         mountLocation = Mutex(base.appendingPathComponent("mount"))
         self.fileSystem = fileSystem
-        try command(["create", "-size", size, "-fs", fileSystem, "-volname", "KFPUBLISH", image.path])
+        let create = ["create", "-size", size, "-fs", fileSystem, "-volname", "KFPUBLISH", image.path]
+        // 直前に解放された device の番号を使い回すと、newfs_* が /dev/rdisk を開いたまま進まず、create が終わらないことがある。
+        // 一度だけ作り直す。
+        if try !finishes(create) {
+            try? FileManager.default.removeItem(at: image)
+            try command(create)
+        }
         try attach()
         do {
             if fileSystem == "APFS" || fileSystem == "HFS+" {
@@ -43,19 +50,66 @@ nonisolated final class VolumePublishTestDisk: Sendable {
             }
         } catch { try? detach(); throw error }
     }
+    /// hdiutil の一回の実行を待つ上限。
+    private static let timeLimit = DispatchTimeInterval.seconds(60)
     private func command(_ arguments: [String]) throws {
-        let process = Process(), output = Pipe()
+        guard try finishes(arguments) else { throw XCTSkip("hdiutil \(arguments.first ?? "") が終わらないので止めました") }
+    }
+    /// hdiutil を実行する。`timeLimit` までに終わらなければ、止めて false を返す。
+    private func finishes(_ arguments: [String]) throws -> Bool {
+        let process = Process(), finished = DispatchSemaphore(value: 0)
+        // 出力は file で受ける。pipe を読みながらでは、終わるまで main run loop を回せない。
+        let log = directory.url.appendingPathComponent("hdiutil.log")
+        try Data().write(to: log)
+        let output = try FileHandle(forWritingTo: log)
+        defer { try? output.close() }
         process.executableURL = URL(fileURLWithPath: ExternalTool.hdiutil)
         process.arguments = arguments
         process.standardOutput = output; process.standardError = output
+        // deinit からも呼ばれるので、self を捕まえない。
+        process.terminationHandler = { _ in finished.signal() }
         let started = ContinuousClock.now
         defer { reportDuration(of: arguments.first ?? "", since: started) }
         do { try process.run() } catch { throw XCTSkip("hdiutil を起動できません: \(error)") }
-        let bytes = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw XCTSkip("hdiutil \(arguments.first ?? "") を実行できません: \(String(decoding: bytes, as: UTF8.self))")
+        guard Self.wait(for: finished, answeringUnmountApproval: arguments.first == "detach") else {
+            Self.stop(process, finished)
+            return false
         }
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+            throw XCTSkip("hdiutil \(arguments.first ?? "") を実行できません: \(message)")
+        }
+        return true
+    }
+    /// 終わらない hdiutil と、その子孫（diskimages-helper・newfs_*）だけを止める。newfs_* は別の process group で動き、
+    /// diskimages-helper は SIGTERM を無視するので、親がいるうちに親子関係でたどって SIGKILL を送る。
+    private static func stop(_ process: Process, _ finished: DispatchSemaphore) {
+        guard process.isRunning else { return }
+        for pid in descendants(of: process.processIdentifier) + [process.processIdentifier] { kill(pid, SIGKILL) }
+        _ = finished.wait(timeout: .now() + .seconds(5))
+    }
+    private static func descendants(of pid: pid_t) -> [pid_t] {
+        var children = [pid_t](repeating: 0, count: 64)
+        proc_listchildpids(pid, &children, Int32(MemoryLayout<pid_t>.stride * children.count))
+        return children.filter { $0 > 0 }.flatMap { descendants(of: $0) + [$0] }
+    }
+    /// hdiutil の終了を `timeLimit` まで待ち、終わったかを返す。`answersApproval` なら、main thread で待つ間は main run loop を回す。
+    ///
+    /// main thread を止めて待つと、diskarbitrationd が unmount の承認への返事を待ち、detach のたびに 10 秒かかる（実測）。
+    /// main run loop を回せば待たされない。AppDelegate が NSWorkspace の通知を観測するので、AppKit が main run loop に
+    /// DiskArbitration の session を持つためと考えられる。それ以外の thread で待つ間は、main run loop が自分で答える。
+    ///
+    /// session の source は common mode にある。回すのは eventTracking にして、default mode だけの timer や要求は進めない。
+    /// main queue に溜まった仕事は、同期のテストでは進む。main actor の async なテストでは、main queue の仕事の中で待つので進まない。
+    private static func wait(for finished: DispatchSemaphore, answeringUnmountApproval answersApproval: Bool) -> Bool {
+        let deadline = DispatchTime.now() + timeLimit
+        guard answersApproval, Thread.isMainThread else { return finished.wait(timeout: deadline) == .success }
+        let mode = CFRunLoopMode(rawValue: RunLoop.Mode.eventTracking.rawValue as CFString)
+        while finished.wait(timeout: .now() + .milliseconds(5)) == .timedOut {
+            guard DispatchTime.now() < deadline else { return false }
+            CFRunLoopRunInMode(mode, 0.02, true)
+        }
+        return true
     }
     /// KAITOFINDER_PROBE_DISK=1 のとき、hdiutil の呼び出しごとに（失敗しても）
     /// `PROBE-DISK create|attach|detach <ファイルシステム> <ミリ秒>` を 1 行出す。ファイルシステムの名前は空白を含みうる。
