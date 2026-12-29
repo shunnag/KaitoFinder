@@ -93,14 +93,14 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         }
     }
 
-    /// 項目の内容。長さも内容も項目ごとに違い、一割ほど縮む。5 番目は空。
-    private static func data(_ index: Int, count: Int? = nil) -> Data {
+    /// 項目の内容。長さも内容も項目ごとに違い、一割ほど縮む（mask が 0xff なら縮まない）。5 番目は空。
+    private static func data(_ index: Int, count: Int? = nil, mask: UInt8 = 0x7f) -> Data {
         var state = UInt32(truncatingIfNeeded: index &+ 1) &* 2_654_435_761 | 1
         return Data((0..<(count ?? (index == 5 ? 0 : 3_001 * (index % 7 + 1)))).map { _ in
             state ^= state << 13
             state ^= state >> 17
             state ^= state << 5
-            return UInt8(truncatingIfNeeded: state) & 0x7f
+            return UInt8(truncatingIfNeeded: state) & mask
         })
     }
 
@@ -591,6 +591,61 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         let outcome = await subject.materialized(try await subject.payload("item1.bin"))
         XCTAssertEqual(outcome, .bytes(items[1].data))
         XCTAssertEqual(subject.openCount, 2)
+        await subject.close()
+    }
+
+    // MARK: - solid folder の途中からの復号
+
+    /// LZMA2 が 1 MiB ごとに復号を始め直せる solid の 7z。
+    private static func writeResettingArchive(_ items: [(name: String, data: Data)], to archive: URL, in directory: ArchiveTestDirectory) throws {
+        let files = directory.url.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: false)
+        for item in items { try item.data.write(to: files.appendingPathComponent(item.name)) }
+        try ArchiveTestDirectory.run(ExternalTool.sevenZip, ["a", "-bso0", "-ms=on", "-m0=lzma2:d=1m:c=1m", "-mmt=4", archive.path]
+            + items.map(\.name), in: files)
+    }
+
+    /// 復号を始め直せる最後の位置より後ろの項目へ移るときは、間の項目を復号しない。間の項目が壊れていても、読む項目は失敗しない。
+    func testMovingToTheLastRestartPointSkipsTheDamagedEntryBetween() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("reset.7z")
+        let items = (0..<8).map { (name: "item\($0).bin", data: Self.data($0, count: 1 << 20)) }
+        try Self.writeResettingArchive(items, to: archive, in: directory)
+        var bytes = try Data(contentsOf: archive)
+        // 3 番目の項目の中央。項目の大きさは同じなので、書庫の中でもほぼ等間隔に並ぶ。
+        bytes[bytes.count / 16 * 5] ^= 0xff
+        try bytes.write(to: archive)
+        let subject = try Subject(archive, in: directory), payloads = await subject.payloads()
+        XCTAssertEqual(payloads.map(\.path), items.map(\.name))
+        for index in [0, 7] {
+            let outcome = await subject.materialized(payloads[index])
+            XCTAssertEqual(outcome, .bytes(items[index].data), "\(index)")
+        }
+        XCTAssertEqual(subject.openCount, 1)
+        // 先頭から順に復号する展開では、壊れた項目の後ろも読めない。壊れた項目そのものは、どちらでも読めない。
+        guard case .failed = try await subject.fresh(payloads[7]) else { return XCTFail("途中の破損を見逃している") }
+        let damaged = await subject.materialized(payloads[2]), reference = try await subject.fresh(payloads[2])
+        guard case .failed = damaged else { return XCTFail("破損した項目を公開しない") }
+        XCTAssertEqual(damaged, reference)
+        await subject.close()
+    }
+
+    /// 残した reader で最後の項目へ移ったときも、項目自身の CRC の不一致を見逃さない。間を省いたかどうかは、ここでは確かめていない。
+    func testDamagedLastEntryFailsAfterReadingTheFirst() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("checksum.7z")
+        // 縮まない内容は LZMA2 の無圧縮の塊になり、一 byte の違いは CRC だけが見つける。
+        let items = (0..<8).map { (name: "item\($0).bin", data: Self.data($0, count: 1 << 20, mask: 0xff)) }
+        try Self.writeResettingArchive(items, to: archive, in: directory)
+        var bytes = try Data(contentsOf: archive)
+        let part = items[7].data[500_000..<500_064]
+        bytes[try XCTUnwrap(bytes.range(of: part)).lowerBound] ^= 0xff
+        try bytes.write(to: archive)
+        let subject = try Subject(archive, in: directory), payloads = await subject.payloads()
+        let first = await subject.materialized(payloads[0]), damaged = await subject.materialized(payloads[7])
+        let reference = try await subject.fresh(payloads[7]), last = await subject.materialized(payloads[6])
+        XCTAssertEqual(first, .bytes(items[0].data))
+        XCTAssertEqual(damaged, reference)
+        guard case .failed = damaged else { return XCTFail("CRC の不一致を見逃さない") }
+        XCTAssertEqual(last, .bytes(items[6].data))
         await subject.close()
     }
 }

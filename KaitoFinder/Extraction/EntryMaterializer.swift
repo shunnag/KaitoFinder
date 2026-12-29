@@ -166,7 +166,8 @@ actor EntryMaterializer {
         progress.beginFileCopy(to: url)
         let result = try reader.archive.withLock { archive in
             try ExtractionService.extractResolved(selection.entries, reader: archive, to: url, progress: progress, promisedItem: payload,
-                request: .init(quarantine: quarantine, readOnly: true, didWrite: didWrite), environment: .init(session: session))
+                request: .init(quarantine: quarantine, readOnly: true, didWrite: didWrite), environment: .init(session: session),
+                seeksToEntry: true)
         }
         return (result, reader)
     }
