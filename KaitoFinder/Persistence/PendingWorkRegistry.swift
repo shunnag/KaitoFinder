@@ -45,6 +45,7 @@ nonisolated final class PendingWorkRegistry: Sendable {
     /// 台帳への記録、mkdir、同一性の記録の順に行い、台帳は段階ごとに書く。どこで終了しても、次回起動時の `sweep` が回収できる。
     /// `onRegistrationFailure` は使う側で違う。取り込みと新規作成の作業コピーは作り直せるので、台帳に書けなくても `.log` で
     /// 知らせるだけにして続ける。退避は利用者の入力を持ち、台帳になければ次回起動時に見つけられないので、`.throw` で失敗させる。
+    /// 同一性を記録できないときも同じ方針に従う。mkdir の失敗は、どちらの方針でも投げる。
     func makeWorkDirectory(named prefix: String, beside archive: URL,
                            onRegistrationFailure policy: RegistrationFailurePolicy) throws -> WorkDirectory {
         let work = WorkDirectory(url: archive.deletingLastPathComponent()
