@@ -20,6 +20,10 @@ import XCTest
 ///
 /// 出力は PROBE-MATERIALIZE の行。session と EntryMaterializer は毎回作り直し、書庫を開く時間と、書き出したコピーの確認と
 /// 後片付けの時間は含めない。footprint_mib は読み終えて閉じる前の process の値で、残っている reader と復号の状態を含む。
+///
+/// さらに KAITOFINDER_PROBE_MATERIALIZE_EXTRACT=1 を渡すと、先頭の項目をプレビューした 1 秒後に書庫のすべてを展開する時間も測り、
+/// PROBE-MATERIALIZE-EXTRACT の行に出す。retained は文書を開いたまま、released は EntryMaterializer を閉じてから展開を始める。
+/// 残っている reader が復号のメモリの予約を持ち続けて展開を遅くすれば、二つの差に出る。
 nonisolated final class MaterializationProbeTests: XCTestCase {
     private enum Shape: String { case zip, solid7z, reset7z, iso, sit }
     private enum Order: String, CaseIterable {
@@ -77,6 +81,11 @@ nonisolated final class MaterializationProbeTests: XCTestCase {
         getrusage(RUSAGE_SELF, &usage)
         return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1_000
             + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000
+    }
+
+    private static func milliseconds(since start: ContinuousClock.Instant) -> Double {
+        let duration = start.duration(to: .now).components
+        return Double(duration.seconds) * 1_000 + Double(duration.attoseconds) / 1e15
     }
 
     private static func footprint() -> Double {
@@ -195,8 +204,7 @@ nonisolated final class MaterializationProbeTests: XCTestCase {
         let start = ContinuousClock.now, cpu = processorTime()
         var copies: [URL] = []
         for payload in payloads { copies.append(try await materializer.materialize(payload, progress: Progress())) }
-        let duration = start.duration(to: .now), used = processorTime() - cpu, memory = footprint()
-        let wall = Double(duration.components.seconds) * 1_000 + Double(duration.components.attoseconds) / 1e15
+        let wall = milliseconds(since: start), used = processorTime() - cpu, memory = footprint()
         for (payload, copy) in zip(payloads, copies) {
             let digits = payload.path.filter(\.isNumber)
             XCTAssertEqual(try Data(contentsOf: copy), data(Int(digits) ?? -1, count: configuration.bytes), payload.path)
@@ -207,6 +215,57 @@ nonisolated final class MaterializationProbeTests: XCTestCase {
                String(format: "%.3f", locale: locale, used), String(materializer.readerOpenCount.withLock { $0 }),
                String(format: "%.1f", locale: locale, memory)].joined(separator: "\t"))
         fflush(stdout)
+        await materializer.close()
+        await session.close()
+    }
+
+    @MainActor func testExtractionAfterAPreviewWhenEnabled() async throws {
+        let configuration = try Configuration()
+        guard ProcessInfo.processInfo.environment["KAITOFINDER_PROBE_MATERIALIZE_EXTRACT"] == "1" else {
+            throw XCTSkip("Set KAITOFINDER_PROBE_MATERIALIZE_EXTRACT=1 to run this probe")
+        }
+        print("PROBE-MATERIALIZE-EXTRACT-HEADER\tversion\tshape\treader\titeration\tentries\tbytes\twall_ms\tcpu_ms")
+        for shape in configuration.shapes {
+            let directory = try ArchiveTestDirectory()
+            let archive = try await Self.makeArchive(shape, configuration: configuration, in: directory)
+            for iteration in 0...configuration.iterations {
+                for retains in [true, false] {
+                    try await Self.measureExtraction(shape, retainsReader: retains, iteration: iteration, configuration: configuration,
+                                                     archive: archive, in: directory)
+                }
+            }
+        }
+    }
+
+    @concurrent private static func measureExtraction(_ shape: Shape, retainsReader: Bool, iteration: Int, configuration: Configuration,
+                                                      archive: URL, in directory: ArchiveTestDirectory) async throws {
+        let session = try ArchiveSession(url: archive), snapshot = await session.snapshot()
+        let materializer = EntryMaterializer(session: session,
+            temporaryDirectory: .init(root: directory.url.appendingPathComponent("preview", isDirectory: true)))
+        let entries = snapshot.entries.filter { $0.kind == .file }.sorted { $0.index < $1.index }
+        let first = try XCTUnwrap(entries.first)
+        _ = try await materializer.materialize(ArchiveEntryPayload(archiveURL: session.sourceURL, generation: snapshot.generation,
+            entryIndex: first.index, path: first.name, isDirectory: false), progress: Progress())
+        if !retainsReader { await materializer.close() }
+        // 手放した reader の予約は、始まっていた先読みの復号が止まるまで返らない。その待ちを二つの差に混ぜない。
+        try await Task.sleep(for: .seconds(1))
+        let output = directory.url.appendingPathComponent("extracted", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+        let start = ContinuousClock.now, cpu = processorTime()
+        let result = try await ExtractionService.extract(ExtractionSelection(entries: entries), from: session, to: output)
+        let wall = milliseconds(since: start), used = processorTime() - cpu
+        try ArchiveCopyOut.check(result)
+        XCTAssertEqual(result.written.count, configuration.entries)
+        for index in [0, configuration.entries - 1] {
+            let copy = try Data(contentsOf: output.appendingPathComponent(entries[index].name))
+            XCTAssertEqual(copy, data(Int(entries[index].name.filter(\.isNumber)) ?? -1, count: configuration.bytes), entries[index].name)
+        }
+        let locale = Locale(identifier: "en_US_POSIX")
+        print(["PROBE-MATERIALIZE-EXTRACT", "1", shape.rawValue, retainsReader ? "retained" : "released", String(iteration),
+               String(configuration.entries), String(configuration.bytes), String(format: "%.3f", locale: locale, wall),
+               String(format: "%.3f", locale: locale, used)].joined(separator: "\t"))
+        fflush(stdout)
+        try FileManager.default.removeItem(at: output)
         await materializer.close()
         await session.close()
     }
