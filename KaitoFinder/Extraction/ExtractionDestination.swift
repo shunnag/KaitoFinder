@@ -8,11 +8,13 @@ import KaitoKit
 nonisolated final class ExtractionDestination {
     private let root: URL
     private let descriptor: Int32
-    private var quarantine: Data?
+    private let quarantine: Data?
     private let permissionMask: mode_t
     private let budget: ExtractionOutputBudget
     private let readOnly: Bool
     private let nameSyntax: ExtractionPath.NameSyntax
+    /// 書いた file の inode を覚えるか。`hardlink` の target の照合だけが使う。
+    private let recordsIdentities: Bool
     private let didWrite: (@Sendable (Int) -> Void)?
     private(set) var createdDirectories: [URL] = []
     private var createdDirectoryPaths = Set<String>()
@@ -23,9 +25,10 @@ nonisolated final class ExtractionDestination {
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
 
     init(url: URL, quarantine: Data?, readOnly: Bool = false, nameSyntax: ExtractionPath.NameSyntax = .portable,
-         budget: ExtractionOutputBudget = .init(archiveLimit: FinderArchiveLimits.total),
+         budget: ExtractionOutputBudget = .init(archiveLimit: FinderArchiveLimits.total), recordsIdentities: Bool = true,
          didWrite: (@Sendable (Int) -> Void)? = nil) throws {
         self.budget = budget
+        self.recordsIdentities = recordsIdentities
         self.readOnly = readOnly
         self.nameSyntax = nameSyntax
         self.didWrite = didWrite
@@ -110,15 +113,12 @@ nonisolated final class ExtractionDestination {
         root.appendingPathComponent(components.joined(separator: "/"))
     }
 
-    // 混在する投影では、基底は書庫の印、退避物は自身の印を使う。
-    func useQuarantine(_ value: Data?) { quarantine = value }
-
     func validate(_ components: [String]) throws {
-        let candidate = url(components)
+        let candidate = url(components), path = candidate.path
         // containment検査のENOENT以外の失敗を「外側のパス」と誤報しない。
         // どの親も作る前に、終端NULを含むPATH_MAXと各成分のNAME_MAXを確認する。
         guard components.allSatisfy({ $0.utf8.count <= Int(NAME_MAX) }),
-              candidate.path.utf8.count < Int(PATH_MAX) else {
+              path.utf8.count < Int(PATH_MAX) else {
             throw ExtractionFailure.system(ENAMETOOLONG)
         }
         guard !components.isEmpty,
@@ -140,7 +140,7 @@ nonisolated final class ExtractionDestination {
             cachedValidatedParent = parent
         }
         var info = stat()
-        let exists = lstat(candidate.path, &info) == 0
+        let exists = lstat(path, &info) == 0
         // 既存 symlink の葉と、ENOENT 以外の検査失敗は従来と同じ理由で拒否する。
         guard exists ? ExtractionPath.isInside(candidate, root: root) : errno == ENOENT else {
             throw ExtractionFailure.refused(String(localized: "出力先の外へ解決されるパスです。"))
@@ -285,7 +285,7 @@ nonisolated final class ExtractionDestination {
         try checkCancellation()
         var info = stat()
         guard fstat(file, &info) == 0 else { throw ExtractionFailure.system(errno) }
-        identities[components.joined(separator: "/")] = (info.st_dev, info.st_ino)
+        if recordsIdentities { identities[components.joined(separator: "/")] = (info.st_dev, info.st_ino) }
         complete = true
         return ExtractionResult.WrittenItem.Identity(info)
     }

@@ -23,6 +23,9 @@ extension ArchiveDocument {
         func importOptions() -> ArchiveImportPlan.Options {
             snapshot.withLock { $0 }.value.withLock { $0.importOptions }
         }
+        func executionPolicy() -> ArchiveExecutionPolicy {
+            snapshot.withLock { $0 }.value.withLock { ArchiveExecutionPolicy(preferences: $0) }
+        }
     }
 
     // MARK: - 先に開いた書庫

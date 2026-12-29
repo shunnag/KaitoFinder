@@ -53,13 +53,13 @@ nonisolated final class ParallelExtraction: Sendable {
         let resources: Mutex<Resources>
         let position: Position
 
-        init(reader: sending ArchiveReader, destination: URL, quarantine: Data?, readOnly: Bool, nameSyntax: ExtractionPath.NameSyntax,
-             budget: ExtractionOutputBudget, counter: ExtractionProgress, didWrite: (@Sendable (Int) -> Void)?) throws {
+        init(reader: sending ArchiveReader, destination: URL, request: ExtractionRequest,
+             budget: ExtractionOutputBudget, counter: ExtractionProgress) throws {
             let position = Position()
             self.position = position
-            let output = try ExtractionDestination(url: destination, quarantine: quarantine, readOnly: readOnly, nameSyntax: nameSyntax, budget: budget) { count in
-                counter.wrote(count, at: position.value.withLock { $0 })
-                didWrite?(count)
+            // hard link を含む選択は、並列に展開しない（workerCount）。
+            let output = try ExtractionDestination(url: destination, request: request, budget: budget, recordsIdentities: false, counter: counter) {
+                position.value.withLock { $0 }
             }
             resources = Mutex(Resources(reader: reader, output: output))
         }
@@ -69,14 +69,13 @@ nonisolated final class ParallelExtraction: Sendable {
     private let counter: ExtractionProgress
     private let didProcess: (@Sendable (Int) -> Void)?
 
-    init(reader: ArchiveReader, destination: URL, quarantine: Data?, readOnly: Bool, nameSyntax: ExtractionPath.NameSyntax, count: Int,
-         budget: ExtractionOutputBudget, counter: ExtractionProgress, didWrite: (@Sendable (Int) -> Void)?,
-         didProcess: (@Sendable (Int) -> Void)?) throws {
+    init(reader: ArchiveReader, destination: URL, count: Int, request: ExtractionRequest,
+         budget: ExtractionOutputBudget, counter: ExtractionProgress) throws {
         self.counter = counter
-        self.didProcess = didProcess
+        didProcess = request.didProcess
         workers = try (0..<count).map { _ in
-            try Worker(reader: reader.reopenForFinder(workers: count), destination: destination, quarantine: quarantine,
-                       readOnly: readOnly, nameSyntax: nameSyntax, budget: budget, counter: counter, didWrite: didWrite)
+            try Worker(reader: reader.reopenForFinder(workers: count), destination: destination, request: request,
+                       budget: budget, counter: counter)
         }
     }
 

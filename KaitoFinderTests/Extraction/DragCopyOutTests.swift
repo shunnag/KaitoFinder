@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+@testable import GyoshukuKit
 import KaitoKit
 import Synchronization
 import UniformTypeIdentifiers
@@ -45,6 +46,25 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         }
         func writeZIP(_ entries: [(String, String)]) throws {
             try run(Self.zipScript(entries))
+        }
+        /// `folder0/0` から始まる、並列展開の下限（64 file・8 MiB）を超えられるフォルダを並べる。本文は通し番号の byte の繰り返し。
+        func writeLargeFolders(_ folders: Int, files: Int, size: Int) throws {
+            try run("""
+            with zipfile.ZipFile(p, 'w') as z:
+                for folder in range(\(folders)):
+                    for i in range(\(files)):
+                        z.writestr(f'folder{folder}/{i}', bytes([(folder * \(files) + i) & 0xff]) * \(size))
+            """)
+        }
+        /// 小さい file `file0` からの `count` 個と、`writeLargeFolders` と同じ大きさのフォルダを並べる。
+        func writeFiles(_ count: Int, besideLargeFolders folders: Int, filesFirst: Bool) throws {
+            let small = "for i in range(\(count)): z.writestr(f'file{i}', 'small')"
+            let large = "for i in range(\(folders * 72)): z.writestr(f'folder{i // 72}/{i % 72}', bytes(131072))"
+            try run("""
+            with zipfile.ZipFile(p, 'w') as z:
+                \(filesFirst ? small : large)
+                \(filesFirst ? large : small)
+            """)
         }
         // 置換で新しい inode を作り、旧 reader の reopen との差を検査する。
         private static func zipScript(_ entries: [(String, String)]) -> String {
@@ -221,8 +241,12 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         await session.close()
     }
 
-    @MainActor func testNonSolidPromisesRunFourIndependentRowsAtATime() async throws {
-        let fixture = try Fixture(), count = 20
+    /// drag のすべての行が分け合う thread の数。実装の計数器とは別に、今の機械の自動の並列数から求める。
+    private static var promiseThreads: Int { ArchiveHardware.current.automaticCompressionThreads() }
+
+    @MainActor func testNonSolidPromisesRunOneIndependentRowPerThreadAtATime() async throws {
+        let threads = Self.promiseThreads
+        let fixture = try Fixture(), count = threads + 16
         try fixture.writeZIP((0..<count).map { ("file-\($0).txt", "contents-\($0)") })
         let session = try ArchiveSession(url: fixture.archive), entries = await session.entries()
         XCTAssertTrue(entries.allSatisfy { $0.solidGroup < 0 })
@@ -234,6 +258,7 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         registry.began(sessionID: 43, promises: promises.map(\.id))
         let queue = try XCTUnwrap(promises.first?.provider.delegate as? ArchiveFilePromise).debugExtractionQueue
         let delegates = try promises.map { try XCTUnwrap($0.provider.delegate as? ArchiveFilePromise) }
+        queue.expectedRowCount.withLock { $0 = count }
         let completed = expectation(description: "Independent promises")
         completed.expectedFulfillmentCount = count
         let callbackCount = Mutex(0), callbacksFinished = AsyncGate()
@@ -247,8 +272,6 @@ nonisolated final class DragCopyOutTests: XCTestCase {
                 }
             }
         }
-        // 同期 gate が cooperative pool を止めても、CPU 数相当以上、最大 4 行が進めばよい。
-        let concurrency = min(4, ProcessInfo.processInfo.activeProcessorCount)
         func releaseAndDrain() async {
             for gate in gates { gate.release() }
             await fulfillment(of: [completed], timeout: 30)
@@ -258,24 +281,354 @@ nonisolated final class DragCopyOutTests: XCTestCase {
             await session.close()
         }
         do {
-            try await scenarioWait { gates.filter(\.isEntered).count >= concurrency }
-            let entered = gates.filter(\.isEntered).count
-            XCTAssertGreaterThanOrEqual(entered, concurrency)
-            XCTAssertLessThanOrEqual(entered, 4)
-            XCTAssertLessThanOrEqual(queue.activeCount.withLock { $0 }, 4)
-            XCTAssertLessThanOrEqual(queue.maximumActiveCount.withLock { $0 }, 4)
-            XCTAssertFalse(gates.dropFirst(4).contains { $0.isEntered })
+            try await scenarioWait { gates.filter(\.isEntered).count >= threads }
+            XCTAssertEqual(gates.filter(\.isEntered).count, threads)
+            XCTAssertLessThanOrEqual(queue.activeCount.withLock { $0 }, threads)
+            XCTAssertLessThanOrEqual(queue.maximumActiveCount.withLock { $0 }, threads)
+            XCTAssertFalse(gates.dropFirst(threads).contains { $0.isEntered })
         } catch {
             await releaseAndDrain()
             throw error
         }
         await releaseAndDrain()
-        XCTAssertLessThanOrEqual(queue.maximumActiveCount.withLock { $0 }, 4)
-        XCTAssertLessThanOrEqual(queue.readerReopenCount.withLock { $0 }, 4)
+        XCTAssertLessThanOrEqual(queue.maximumActiveCount.withLock { $0 }, threads)
+        XCTAssertLessThanOrEqual(queue.readerReopenCount.withLock { $0 }, threads)
         for entry in entries {
             XCTAssertEqual(try String(contentsOf: fixture.output.appendingPathComponent(entry.name), encoding: .utf8),
                            "contents-\(entry.index)")
         }
+    }
+
+    /// 一度に drag した行。失敗は行の path ごとに残す。
+    private final class Drag: Sendable {
+        let queue: ArchivePromiseExtractionQueue
+        let completed: XCTestExpectation
+        let failures = Mutex<[String: String]>([:])
+        init(queue: ArchivePromiseExtractionQueue, completed: XCTestExpectation) {
+            self.queue = queue
+            self.completed = completed
+        }
+    }
+
+    /// `rows` を一度に drag し、`output` へそれぞれの名前で書き出す。自動の並列数は `threads` に差し替える。
+    /// 書き出しは、すべての行が queue に届いてから始まる。`didWrite` には行の path を渡す。
+    @MainActor private func startDrag(_ rows: [(path: String, isDirectory: Bool)], from session: ArchiveSession, fixture: Fixture,
+                                      to output: URL, threads: Int, queue: ArchivePromiseExtractionQueue = .init(),
+                                      didWrite: (@Sendable (_ path: String) -> Void)? = nil) -> Drag {
+        let completed = expectation(description: "Promises")
+        completed.expectedFulfillmentCount = rows.count
+        let drag = Drag(queue: queue, completed: completed)
+        queue.expectedRowCount.withLock { $0 += rows.count }
+        WriterOptions.$testingAutomaticThreads.withValue({ _ in threads }) {
+            for row in rows {
+                let path = row.path
+                queue.enqueue(.init(payload: fixture.payload(path, session: session, directory: row.isDirectory), session: session,
+                    url: output.appendingPathComponent((path as NSString).lastPathComponent), progress: Progress(),
+                    didWrite: { _ in didWrite?(path) }, completion: { error in
+                        if let error { drag.failures.withLock { $0[path] = String(describing: error) } }
+                        drag.completed.fulfill()
+                    }))
+            }
+        }
+        return drag
+    }
+
+    /// `names` の順に、`filesPerGroup` 個ずつの solid group に分けた 7z。フォルダの中の file だけを大きくする。
+    @concurrent private static func writeSolidGroups(_ names: [String], filesPerGroup: Int, to url: URL) async throws {
+        let writer = try ArchiveWriter.create(url: url, format: .sevenZip, options: .init(sevenZipSolid: .on(filesPerBlock: filesPerGroup)))
+        for (index, name) in names.enumerated() {
+            let count = name.contains("/") ? 131_072 : 5
+            try writer.add(data: Data(repeating: UInt8(truncatingIfNeeded: index), count: count), as: name)
+        }
+        try writer.finish()
+    }
+
+    private struct Node: Equatable {
+        let mode: mode_t
+        let links: nlink_t
+        let data: Data?
+    }
+
+    private static func tree(_ root: URL) throws -> [String: Node] {
+        var result: [String: Node] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: root.path) {
+            let url = root.appendingPathComponent(path)
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { throw ExtractionFailure.system(errno) }
+            result[path] = Node(mode: info.st_mode, links: info.st_nlink, data: try info.isRegularFile ? Data(contentsOf: url) : nil)
+        }
+        return result
+    }
+
+    /// 大きいフォルダ・小さい行・失敗する行を混ぜて drag する。同時に書く thread の数を変えても、出力と行ごとの失敗は変わらない。
+    @MainActor func testEveryThreadCountGivesTheSameOutputAndRowFailures() async throws {
+        let zip = try Fixture(), size = 131_072
+        try zip.run("""
+        with zipfile.ZipFile(p, 'w') as z:
+            for i in range(72): z.writestr(f'big/{i}', bytes([i]) * \(size))
+            z.writestr('small/a', 'a')
+            z.writestr('small/deep/b', 'b')
+            for i in range(12): z.writestr(f'file{i}', str(i))
+            z.writestr('taken', 'new')
+            z.writestr('broken', 'checksum')
+            z.writestr('twice', '1')
+            z.writestr('twice', '2')
+        data = bytearray(open(p, 'rb').read())
+        data[data.index(b'checksum')] ^= 1
+        open(p, 'wb').write(data)
+        """)
+        var zipFiles = ["small/a": Data("a".utf8), "small/deep/b": Data("b".utf8), "taken": Data("untouched".utf8)]
+        for index in 0..<72 { zipFiles["big/\(index)"] = Data(repeating: UInt8(index), count: size) }
+        for index in 0..<12 { zipFiles["file\(index)"] = Data(String(index).utf8) }
+        var zipRows: [(path: String, isDirectory: Bool)] = [("big", true), ("small", true), ("absent", true)]
+        for index in 0..<12 { zipRows.append(("file\(index)", false)) }
+        for path in ["taken", "broken", "twice", "missing"] { zipRows.append((path, false)) }
+        // フォルダの中の hard link は同じ inode に、単独の hard link は失敗になる。
+        let tar = try Fixture(tar: true)
+        let tarFiles = ["folder/a.txt": Data("hello".utf8), "folder/deep/link": Data("hello".utf8), "outside": Data("out".utf8)]
+        let tarRows: [(path: String, isDirectory: Bool)] = [("outer/folder/", true), ("outside", false), ("outer/folder/deep/link", false)]
+        let scenarios: [(Fixture, [(path: String, isDirectory: Bool)], [String: Data], Set<String>)] = [
+            (zip, zipRows, zipFiles, ["taken", "broken", "twice", "missing", "absent"]),
+            (tar, tarRows, tarFiles, ["outer/folder/deep/link"])
+        ]
+        for (fixture, rows, files, failing) in scenarios {
+            var first: (tree: [String: Node], failures: [String: String])?
+            for (index, threads) in [1, 4, Self.promiseThreads].enumerated() {
+                let session = try ArchiveSession(url: fixture.archive), output = try fixture.scenario.folder("out-\(index)")
+                try Data("untouched".utf8).write(to: output.appendingPathComponent("taken"))
+                let drag = startDrag(rows, from: session, fixture: fixture, to: output, threads: threads)
+                await fulfillment(of: [drag.completed], timeout: 60)
+                await session.close()
+                let failures = drag.failures.withLock { $0 }.mapValues { $0.replacingOccurrences(of: output.path, with: "") }
+                let tree = try Self.tree(output)
+                XCTAssertLessThanOrEqual(drag.queue.maximumActiveCount.withLock { $0 }, threads)
+                XCTAssertLessThanOrEqual(drag.queue.readerReopenCount.withLock { $0 }, threads)
+                XCTAssertEqual(Set(failures.keys), failing, "threads=\(threads)")
+                XCTAssertEqual(tree.compactMapValues(\.data), files.merging(["taken": Data("untouched".utf8)]) { _, new in new }, "threads=\(threads)")
+                if fixture === tar { XCTAssertEqual(tree["folder/deep/link"]?.links, 2) }
+                if let first {
+                    XCTAssertEqual(failures, first.failures, "threads=\(threads)")
+                    XCTAssertEqual(tree, first.tree, "threads=\(threads)")
+                } else { first = (tree, failures) }
+            }
+        }
+    }
+
+    /// 大きいフォルダを同時に drag しても、本文を書く thread の合計は、今の機械の自動の並列数を超えない。
+    @MainActor func testLargeFolderPromisesShareTheAutomaticThreadBudget() async throws {
+        let fixture = try Fixture(), folders = 4, files = 72, size = 131_072
+        try fixture.writeLargeFolders(folders, files: files, size: size)
+        let session = try ArchiveSession(url: fixture.archive), queue = ArchivePromiseExtractionQueue()
+        let meter = ExtractionThreadMeter(), completed = expectation(description: "Folder promises")
+        completed.expectedFulfillmentCount = folders
+        defer { meter.release() }
+        for folder in 0..<folders {
+            queue.enqueue(.init(payload: fixture.payload("folder\(folder)", session: session, directory: true), session: session,
+                url: fixture.output.appendingPathComponent("folder\(folder)"), progress: Progress(),
+                didWrite: { _ in meter.enter() }, completion: { error in
+                    XCTAssertNil(error)
+                    completed.fulfill()
+                }))
+        }
+        // 実装の計数器ではなく、書き込みの途中で止まっている thread を数える。上限も drag とは別に求める。
+        let budget = Self.promiseThreads
+        try await waitUntil { meter.active >= min(folders, budget) }
+        try await waitUntilStable(for: .milliseconds(500)) { meter.active }
+        XCTAssertLessThanOrEqual(meter.maximum, budget)
+        meter.release()
+        await fulfillment(of: [completed], timeout: 60)
+        XCTAssertLessThanOrEqual(meter.maximum, budget)
+        for folder in 0..<folders {
+            for file in 0..<files {
+                XCTAssertEqual(try Data(contentsOf: fixture.output.appendingPathComponent("folder\(folder)/\(file)")),
+                               Data(repeating: UInt8(truncatingIfNeeded: folder * files + file), count: size))
+            }
+        }
+        await session.close()
+    }
+
+    /// 大きいフォルダを同時に書くときは、決めた数の thread をちょうど使い切るように分け合う。
+    @MainActor func testLargeFoldersDivideTheWholeThreadBudget() async throws {
+        let fixture = try Fixture(), folders = 4
+        try fixture.writeLargeFolders(folders, files: 72, size: 131_072)
+        let rows = (0..<folders).map { (path: "folder\($0)", isDirectory: true) }
+        for threads in [1, 3, 4, 13] {
+            let session = try ArchiveSession(url: fixture.archive), meter = ExtractionThreadMeter()
+            defer { meter.release() }
+            let output = try fixture.scenario.folder("out-\(threads)")
+            let drag = startDrag(rows, from: session, fixture: fixture, to: output, threads: threads, didWrite: { _ in meter.enter() })
+            try await waitUntil { meter.active == threads }
+            try await assertStays({ meter.active == threads }, for: .milliseconds(200), "threads=\(threads)")
+            XCTAssertEqual(drag.queue.activeCount.withLock { $0 }, min(threads, folders))
+            meter.release()
+            await fulfillment(of: [drag.completed], timeout: 60)
+            XCTAssertLessThanOrEqual(meter.maximum, threads)
+            XCTAssertLessThanOrEqual(drag.queue.maximumActiveCount.withLock { $0 }, threads)
+            XCTAssertTrue(drag.failures.withLock { $0.isEmpty })
+            XCTAssertEqual(try ScenarioFixture.files(under: output).count, folders * 72)
+            await session.close()
+        }
+    }
+
+    /// 小さい行と一緒に drag した大きいフォルダも並列に書く。小さい行がいくつあっても、空いている thread の半分は使う。
+    @MainActor func testLargeFolderStaysParallelBesideSmallRows() async throws {
+        for (threads, small, folder) in [(4, 1, 3), (4, 3, 2), (4, 12, 2), (8, 3, 5), (8, 12, 4), (2, 5, 1), (1, 2, 1)] {
+            try await assertShares(threads: threads, small: small, folders: [folder], smallRowsFirst: false)
+        }
+    }
+
+    /// 書庫の中で小さい行が先にあっても、大きいフォルダの分け前は変わらない。小さい行だけで thread が埋まらない数で確かめる。
+    @MainActor func testLargeFolderBehindFewSmallRowsKeepsItsShare() async throws {
+        for (threads, small, folder) in [(4, 1, 3), (4, 3, 2), (8, 3, 5), (8, 7, 4)] {
+            try await assertShares(threads: threads, small: small, folders: [folder], smallRowsFirst: true)
+        }
+    }
+
+    /// 先にある小さい行だけで thread が埋まる数でも、大きいフォルダの分け前は変わらない。
+    @MainActor func testLargeFolderBehindManySmallRowsKeepsItsShare() async throws {
+        for (threads, small, folder) in [(4, 5, 2), (4, 12, 2), (8, 9, 4), (8, 20, 4), (2, 5, 1)] {
+            try await assertShares(threads: threads, small: small, folders: [folder], smallRowsFirst: true)
+        }
+    }
+
+    /// 小さい行の後ろに並ぶ大きいフォルダが複数でも、半分の thread を等分する。
+    @MainActor func testLargeFoldersBehindSmallRowsDivideTheirShare() async throws {
+        for (threads, small, folders) in [(8, 12, [2, 2]), (10, 20, [2, 3]), (9, 2, [3, 4])] {
+            try await assertShares(threads: threads, small: small, folders: folders, smallRowsFirst: true)
+        }
+    }
+
+    /// 小さい file `small` 行と大きいフォルダを一度に drag し、フォルダごとに `folders` の数の thread が、残りの thread で
+    /// 小さい行が書いていることを、書き込みを止めて確かめる。`smallRowsFirst` なら、書庫でも小さい行を先に並べる。
+    @MainActor private func assertShares(threads: Int, small: Int, folders: [Int], smallRowsFirst: Bool,
+                                         line: UInt = #line) async throws {
+        let fixture = try Fixture(), message = "threads=\(threads) small=\(small) smallRowsFirst=\(smallRowsFirst)"
+        try fixture.writeFiles(small, besideLargeFolders: folders.count, filesFirst: smallRowsFirst)
+        let session = try ArchiveSession(url: fixture.archive), fileMeter = ExtractionThreadMeter()
+        let folderMeters = Dictionary(uniqueKeysWithValues: folders.indices.map { ("folder\($0)", ExtractionThreadMeter()) })
+        defer { for meter in folderMeters.values { meter.release() }; fileMeter.release() }
+        let folderRows = folders.indices.map { (path: "folder\($0)", isDirectory: true) }
+        let fileRows = (0..<small).map { (path: "file\($0)", isDirectory: false) }
+        let drag = startDrag(smallRowsFirst ? fileRows + folderRows : folderRows + fileRows, from: session, fixture: fixture,
+                             to: fixture.output, threads: threads, didWrite: { (folderMeters[$0] ?? fileMeter).enter() })
+        let files = min(threads - folders.reduce(0, +), small)
+        let isShared = {
+            fileMeter.active == files && folders.indices.allSatisfy { folderMeters["folder\($0)"]?.active == folders[$0] }
+        }
+        try await waitUntil(message, line: line, isShared)
+        try await assertStays(isShared, for: .milliseconds(200), message, line: line)
+        for meter in folderMeters.values { meter.release() }
+        fileMeter.release()
+        await fulfillment(of: [drag.completed], timeout: 60)
+        XCTAssertLessThanOrEqual(drag.queue.maximumActiveCount.withLock { $0 }, threads, message, line: line)
+        XCTAssertTrue(drag.failures.withLock { $0.isEmpty }, message, line: line)
+        XCTAssertEqual(try ScenarioFixture.files(under: fixture.output).count, folders.count * 72 + small, message, line: line)
+        await session.close()
+    }
+
+    /// 小さい行がすべての thread で書いている間に届いた大きいフォルダは、分け前が空くまで待ってから並列に書く。
+    /// 待つ間は次の小さい行を始めない。
+    @MainActor func testLateLargeFolderTakesItsShareBeforeWaitingSmallRows() async throws {
+        for (threads, small, share) in [(4, 12, 2), (8, 24, 4)] {
+            let fixture = try Fixture()
+            try fixture.writeFiles(small, besideLargeFolders: 1, filesFirst: true)
+            let session = try ArchiveSession(url: fixture.archive), folderMeter = ExtractionThreadMeter(), fileMeter = ExtractionThreadMeter()
+            defer { folderMeter.release(); fileMeter.release() }
+            let files = startDrag((0..<small).map { (path: "file\($0)", isDirectory: false) }, from: session, fixture: fixture,
+                                  to: fixture.output, threads: threads, didWrite: { _ in fileMeter.enter() })
+            try await waitUntil { fileMeter.active == threads }
+            let folder = startDrag([("folder0", true)], from: session, fixture: fixture, to: fixture.output, threads: threads,
+                                   queue: files.queue, didWrite: { _ in folderMeter.enter() })
+            try await waitUntil { files.queue.scheduledRowCount.withLock { $0 } == small + 1 }
+            XCTAssertEqual(folderMeter.active, 0)
+            fileMeter.release()
+            try await waitUntil("threads=\(threads)") { folderMeter.active == share }
+            // フォルダが書いている間に、残りの小さい行はすべて終わる。
+            await fulfillment(of: [files.completed], timeout: 60)
+            XCTAssertEqual(folderMeter.active, share)
+            folderMeter.release()
+            await fulfillment(of: [folder.completed], timeout: 60)
+            XCTAssertLessThanOrEqual(files.queue.maximumActiveCount.withLock { $0 }, threads)
+            XCTAssertTrue(files.failures.withLock { $0.isEmpty })
+            XCTAssertTrue(folder.failures.withLock { $0.isEmpty })
+            XCTAssertEqual(try ScenarioFixture.files(under: fixture.output).count, 72 + small)
+            await session.close()
+        }
+    }
+
+    /// 大きいフォルダは、同じ solid group を先に使う小さい行を追い越さない。その間も、ほかの group の行は止めない。
+    @MainActor func testLargeFolderKeepsArchiveOrderWithinItsSolidGroups() async throws {
+        let fixture = try Fixture(), threads = 4
+        let first = (0..<3).map { "first\($0)" }, folder = (0..<73).map { "folder/\($0)" }, last = (0..<12).map { "last\($0)" }
+        // 四つずつの solid group。先頭の group を first の三つと folder/0 が共有し、last は別の三つの group になる。
+        try FileManager.default.removeItem(at: fixture.archive)
+        try await Self.writeSolidGroups(first + folder + last, filesPerGroup: 4, to: fixture.archive)
+        let session = try ArchiveSession(url: fixture.archive), entries = await session.entries()
+        XCTAssertEqual(entries.map(\.name), first + folder + last)
+        XCTAssertEqual(entries.map(\.solidGroup), entries.indices.map { $0 / 4 })
+        let folderMeter = ExtractionThreadMeter(), fileMeter = ExtractionThreadMeter()
+        defer { folderMeter.release(); fileMeter.release() }
+        let rows = (first + ["folder"] + last).map { (path: $0, isDirectory: $0 == "folder") }
+        let drag = startDrag(rows, from: session, fixture: fixture, to: fixture.output, threads: threads,
+                             didWrite: { $0 == "folder" ? folderMeter.enter() : fileMeter.enter() })
+        // first の一つと、last の group から一つずつが書いている。
+        try await waitUntil { fileMeter.active == threads }
+        try await assertStays({ fileMeter.active == threads && folderMeter.active == 0 }, for: .milliseconds(200))
+        fileMeter.release()
+        // 待っていたフォルダは、残る last の行の数によらず半分以上の thread で書く。
+        try await waitUntil { folderMeter.active >= threads / 2 }
+        folderMeter.release()
+        await fulfillment(of: [drag.completed], timeout: 60)
+        XCTAssertTrue(drag.failures.withLock { $0.isEmpty }, "\(drag.failures.withLock { $0 })")
+        XCTAssertLessThanOrEqual(drag.queue.maximumActiveCount.withLock { $0 }, threads)
+        let processed = drag.queue.processedIndices.withLock { $0 }
+        XCTAssertEqual(processed.filter { $0 / 4 == 0 }, [0, 1, 2, 3])
+        for group in 19..<22 { XCTAssertEqual(processed.filter { $0 / 4 == group }, Array(group * 4..<group * 4 + 4)) }
+        XCTAssertEqual(try ScenarioFixture.files(under: fixture.output).count, entries.count)
+        await session.close()
+    }
+
+    /// 一行だけの大きいフォルダがすべての thread を使っている間に届いた行は、thread が空くまで待つ。
+    @MainActor func testLateRowWaitsUntilALargeFolderReturnsItsThreads() async throws {
+        let fixture = try Fixture(), threads = 4
+        try fixture.writeLargeFolders(2, files: 72, size: 131_072)
+        let session = try ArchiveSession(url: fixture.archive), meter = ExtractionThreadMeter()
+        defer { meter.release() }
+        let first = startDrag([("folder0", true)], from: session, fixture: fixture, to: fixture.output, threads: threads,
+                              didWrite: { _ in meter.enter() })
+        try await waitUntil { meter.active == threads }
+        let late = startDrag([("folder1", true)], from: session, fixture: fixture, to: fixture.output, threads: threads,
+                             queue: first.queue, didWrite: { _ in meter.enter() })
+        try await waitUntil { first.queue.scheduledRowCount.withLock { $0 } == 2 }
+        try await assertStays({ meter.active == threads }, for: .milliseconds(200))
+        XCTAssertEqual(first.queue.activeCount.withLock { $0 }, 1)
+        meter.release()
+        await fulfillment(of: [first.completed, late.completed], timeout: 60)
+        XCTAssertLessThanOrEqual(meter.maximum, threads)
+        XCTAssertTrue(first.failures.withLock { $0.isEmpty })
+        XCTAssertTrue(late.failures.withLock { $0.isEmpty })
+        XCTAssertEqual(try ScenarioFixture.files(under: fixture.output).count, 2 * 72)
+        await session.close()
+    }
+
+    /// すべての行が書き込みで止まっていても、Swift concurrency の共有の thread は空いている。
+    @MainActor func testBlockedRowsLeaveTheCooperativePoolFree() async throws {
+        let threads = max(Self.promiseThreads, ProcessInfo.processInfo.activeProcessorCount)
+        let fixture = try Fixture()
+        try fixture.writeZIP((0..<threads).map { ("file-\($0)", "contents") })
+        let session = try ArchiveSession(url: fixture.archive), meter = ExtractionThreadMeter()
+        defer { meter.release() }
+        let drag = startDrag((0..<threads).map { (path: "file-\($0)", isDirectory: false) }, from: session, fixture: fixture,
+                             to: fixture.output, threads: threads, didWrite: { _ in meter.enter() })
+        try await waitUntil { meter.active == threads }
+        let ran = expectation(description: "Cooperative pool")
+        Task.detached { ran.fulfill() }
+        await fulfillment(of: [ran], timeout: 10)
+        XCTAssertEqual(meter.active, threads)
+        meter.release()
+        await fulfillment(of: [drag.completed], timeout: 60)
+        XCTAssertTrue(drag.failures.withLock { $0.isEmpty })
+        await session.close()
     }
 
     @MainActor func testDifferentSolidGroupsRunConcurrentlyAndEachReusesItsOrderedReader() async throws {

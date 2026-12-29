@@ -20,7 +20,8 @@ nonisolated extension ReaderOptions {
     }
 
     #if DEBUG
-    /// テストが書庫を開いた回数を数えるためのもの（GyoshukuKit 内部の open は含まない）。
+    /// `kaitoFinder` が ReaderOptions を作った回数。テストが、書庫の開き直しの目安として操作の前後の差分で使う。
+    /// 実際に開いた回数ではない。作っただけで開かない場合も数え、reader の複製と GyoshukuKit 内部の open は数えない。
     static let kaitoFinderOpenCount = Mutex<Int>(0)
     #endif
 
@@ -28,8 +29,7 @@ nonisolated extension ReaderOptions {
     /// 圧縮 tar の一時展開は KaitoKit の inMemorySingleFileLimit（既定 64 MiB）で
     /// メモリからディスクへ切り替わり、stagingFreeSpaceReserve（既定 1 GiB）を残す。
     /// stagingFreeSpaceReserve は既定を保ち、辞書上限だけは展開設定を適用する。
-    static func kaitoFinder(password: String? = nil, defaults: UserDefaults = .standard,
-                            hardware: ArchiveHardware = .current) -> ReaderOptions {
+    static func kaitoFinder(password: String? = nil, policy: ArchiveExecutionPolicy) -> ReaderOptions {
         #if DEBUG
         kaitoFinderOpenCount.withLock { $0 += 1 }
         #endif
@@ -40,12 +40,20 @@ nonisolated extension ReaderOptions {
         var options = ReaderOptions(limits: FinderArchiveLimits.readLimits,
                                     password: password, appleDoublePolicy: .expose)
         options.expansionLimit = FinderArchiveLimits.expansion
-        options.limits.maxDictionarySize = ArchivePreferencesStore.effectiveDictionarySize(defaults: defaults, hardware: hardware)
+        options.limits.maxDictionarySize = policy.dictionarySize
         // 圧縮と共通の「電力の使用方針」は、自動の復号並列数だけに適用する。
-        options.decodePowerPolicy = ArchivePreferencesStore.storedPowerPolicy(defaults: defaults).decodePolicy
+        options.decodePowerPolicy = policy.powerPolicy.decodePolicy
         options.recordsTarEditLayout = true
         options.recordsSevenZipEditLayout = true
         return options
+    }
+
+    /// 保存された設定で開く。圧縮の並列数の指定は読み取りに使わないので、読まない。
+    static func kaitoFinder(password: String? = nil, defaults: UserDefaults = .standard,
+                            hardware: ArchiveHardware = .current) -> ReaderOptions {
+        kaitoFinder(password: password, policy: .init(
+            powerPolicy: ArchivePreferencesStore.storedPowerPolicy(defaults: defaults), explicitThreads: nil,
+            dictionarySize: ArchivePreferencesStore.effectiveDictionarySize(defaults: defaults, hardware: hardware)))
     }
 }
 
