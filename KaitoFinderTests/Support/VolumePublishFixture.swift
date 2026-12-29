@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -44,18 +45,38 @@ nonisolated final class VolumePublishTestDisk: Sendable {
         } catch { try? detach(); throw error }
     }
     private func command(_ arguments: [String]) throws {
-        let process = Process(), output = Pipe()
+        let process = Process(), finished = DispatchSemaphore(value: 0)
+        // 出力は file で受ける。pipe を読みながらでは、終わるまで main run loop を回せない。
+        let log = directory.url.appendingPathComponent("hdiutil.log")
+        try Data().write(to: log)
+        let output = try FileHandle(forWritingTo: log)
+        defer { try? output.close() }
         process.executableURL = URL(fileURLWithPath: ExternalTool.hdiutil)
         process.arguments = arguments
         process.standardOutput = output; process.standardError = output
+        // deinit からも呼ばれるので、self を捕まえない。
+        process.terminationHandler = { _ in finished.signal() }
         let started = ContinuousClock.now
         defer { reportDuration(of: arguments.first ?? "", since: started) }
         do { try process.run() } catch { throw XCTSkip("hdiutil を起動できません: \(error)") }
-        let bytes = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        Self.wait(for: finished, answeringUnmountApproval: arguments.first == "detach")
         guard process.terminationStatus == 0 else {
-            throw XCTSkip("hdiutil \(arguments.first ?? "") を実行できません: \(String(decoding: bytes, as: UTF8.self))")
+            let message = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+            throw XCTSkip("hdiutil \(arguments.first ?? "") を実行できません: \(message)")
         }
+    }
+    /// hdiutil の終了を待つ。`answersApproval` なら、main thread で待つ間は main run loop を回す。
+    ///
+    /// AppDelegate が NSWorkspace の通知を観測するので、AppKit は main run loop に DiskArbitration の session を持ち、
+    /// unmount のたびに承認を求められる。main thread を止めて待つと答えられず、diskarbitrationd が応答のない client と
+    /// みなすまで、detach のたびに 10 秒待たされる。それ以外の thread で待つ間は、main run loop が自分で答える。
+    ///
+    /// session の source は common mode にある。回すのは eventTracking にして、default mode だけの timer や要求は進めない。
+    /// main queue に溜まった仕事は、同期のテストでは進む。main actor の async なテストでは、main queue の仕事の中で待つので進まない。
+    private static func wait(for finished: DispatchSemaphore, answeringUnmountApproval answersApproval: Bool) {
+        guard answersApproval, Thread.isMainThread else { return finished.wait() }
+        let mode = CFRunLoopMode(rawValue: RunLoop.Mode.eventTracking.rawValue as CFString)
+        while finished.wait(timeout: .now() + .milliseconds(5)) == .timedOut { CFRunLoopRunInMode(mode, 0.02, true) }
     }
     /// KAITOFINDER_PROBE_DISK=1 のとき、hdiutil の呼び出しごとに（失敗しても）
     /// `PROBE-DISK create|attach|detach <ファイルシステム> <ミリ秒>` を 1 行出す。ファイルシステムの名前は空白を含みうる。
