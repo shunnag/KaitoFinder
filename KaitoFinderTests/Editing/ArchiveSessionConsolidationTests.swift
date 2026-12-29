@@ -7,7 +7,7 @@ import XCTest
 @testable import KaitoFinder
 
 /// ArchiveSession が reader を差し替えるたびに公開する値、パスワードの変更と保存の再試行、編集可否の通知、
-/// header の暗号化の判定、保存前モードの ZIP の検証回数を固定する。
+/// header の暗号化の判定、暗号化の事実を求める回数、保存前モードの ZIP の検証回数を固定する。
 /// 観測点は公開の property・encryptionSettings・ArchiveStageDiagnostics・ArchiveReservationDiagnostics・kaitoFinderOpenCount。
 nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
     private enum Entry: CaseIterable { case immediate, deferred }
@@ -540,6 +540,46 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
                 let settings = await session.encryptionSettings()
                 XCTAssertEqual(settings.encryptsSevenZipHeaders, encrypted, fixture)
                 await session.close()
+            }
+        }
+    }
+
+    // MARK: - 暗号化の事実
+
+    /// 開く・読み直すだけでは一覧を調べず、最初に要るときに reader ごとに一度だけ調べる。暗号化した項目が無ければ調べない。
+    func testEncryptionFactsAreComputedOncePerReaderOnFirstUse() async throws {
+        for (format, password) in [(.zip, "secret"), (.sevenZip, "secret"), (.zip, nil)] as [(GyoshukuKit.ArchiveFormat, String?)] {
+            let directory = try ArchiveTestDirectory(), label = "\(format) \(password ?? "plain")", walks = Mutex<[Int]>([])
+            let url = try archive(directory.url, format: format, settings: .init(password: password, zipEncryption: .zipCrypto))
+            try await ArchiveEncryptionFacts.willComputeForTesting.withValue({ count in walks.withLock { $0.append(count) } }) {
+                let session = try ArchiveSession(url: url, password: password), count = await session.entries().count
+                let once = password == nil ? [] : [count]
+                XCTAssertEqual(session.hasEncryptedEntries, password != nil, label)
+                XCTAssertEqual(walks.withLock { $0 }, [], label + " open")
+                try await session.reloadAfterMutation()
+                XCTAssertEqual(walks.withLock { $0 }, [], label + " reload")
+                for _ in 0..<3 {
+                    _ = try await session.deferredSnapshot()
+                    _ = await session.encryptionSettings()
+                    XCTAssertEqual(walks.withLock { $0 }, once, label + " reservation")
+                }
+                try await session.reloadAfterMutation()
+                XCTAssertEqual(walks.withLock { $0 }, once, label + " second reload")
+                _ = try await session.deferredSnapshot()
+                XCTAssertEqual(walks.withLock { $0 }, once + once, label + " second reader")
+
+                // 鍵の分かる保存の後の再読込は、検証した項目を引き継ぐために調べ、続く予約がその値を使う。
+                walks.withLock { $0.removeAll() }
+                var pending = ArchivePendingChanges()
+                pending.createdFolders = [.init(id: UUID(), path: "new/")]
+                let result = try await save(pending, session)
+                XCTAssertNil(result.reloadFailure, label)
+                _ = try await session.deferredSnapshot()
+                XCTAssertEqual(walks.withLock { $0 }, once.map { $0 + 1 }, label + " save")
+
+                await session.close()
+                let closed = await session.encryptionSettings()
+                XCTAssertEqual(closed, .init(), label + " close")
             }
         }
     }

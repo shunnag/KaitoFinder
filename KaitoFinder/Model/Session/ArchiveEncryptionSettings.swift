@@ -30,13 +30,20 @@ nonisolated struct ArchiveEncryptionSettings: Sendable, Equatable {
     }
 }
 
-/// 一つの reader の一覧から決まる暗号化の事実。reader を差し替えるたびに一度だけ求め、編集のたびに全項目を調べ直さない。
+/// 一つの reader の一覧から決まる暗号化の事実。全項目を調べるので、session は最初に要るときに一度だけ求め、編集のたびに調べ直さない。
 nonisolated struct ArchiveEncryptionFacts: Sendable {
+    #if DEBUG
+    /// 一覧を調べるたびに、その項目数を受け取る。
+    static let willComputeForTesting = TaskLocal<(@Sendable (Int) -> Void)?>(wrappedValue: nil)
+    #endif
     /// 暗号化された項目の、一覧の中の位置。
     let encryptedPositions: [Int]
     let zipEncryption: ZipEncryption
 
     init(entries: [ArchiveEntry] = []) {
+        #if DEBUG
+        if !entries.isEmpty { Self.willComputeForTesting.get()?(entries.count) }
+        #endif
         encryptedPositions = entries.indices.filter { entries[$0].isEncrypted }
         zipEncryption = ArchiveEncryptionSettings.zipMethod(in: encryptedPositions.lazy.map { entries[$0] })
     }
