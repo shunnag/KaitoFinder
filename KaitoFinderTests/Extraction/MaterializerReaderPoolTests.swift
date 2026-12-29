@@ -643,37 +643,40 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
 
     // MARK: - solid folder の途中からの復号
 
-    /// LZMA2 が 1 MiB ごとに復号を始め直せる solid の 7z。
-    private static func writeResettingArchive(_ items: [(name: String, data: Data)], to archive: URL, in directory: ArchiveTestDirectory) throws {
-        let files = directory.url.appendingPathComponent("files", isDirectory: true)
-        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: false)
-        for item in items { try item.data.write(to: files.appendingPathComponent(item.name)) }
-        try ArchiveTestDirectory.run(ExternalTool.sevenZip, ["a", "-bso0", "-ms=on", "-m0=lzma2:d=1m:c=1m", "-mmt=4", archive.path]
-            + items.map(\.name), in: files)
-    }
-
-    /// 復号を始め直せる最後の位置より後ろの項目へ移るときは、間の項目を復号しない。間の項目が壊れていても、読む項目は失敗しない。
-    func testMovingToTheLastRestartPointSkipsTheDamagedEntryBetween() async throws {
+    /// 先頭の項目を読んだ reader で `target` へ移ると、間の壊れた項目を復号せずに読める。間を省けるかは、並列に復号する予約が
+    /// 取れるかで変わるので、ほかの復号が予算を返し終えてから始める。
+    @MainActor private func assertMovingSkipsTheDamagedEntry(to target: Int) async throws {
         let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("reset.7z")
         let items = (0..<8).map { (name: "item\($0).bin", data: Self.data($0, count: 1 << 20)) }
-        try Self.writeResettingArchive(items, to: archive, in: directory)
+        try Self.writeRestartableArchive(items, to: archive, in: directory)
         var bytes = try Data(contentsOf: archive)
         // 3 番目の項目の中央。項目の大きさは同じなので、書庫の中でもほぼ等間隔に並ぶ。
         bytes[bytes.count / 16 * 5] ^= 0xff
         try bytes.write(to: archive)
+        try await waitForFreeDecodeMemory()
         let subject = try Subject(archive, in: directory), payloads = await subject.payloads()
         XCTAssertEqual(payloads.map(\.path), items.map(\.name))
-        for index in [0, 7] {
+        for index in [0, target] {
             let outcome = await subject.materialized(payloads[index])
             XCTAssertEqual(outcome, .bytes(items[index].data), "\(index)")
         }
         XCTAssertEqual(subject.openCount, 1)
         // 先頭から順に復号する展開では、壊れた項目の後ろも読めない。壊れた項目そのものは、どちらでも読めない。
-        guard case .failed = try await subject.fresh(payloads[7]) else { return XCTFail("途中の破損を見逃している") }
+        guard case .failed = try await subject.fresh(payloads[target]) else { return XCTFail("途中の破損を見逃している") }
         let damaged = await subject.materialized(payloads[2]), reference = try await subject.fresh(payloads[2])
         guard case .failed = damaged else { return XCTFail("破損した項目を公開しない") }
         XCTAssertEqual(damaged, reference)
         await subject.close()
+    }
+
+    /// 復号を始め直せる最後の位置より後ろは、予約の要らない直列の復号で読む。
+    @MainActor func testMovingToTheLastRestartPointSkipsTheDamagedEntryBetween() async throws {
+        try await assertMovingSkipsTheDamagedEntry(to: 7)
+    }
+
+    /// 途中の位置からは、残した reader の復号が持つ予約とは別に、新しい並列復号の予約が要る。
+    @MainActor func testMovingToAMiddleRestartPointSkipsTheDamagedEntryBetween() async throws {
+        try await assertMovingSkipsTheDamagedEntry(to: 4)
     }
 
     /// 残した reader で最後の項目へ移ったときも、項目自身の CRC の不一致を見逃さない。間を省いたかどうかは、ここでは確かめていない。
@@ -681,7 +684,7 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("checksum.7z")
         // 縮まない内容は LZMA2 の無圧縮の塊になり、一 byte の違いは CRC だけが見つける。
         let items = (0..<8).map { (name: "item\($0).bin", data: Self.data($0, count: 1 << 20, mask: 0xff)) }
-        try Self.writeResettingArchive(items, to: archive, in: directory)
+        try Self.writeRestartableArchive(items, to: archive, in: directory)
         var bytes = try Data(contentsOf: archive)
         let part = items[7].data[500_000..<500_064]
         bytes[try XCTUnwrap(bytes.range(of: part)).lowerBound] ^= 0xff
