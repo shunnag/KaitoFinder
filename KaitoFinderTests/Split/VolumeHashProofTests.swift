@@ -11,6 +11,7 @@ private nonisolated func check(_ succeeded: Bool) throws {
 
 /// `VolumePublishTransaction.validateHashes` は巻を番号順に全文 hash で証明し、合わない最初の巻で止まる。
 /// 巻の壊し方と番号の組み合わせごとに、報告する error、didHash の順、newProof に残る証拠を固定する。
+/// 巻を並べて hash しても（hashesConcurrently）、一つずつ hash したときと同じ結果になる。
 nonisolated final class VolumeHashProofTests: XCTestCase {
     private static let chunk = Int(VolumePublishFS.hashChunkSize)
     /// 塊の境目の前後と複数の塊。後ろの巻ほど早く読み終わる。
@@ -109,11 +110,12 @@ nonisolated final class VolumeHashProofTests: XCTestCase {
     }
 
     /// `createsNextAfter` の巻の didHash で次の名前を作る。
-    private func prove(_ volumes: Volumes, record: VolumePublishJournalRecord? = nil, inodes: [String: UInt64]? = nil,
-                       createsNextAfter: Int? = nil) throws -> Outcome {
+    private static func prove(_ volumes: Volumes, concurrently: Bool, record: VolumePublishJournalRecord? = nil,
+                              inodes: [String: UInt64]? = nil, createsNextAfter: Int? = nil) throws -> Outcome {
         var transaction = volumes.transaction, outcome = Outcome()
+        transaction.hashesConcurrently = concurrently
         if let record { transaction.record = record }
-        transaction.newProof = Self.stale(volumes)
+        transaction.newProof = stale(volumes)
         let hashed = Mutex<[URL]>([]), next = volumes.next, trigger = createsNextAfter.map { volumes.urls[$0] }
         transaction.operations.didHash = { url in
             hashed.withLock { $0.append(url) }
@@ -153,8 +155,10 @@ nonisolated final class VolumeHashProofTests: XCTestCase {
         } else { nil }
         expected.error = error.map { String(describing: $0) }
 
-        XCTAssertEqual(try prove(volumes, inodes: table, createsNextAfter: createsNextAfter), expected,
-                       "\(faults) \(inodes) \(String(describing: createsNextAfter))", file: file, line: line)
+        for concurrently in [false, true] {
+            XCTAssertEqual(try Self.prove(volumes, concurrently: concurrently, inodes: table, createsNextAfter: createsNextAfter), expected,
+                           "\(concurrently) \(faults) \(inodes) \(String(describing: createsNextAfter))", file: file, line: line)
+        }
         for (index, fault) in faults { try volumes.apply(fault, at: index, broken: false) }
     }
 
@@ -197,9 +201,11 @@ nonisolated final class VolumeHashProofTests: XCTestCase {
         }
         try volumes.apply(.content, at: 0, broken: true)
         try Data("next".utf8).write(to: volumes.next)
-        XCTAssertEqual(try prove(volumes, inodes: [names[1]: 0]),
-                       Outcome(error: String(describing: VolumePublishError.nameOccupied(volumes.next.lastPathComponent)),
-                               proof: Self.stale(volumes)))
+        for concurrently in [false, true] {
+            XCTAssertEqual(try Self.prove(volumes, concurrently: concurrently, inodes: [names[1]: 0]),
+                           Outcome(error: String(describing: VolumePublishError.nameOccupied(volumes.next.lastPathComponent)),
+                                   proof: Self.stale(volumes)))
+        }
     }
 
     func testAChangedInodeIsReportedAfterEveryVolumeIsProven() throws {
@@ -214,7 +220,10 @@ nonisolated final class VolumeHashProofTests: XCTestCase {
     func testAnInvalidRecordOrDirectoryIsRejectedBeforeAnyHash() throws {
         let volumes = try Volumes(Self.small)
         func assertRejected(_ record: VolumePublishJournalRecord, _ error: VolumePublishError, line: UInt = #line) throws {
-            XCTAssertEqual(try prove(volumes, record: record), Outcome(error: String(describing: error), proof: Self.stale(volumes)), line: line)
+            for concurrently in [false, true] {
+                XCTAssertEqual(try Self.prove(volumes, concurrently: concurrently, record: record),
+                               Outcome(error: String(describing: error), proof: Self.stale(volumes)), line: line)
+            }
         }
         var record = volumes.transaction.record
         record.totalLength += 1
@@ -227,17 +236,65 @@ nonisolated final class VolumeHashProofTests: XCTestCase {
 
     /// hash した後に書かれた巻の証拠は hash した直後のもののままで、後の照合が書き込みに気付く。
     func testAVolumeWrittenAfterItsHashIsNotTrusted() throws {
-        for index in Self.small.indices {
-            for flipping in [false, true] {
-                let volumes = try Volumes(Self.small), urls = volumes.urls
-                let before = try volumes.stamps()
-                var transaction = volumes.transaction
-                transaction.operations.didHash = { url in
-                    if url == urls[index] { volumes.rewriteInHook(index, flipping: flipping) }
+        for concurrently in [false, true] {
+            for index in Self.small.indices {
+                for flipping in [false, true] {
+                    let volumes = try Volumes(Self.small), urls = volumes.urls
+                    let before = try volumes.stamps()
+                    var transaction = volumes.transaction
+                    transaction.hashesConcurrently = concurrently
+                    transaction.operations.didHash = { url in
+                        if url == urls[index] { volumes.rewriteInHook(index, flipping: flipping) }
+                    }
+                    try transaction.validateHashes(in: volumes.directory)
+                    try assertNotTrusted(transaction, volumes, index: index, flipping: flipping, before: before)
                 }
-                try transaction.validateHashes(in: volumes.directory)
-                try assertNotTrusted(transaction, volumes, index: index, flipping: flipping, before: before)
             }
+        }
+    }
+
+    /// 並べて hash すると、didHash は全巻を読み終えてから呼ばれる。その前の、まだ残りの巻を証明している間の書き込みにも気付く。
+    func testAVolumeWrittenWhileOthersAreBeingProvenIsNotTrusted() throws {
+        let last = Self.small.count - 1
+        for concurrently in [false, true] {
+            for index in 0..<last {
+                for flipping in [false, true] {
+                    let volumes = try Volumes(Self.small), urls = volumes.urls, written = DispatchSemaphore(value: 0)
+                    let before = try volumes.stamps()
+                    var transaction = volumes.transaction
+                    transaction.hashesConcurrently = concurrently
+                    transaction.operations.didProve = { url in
+                        if url == urls[index] {
+                            volumes.rewriteInHook(index, flipping: flipping)
+                            written.signal()
+                        }
+                        // 番号は小さい順に配られるので、`index` の巻は必ず先に始まっている。最後の巻は書き直しを待って終わる。
+                        if url == urls[last] { XCTAssertEqual(written.wait(timeout: .now() + 60), .success) }
+                    }
+                    try transaction.validateHashes(in: volumes.directory)
+                    transaction.operations.didProve = { _ in }
+                    try assertNotTrusted(transaction, volumes, index: index, flipping: flipping, before: before)
+                }
+            }
+        }
+    }
+
+    /// CPU より多い数の呼び出しが同時に、Swift の協調スレッドの上で証明しても、止まらず、結果も変わらない。
+    func testManyCallersAtOnceGetTheSameProof() async throws {
+        let volumes = try Volumes(Self.mixed), callers = 2 * ProcessInfo.processInfo.activeProcessorCount
+        for faults: [Int: Fault] in [[:], [1: .unreadable, 3: .content]] {
+            for (index, fault) in faults { try volumes.apply(fault, at: index, broken: true) }
+            let expected = try Self.prove(volumes, concurrently: false)
+            XCTAssertEqual(expected.hashed.count, faults.keys.min() ?? Self.mixed.count)
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for _ in 0..<callers {
+                    group.addTask {
+                        for _ in 0..<10 { XCTAssertEqual(try VolumeHashProofTests.prove(volumes, concurrently: true), expected) }
+                    }
+                }
+                try await group.waitForAll()
+            }
+            for (index, fault) in faults { try volumes.apply(fault, at: index, broken: false) }
         }
     }
 
@@ -264,5 +321,115 @@ nonisolated final class VolumeHashProofTests: XCTestCase {
         XCTAssertEqual(rechecked.withLock { $0 }, Array(urls.prefix(index)), file: file, line: line)
         XCTAssertEqual(hashed.withLock { $0 }, flipping ? Array(urls.prefix(index)) : urls, "全巻を hash し直す", file: file, line: line)
         XCTAssertEqual(transaction.newProof, flipping ? before : after, file: file, line: line)
+    }
+
+    // MARK: 並べて hash する条件
+
+    /// 公開と回復の間の、一巻ごとの証明（didProve）と、その結果の反映（didHash）の並び。
+    private enum Event: Equatable { case proved(URL), hashed(URL) }
+    private final class Recorder: Sendable {
+        let events = Mutex<[Event]>([]), questions = Mutex(0)
+
+        func operations(solidState: Bool, fileSystem: String? = nil, hazard: String? = nil) -> VolumePublishOperations {
+            // Trash を使えなければ、旧巻を消す直前にも新巻を証明し直す。
+            var operations = VolumePublishOperations.refusingTrash()
+            operations.coordinate = { _, _, queue, acquired in queue.addOperation { acquired(nil) } }
+            operations.volumeInfo = { parent in
+                let actual = try VolumePublishFS.volumeInfo(parent)
+                return .init(uuid: actual.uuid, cacheIdentity: actual.cacheIdentity, fileSystem: fileSystem ?? actual.fileSystem,
+                             available: actual.available, hazard: hazard ?? actual.hazard)
+            }
+            operations.isSolidState = { [self] _ in questions.withLock { $0 += 1 }; return solidState }
+            operations.didProve = { [self] url in events.withLock { $0.append(.proved(url)) } }
+            operations.didHash = { [self] url in events.withLock { $0.append(.hashed(url)) } }
+            return operations
+        }
+    }
+
+    private func requireAPFS(_ fixture: VolumePublishFixture) throws {
+        let volume = try VolumePublishFS.volumeInfo(VolumePublishDirectory(fixture.root))
+        try XCTSkipUnless(volume.fileSystem == "apfs" && volume.hazard == nil, "hazard のない APFS が必要")
+    }
+
+    /// 一回の公開の証明が、`staged`・`placed` の回数ずつ、すべて並べて（または一つずつ）行われることを確かめる。
+    private func assertPublication(_ recorder: Recorder, _ operations: VolumePublishOperations, concurrently: Bool,
+                                   staged: Int, placed: Int, questions: Int, line: UInt = #line) throws {
+        let fixture = try VolumePublishFixture()
+        try requireAPFS(fixture)
+        let publication = try fixture.begin(consent: true, operations: operations)
+        defer { publication.cancel() }
+        _ = try publication.publish(progress: Progress(), validation: { _ in })
+        try fixture.assertNew()
+        XCTAssertEqual(recorder.questions.withLock { $0 }, questions, line: line)
+        let new = publication.stagingURL.appendingPathComponent("new"), names = fixture.plan.volumes.map(\.name)
+        var events = recorder.events.withLock { $0 }[...]
+        for directory in Array(repeating: new, count: staged) + Array(repeating: fixture.root, count: placed) {
+            let urls = names.map { directory.appendingPathComponent($0) }
+            var pass = Array(events.prefix(2 * urls.count))
+            events = events.dropFirst(pass.count)
+            if concurrently {
+                // 証明の順は決まらない。反映は、全巻の証明が終わった後に番号順。
+                let proved = pass.prefix(urls.count)
+                XCTAssertTrue(urls.allSatisfy { proved.contains(Event.proved($0)) }, "\(pass)", line: line)
+                pass.removeFirst(proved.count)
+                XCTAssertEqual(pass, urls.map { Event.hashed($0) }, line: line)
+            } else { XCTAssertEqual(pass, urls.flatMap { [Event.proved($0), Event.hashed($0)] }, line: line) }
+        }
+        XCTAssertEqual(Array(events), [], line: line)
+    }
+
+    func testOnlySolidStateAPFSPublicationsHashConcurrently() throws {
+        for solidState in [false, true] {
+            let recorder = Recorder()
+            try assertPublication(recorder, recorder.operations(solidState: solidState), concurrently: solidState,
+                                  staged: 1, placed: 2, questions: 1)
+        }
+        // stamp の照合を使わなくても、最初の証明と読み直しの両方を並べる。
+        let recorder = Recorder()
+        var operations = recorder.operations(solidState: true)
+        operations.allowsStampRecheck = false
+        try assertPublication(recorder, operations, concurrently: true, staged: 2, placed: 3, questions: 1)
+        let others: [(String, String?)] = [("hfs", nil), ("apfs", "file-provider"), ("apfs", "non-local")]
+        for (fileSystem, hazard) in others {
+            let recorder = Recorder()
+            try assertPublication(recorder, recorder.operations(solidState: true, fileSystem: fileSystem, hazard: hazard), concurrently: false,
+                                  staged: 2, placed: 3, questions: 0)
+        }
+    }
+
+    /// 並べてよいことは journal に残らず、回復は solid state の APFS でも一つずつ証明する。
+    func testRecoveryProvesOneVolumeAtATime() throws {
+        let fixture = try VolumePublishFixture(), recorder = Recorder(), operations = recorder.operations(solidState: true)
+        try requireAPFS(fixture)
+        let publication = try fixture.begin(operations: operations) { if $0 == .s9 { throw SimulatedCrash() } }
+        XCTAssertThrowsError(try publication.publish(progress: Progress())) { XCTAssertTrue($0 is SimulatedCrash) }
+        recorder.events.withLock { $0 = [] }; recorder.questions.withLock { $0 = 0 }
+        let result = VolumePublishRecovery(index: fixture.index, operations: operations).recover(staging: publication.stagingURL)
+        guard case .recovered(_, .forward, .removed) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(recorder.questions.withLock { $0 }, 0)
+        let events = recorder.events.withLock { $0 }, urls = fixture.plan.volumes.map { fixture.root.appendingPathComponent($0.name) }
+        var proved: [URL] = []
+        for (index, event) in events.enumerated() {
+            guard case .proved(let url) = event else { continue }
+            proved.append(url)
+            XCTAssertEqual(events.dropFirst(index + 1).first, Event.hashed(url))
+        }
+        XCTAssertEqual(proved, urls + urls, "配置の証明と、旧巻を消す直前の証明")
+        try fixture.assertNew()
+    }
+
+    func testSolidStateAgreesWithDiskutil() throws {
+        let fixture = try ArchiveTestDirectory(), directory = try VolumePublishDirectory(volumePublishTestURL(fixture.url))
+        var fileSystem = statfs()
+        try check(fstatfs(directory.fd, &fileSystem) == 0)
+        let output = try fixture.run("/usr/sbin/diskutil", ["info", "-plist", fileSystem.mountPoint])
+        let description = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(output.utf8), format: nil) as? [String: Any])
+        XCTAssertEqual(VolumePublishOperations().isSolidState(directory), description["SolidState"] as? Bool ?? false)
+    }
+
+    /// disk image は、solid state の disk に置いても媒体の種類を答えない。
+    func testADiskImageIsNotKnownToBeSolidState() throws {
+        let disk = try attachedTestDisk("APFS")
+        XCTAssertFalse(VolumePublishOperations().isSolidState(try VolumePublishDirectory(disk.mount)))
     }
 }

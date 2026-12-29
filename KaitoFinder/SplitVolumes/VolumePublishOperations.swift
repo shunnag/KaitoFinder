@@ -28,6 +28,10 @@ nonisolated struct VolumePublishOperations: Sendable {
     var didHash: @Sendable (URL) -> Void = { _ in }
     var didRecheckStamps: @Sendable (URL) -> Void = { _ in }
     var allowsStampRecheck = true
+    /// 巻を並べて hash してよい媒体か。hazard のない APFS へ公開するときだけ尋ねる。
+    var isSolidState: @Sendable (VolumePublishDirectory) -> Bool = { VolumePublishFS.isSolidState($0) }
+    /// 一つの巻の hash と証拠の stat を採り終えた直後に、採った thread で呼ぶ。巻を並べて hash するときの順は決まらない。
+    var didProve: @Sendable (URL) -> Void = { _ in }
     var didBarrier: @Sendable (VolumePublishBarrier) -> Void = { _ in }
     var willCoordinate: @Sendable (URL) throws -> Void = { _ in }
     /// nil なら常に Foundation を使う。試験は callback を返さずにおき、実際の時間切れを確かめられる。

@@ -1,6 +1,8 @@
 import CryptoKit
 import Darwin
 import Foundation
+import IOKit
+import IOKit.storage
 import Synchronization
 
 /// 変更は保持した directory fd に対して行う。パスの各成分でも symlink を辿らない。
@@ -247,6 +249,31 @@ nonisolated enum VolumePublishFS {
         let uuid = volumeUUID(parent) ?? resources.volumeUUIDString ?? "unknown-volume"
         return VolumeInfo(uuid: uuid, cacheIdentity: uuid + ":" + String(directoryInfo.st_dev), fileSystem: kind,
                           available: overflow ? .max : bytes, hazard: hazard)
+    }
+
+    /// volume を載せた装置がすべて solid state だと名乗るときだけ真。回転する disk では、並べた読み取りが順に読むより遅くなりうる。
+    /// disk image や USB の変換器のように媒体の種類を答えない装置と、調べられない volume は偽。
+    /// 一つの volume が複数の装置に載ることもある（Fusion Drive など）ので、最初の装置だけで決めず親をすべて調べる。
+    static func isSolidState(_ directory: VolumePublishDirectory) -> Bool {
+        var info = stat(), name = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fstat(directory.fd, &info) == 0, devname_r(info.st_dev, S_IFBLK, &name, Int32(name.count)) != nil else { return false }
+        let volume = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, name))
+        guard volume != IO_OBJECT_NULL else { return false }
+        defer { IOObjectRelease(volume) }
+        var ancestors = io_iterator_t(IO_OBJECT_NULL)
+        guard IORegistryEntryCreateIterator(volume, kIOServicePlane, IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents),
+                                            &ancestors) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(ancestors) }
+        var found = false
+        while case let entry = IOIteratorNext(ancestors), entry != IO_OBJECT_NULL {
+            defer { IOObjectRelease(entry) }
+            guard let device = IORegistryEntryCreateCFProperty(entry, kIOPropertyDeviceCharacteristicsKey as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [String: Any] else { continue }
+            guard device[kIOPropertyMediumTypeKey] as? String == kIOPropertyMediumTypeSolidStateKey else { return false }
+            found = true
+        }
+        // 調べる間に装置の構成が変わると、iterator は途中で終わる。
+        return found && IOIteratorIsValid(ancestors) != 0
     }
 
     /// volume の capability を使う。既知の AppleDouble のファイルシステムは、capability を読めないときの代わりにだけ使う。

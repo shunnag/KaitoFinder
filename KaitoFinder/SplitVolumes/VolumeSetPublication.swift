@@ -55,6 +55,7 @@ nonisolated final class VolumeSetPublication: Sendable {
     private let stagingLock: VolumePublishLock
     private let isNetworkVolume: Bool
     private let stampsProveContent: Bool
+    private let hashesConcurrently: Bool
     private let index: RecoverableWorkIndex
     private let renamer: VolumeExclusiveRename
     private let initialRecord: VolumePublishJournalRecord
@@ -72,7 +73,7 @@ nonisolated final class VolumeSetPublication: Sendable {
 
     private init(target: VolumeSetTarget, parent: VolumePublishDirectory, staging: VolumePublishDirectory,
                  journal: VolumePublishJournal, setLock: VolumePublishLock, stagingLock: VolumePublishLock,
-                 isNetworkVolume: Bool, stampsProveContent: Bool, index: RecoverableWorkIndex,
+                 isNetworkVolume: Bool, stampsProveContent: Bool, hashesConcurrently: Bool, index: RecoverableWorkIndex,
                  renamer: VolumeExclusiveRename, record: VolumePublishJournalRecord, options: ReaderOptions,
                  coordinationTimeout: TimeInterval, criticalSection: VolumePublishCriticalSection, operations: VolumePublishOperations,
                  metadataStore: ArchiveVolumeMetadataStore,
@@ -80,7 +81,7 @@ nonisolated final class VolumeSetPublication: Sendable {
         self.target = target; self.parent = parent; self.staging = staging; self.journal = journal
         self.setLock = setLock; self.index = index; self.renamer = renamer; initialRecord = record
         self.stagingLock = stagingLock; self.isNetworkVolume = isNetworkVolume
-        self.stampsProveContent = stampsProveContent
+        self.stampsProveContent = stampsProveContent; self.hashesConcurrently = hashesConcurrently
         self.options = options; self.coordinationTimeout = coordinationTimeout
         self.criticalSection = criticalSection; self.hook = hook; self.operations = operations; self.metadataStore = metadataStore
     }
@@ -100,6 +101,8 @@ nonisolated final class VolumeSetPublication: Sendable {
         let volume = try operations.volumeInfo(parent)
         // ns mtime を信頼できる APFS だけ。永続化せず、回復は従来の全文 hash を使う。
         let stampsProveContent = operations.allowsStampRecheck && volume.fileSystem == "apfs" && volume.hazard == nil
+        // 並べて hash するのは solid state と分かっている APFS だけ。これも永続化せず、回復は一つずつ hash する。
+        let hashesConcurrently = volume.fileSystem == "apfs" && volume.hazard == nil && operations.isSolidState(parent)
         let volumeRoot = try VolumePublishFS.volumeRoot(parent)
         try checkWorkLength(estimatedOutputLength, fileSystem: volume.fileSystem)
         if let hazard = volume.hazard, !target.allowHazardousVolume { throw VolumePublishError.hazardousVolume(hazard) }
@@ -183,7 +186,7 @@ nonisolated final class VolumeSetPublication: Sendable {
             try staging.sync(); try parent.sync()
             try checkCancellation()
             return VolumeSetPublication(target: target, parent: parent, staging: staging, journal: journal, setLock: setLock,
-                stagingLock: stagingLock, isNetworkVolume: !volume.isLocal, stampsProveContent: stampsProveContent,
+                stagingLock: stagingLock, isNetworkVolume: !volume.isLocal, stampsProveContent: stampsProveContent, hashesConcurrently: hashesConcurrently,
                 index: index, renamer: renamer, record: record,
                 options: options, coordinationTimeout: coordinationTimeout,
                 criticalSection: criticalSection, operations: operations, metadataStore: metadataStore, hook: fault)
@@ -246,7 +249,7 @@ nonisolated final class VolumeSetPublication: Sendable {
         defer { journal.release(); stagingLock.release(); setLock.release(); state.withLock { $0.finished = true } }
         var transaction = VolumePublishTransaction(parent: parent, staging: staging, journal: journal,
             renamer: renamer, index: index, record: initialRecord, operations: operations,
-            stagingLock: stagingLock, isNetworkVolume: isNetworkVolume, stampsProveContent: stampsProveContent,
+            stagingLock: stagingLock, isNetworkVolume: isNetworkVolume, stampsProveContent: stampsProveContent, hashesConcurrently: hashesConcurrently,
             metadataStore: metadataStore)
         var critical = false
         do {
