@@ -339,31 +339,21 @@ nonisolated final class VolumePublishTidyTests: XCTestCase {
     }
 
     func testTimedOutProbesUseUpTheWorkerLimitUntilTheyReturn() throws {
-        var unblock = DispatchSemaphore(value: 0), started = 0
-        // 前のテストの止まった worker が残っていると枠が足りないので、四つとも始められるまでやり直す。
-        let settled = ContinuousClock.now.advanced(by: .seconds(10))
-        while started != 4, .now < settled {
-            let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
-            for root in probeRoots(4) {
-                XCTAssertThrowsError(try VolumePublishMountProbe.run(root: root, timeout: 0.05) {
-                    entered.signal()
-                    _ = resume.wait(timeout: .now() + 10)
-                    return 0
-                }) { XCTAssertEqual($0 as? VolumePublishError, .system(ETIMEDOUT)) }
-            }
-            started = 0
-            while entered.wait(timeout: .now() + 0.2) == .success { started += 1 }
-            unblock = resume
-            if started != 4 {
-                // 数え終わった後に始まる worker も、待ったまま枠を塞がないように、いつも四つ分を戻す。
-                for _ in 0..<4 { resume.signal() }
-                Thread.sleep(forTimeInterval: 0.1)
-            }
+        // 共有の台帳には、前のテストで実際のマウントを開いたまま戻らない worker が残っていることがある。
+        let requests = VolumePublishMountProbe.Requests()
+        let entered = DispatchSemaphore(value: 0), unblock = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<4 { unblock.signal() } }
+        for root in probeRoots(4) {
+            XCTAssertThrowsError(try VolumePublishMountProbe.run(root: root, timeout: 0.05, requests: requests) {
+                entered.signal()
+                _ = unblock.wait(timeout: .now() + 10)
+                return 0
+            }) { XCTAssertEqual($0 as? VolumePublishError, .system(ETIMEDOUT)) }
         }
-        XCTAssertEqual(started, 4)
+        XCTAssertEqual((0..<4).filter { _ in entered.wait(timeout: .now() + 5) == .success }.count, 4)
 
         let root = probeRoots(1)[0], probed = Mutex(false)
-        XCTAssertThrowsError(try VolumePublishMountProbe.run(root: root) { probed.withLock { $0 = true }; return 1 }) {
+        XCTAssertThrowsError(try VolumePublishMountProbe.run(root: root, requests: requests) { probed.withLock { $0 = true }; return 1 }) {
             XCTAssertEqual($0 as? VolumePublishError, .system(ETIMEDOUT))
         }
         XCTAssertFalse(probed.withLock { $0 }, "上限に達したら新しい worker を作らない")
@@ -372,7 +362,7 @@ nonisolated final class VolumePublishTidyTests: XCTestCase {
         var value: Int?
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while value == nil, .now < deadline {
-            value = try? VolumePublishMountProbe.run(root: root) { 5 }
+            value = try? VolumePublishMountProbe.run(root: root, requests: requests) { 5 }
             if value == nil { Thread.sleep(forTimeInterval: 0.01) }
         }
         XCTAssertEqual(value, 5)
@@ -380,12 +370,12 @@ nonisolated final class VolumePublishTidyTests: XCTestCase {
 
     func testConcurrentHealthyProbesDoNotUseUpTheWorkerLimit() throws {
         let entered = DispatchSemaphore(value: 0), unblock = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
-        let outcomes = Mutex<[String]>([]), roots = probeRoots(5)
+        let outcomes = Mutex<[String]>([]), roots = probeRoots(5), requests = VolumePublishMountProbe.Requests()
         for (index, root) in roots.enumerated() {
             Thread.detachNewThread {
                 let outcome: String
                 do {
-                    outcome = String(try VolumePublishMountProbe.run(root: root, timeout: 10) {
+                    outcome = String(try VolumePublishMountProbe.run(root: root, timeout: 10, requests: requests) {
                         entered.signal()
                         _ = unblock.wait(timeout: .now() + 10)
                         return index
