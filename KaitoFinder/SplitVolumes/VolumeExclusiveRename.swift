@@ -6,17 +6,11 @@ nonisolated struct VolumeExclusiveRename: Sendable {
     private static let cache = Mutex<[String: Bool]>([:])
     let usesFallback: Bool
     let verifiesPaths: Bool
-    /// 公開先の volume が xattr を AppleDouble（._*）で運ぶか。取引の中では変わらないので、一度だけ調べて渡す。
-    /// 調べられなかったとき（nil）は移動のたびに調べ直す。
-    private let usesAppleDouble: Bool?
 
-    init(usesFallback: Bool, verifiesPaths: Bool = true, usesAppleDouble: Bool? = nil) {
-        self.usesFallback = usesFallback; self.verifiesPaths = verifiesPaths; self.usesAppleDouble = usesAppleDouble
-    }
+    init(usesFallback: Bool, verifiesPaths: Bool = true) { self.usesFallback = usesFallback; self.verifiesPaths = verifiesPaths }
 
     init(parent: VolumePublishDirectory, staging: VolumePublishDirectory, volume: VolumePublishFS.VolumeInfo) throws {
         verifiesPaths = true
-        usesAppleDouble = try? VolumePublishFS.usesAppleDouble(parent)
         usesFallback = try Self.cache.withLock { cache in
             if let value = cache[volume.cacheIdentity + ":" + volume.fileSystem] { return value }
             let from = "probe-" + UUID().uuidString, to = "probe-" + UUID().uuidString
@@ -60,7 +54,7 @@ nonisolated struct VolumeExclusiveRename: Sendable {
         }
         // FAT は kernel が AppleDouble を一緒に動かすこともある。残っていれば best effort。
         let sidecar = "._" + name, destinationSidecar = "._" + destination
-        if usesAppleDouble ?? ((try? VolumePublishFS.usesAppleDouble(from)) == true),
+        if (try? VolumePublishFS.usesAppleDouble(from)) == true,
            (try? from.info(sidecar)) != nil, (try? to.info(destinationSidecar)) == nil {
             if usesFallback { _ = renameat(from.fd, sidecar, to.fd, destinationSidecar) }
             else { _ = renameatx_np(from.fd, sidecar, to.fd, destinationSidecar, UInt32(RENAME_EXCL)) }
