@@ -10,19 +10,21 @@ import XCTest
 /// KAITOFINDER_PERFORMANCE_PROBES=1 に加えて KAITOFINDER_PROBE_PROMISE_SHAPES を渡したときだけ動く。
 /// - KAITOFINDER_PROBE_PROMISE_SHAPES: カンマ区切りの形。files は独立した file を一行ずつ、folders は大きいフォルダを数行、
 ///   mixed は大きいフォルダ一つと小さい file 一つを、behind は小さい file の行と、書庫でその後ろにある大きいフォルダ一つを、
-///   一度に drag する
+///   solid は solid block に分けた 7z の file を一行ずつ、一度に drag する。ほかの形の書庫は zip
 /// - KAITOFINDER_PROBE_PROMISE_FILES: files の行の数（既定 2000）
 /// - KAITOFINDER_PROBE_PROMISE_FOLDERS: folders の行の数（既定 4）
 /// - KAITOFINDER_PROBE_PROMISE_FOLDER_FILES: フォルダごとの file の数（既定 5000）
 /// - KAITOFINDER_PROBE_PROMISE_SMALL_ROWS: behind の小さい file の行の数（既定は自動の並列数の 2 倍）
+/// - KAITOFINDER_PROBE_PROMISE_SOLID_ROWS: solid の行の数（既定 2000）
+/// - KAITOFINDER_PROBE_PROMISE_SOLID_BLOCK: solid の一つの block に入れる本文の byte 数（既定 4194304）
 /// - KAITOFINDER_PROBE_PROMISE_BYTES: 一つの file の byte 数（既定 16384）。カンマで複数渡せる
 /// - KAITOFINDER_PROBE_ITERATIONS: 繰り返す回数（既定 5）。先頭に暖機の 1 回（iteration 0）を足す
 ///
 /// 出力は PROBE-PROMISE の行。session は毎回開き直し、開く時間は含めない。thread 数とメモリは 1 ms ごとに調べた最大値で、
-/// 開始前の値を引かない。変更前の tree へ単独で複写して比べるため、どちらの tree にもある API だけを使い、環境変数は
-/// TestEnvironment の enum ではなく文字列で読む。
+/// 開始前の値を引かない。solid では、書庫の solid group の数も PROBE-PROMISE-GROUPS の行に出す。変更前の tree へ単独で複写して
+/// 比べるため、どちらの tree にもある API だけを使い、環境変数は TestEnvironment の enum ではなく文字列で読む。
 nonisolated final class PromiseDragProbeTests: XCTestCase {
-    private enum Shape: String { case files, folders, mixed, behind }
+    private enum Shape: String { case files, folders, mixed, behind, solid }
 
     private struct Configuration {
         let shapes: [Shape]
@@ -30,6 +32,8 @@ nonisolated final class PromiseDragProbeTests: XCTestCase {
         let folders: Int
         let folderFiles: Int
         let smallRows: Int
+        let solidRows: Int
+        let solidBlock: Int
         let bytes: [Int]
         let iterations: Int
 
@@ -52,6 +56,8 @@ nonisolated final class PromiseDragProbeTests: XCTestCase {
             folderFiles = try integers("KAITOFINDER_PROBE_PROMISE_FOLDER_FILES", default: 5_000)[0]
             smallRows = try integers("KAITOFINDER_PROBE_PROMISE_SMALL_ROWS",
                                      default: 2 * ArchiveHardware.current.automaticCompressionThreads())[0]
+            solidRows = try integers("KAITOFINDER_PROBE_PROMISE_SOLID_ROWS", default: 2_000)[0]
+            solidBlock = try integers("KAITOFINDER_PROBE_PROMISE_SOLID_BLOCK", default: 4 << 20)[0]
             bytes = try integers("KAITOFINDER_PROBE_PROMISE_BYTES", default: 16_384)
             iterations = try integers("KAITOFINDER_PROBE_ITERATIONS", default: 5)[0]
         }
@@ -64,6 +70,7 @@ nonisolated final class PromiseDragProbeTests: XCTestCase {
         func rows(_ shape: Shape) -> [(name: String, files: Int)] {
             switch shape {
             case .files: (0..<files).map { (String(format: "item-%06d.bin", $0), 0) }
+            case .solid: (0..<solidRows).map { (String(format: "item-%06d.bin", $0), 0) }
             case .folders: (0..<folders).map { ("folder\($0)", folderFiles) }
             case .mixed: [("folder", folderFiles), ("readme.txt", 0)]
             case .behind: (0..<smallRows).map { (name: String(format: "item-%06d.bin", $0), files: 0) } + [(name: "folder", files: folderFiles)]
@@ -134,9 +141,12 @@ nonisolated final class PromiseDragProbeTests: XCTestCase {
         })
     }
 
-    @concurrent private static func makeArchive(_ rows: [(name: String, files: Int)], bytes: Int, in directory: URL) async throws -> URL {
-        let url = directory.appendingPathComponent("drag.zip")
-        let writer = try ArchiveWriter.create(url: url, format: .zip, options: .init())
+    /// `solidBlock` を渡すと、その byte 数ごとの solid block に分けた 7z を作る。
+    @concurrent private static func makeArchive(_ rows: [(name: String, files: Int)], bytes: Int, solidBlock: Int?,
+                                                in directory: URL) async throws -> URL {
+        let url = directory.appendingPathComponent(solidBlock == nil ? "drag.zip" : "drag.7z")
+        let options = WriterOptions(sevenZipSolid: solidBlock.map { SevenZipSolidMode.on(blockSize: UInt64($0)) } ?? .off)
+        let writer = try ArchiveWriter.create(url: url, format: solidBlock == nil ? .zip : .sevenZip, options: options)
         // 本文を作る時間を抑えるため、内容は 64 種類を繰り返す。
         let payloads = (0..<64).map { payload($0, count: bytes) }
         var index = 0
@@ -158,12 +168,16 @@ nonisolated final class PromiseDragProbeTests: XCTestCase {
             for bytes in configuration.bytes {
                 let rows = configuration.rows(shape), files = rows.reduce(0) { $0 + max(1, $1.files) }
                 let directory = try ArchiveTestDirectory()
-                let archive = try await Self.makeArchive(rows, bytes: bytes, in: directory.url)
+                let archive = try await Self.makeArchive(rows, bytes: bytes, solidBlock: shape == .solid ? configuration.solidBlock : nil,
+                                                         in: directory.url)
                 for iteration in 0...configuration.iterations {
                     let output = directory.url.appendingPathComponent("out-\(iteration)", isDirectory: true)
                     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
                     let session = try ArchiveSession(url: archive)
                     let entries = await session.snapshot().entries
+                    if shape == .solid, iteration == 0 {
+                        print("PROBE-PROMISE-GROUPS", rows.count, bytes, Set(entries.map(\.solidGroup)).count, separator: "\t")
+                    }
                     let positions = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.index) })
                     try await drag(rows, positions: positions, from: session, to: output, columns: { wall, cpu, peak in
                         func mebibytes(_ value: Int) -> String { String(format: "%.1f", Double(value) / 1_048_576) }
