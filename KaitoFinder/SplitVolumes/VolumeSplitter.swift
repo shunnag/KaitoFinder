@@ -76,20 +76,19 @@ nonisolated enum VolumeSplitter {
             attributes = [try Attributes(directory: work, name: workURL.lastPathComponent)]
         }
         let quarantine = attributes.lazy.compactMap { $0.xattrs["com.apple.quarantine"] }.first ?? additionalQuarantine
+        let buffer = VolumePublishFS.allocateChunkBuffer()
+        defer { buffer.deallocate() }
         var records: [VolumePublishJournalRecord.NewVolume] = []
         for index in plan.volumes.indices.reversed() {
             try checkCancellation()
             let volume = plan.volumes[index]
             let output = try newDirectory.openFile(volume.name, flags: O_WRONLY | O_CREAT | O_EXCL)
             do {
-                var hash = SHA256(), copied: UInt64 = 0
-                while copied < volume.length {
-                    try checkCancellation()
-                    let data = try VolumePublishFS.read(fd, length: Int(min(VolumePublishFS.hashChunkSize, volume.length - copied)),
-                                                        offset: volume.offset + copied)
-                    try VolumePublishFS.write(output, data: data, offset: copied)
-                    hash.update(data: data)
-                    copied += UInt64(data.count)
+                var hash = SHA256()
+                try VolumePublishFS.forEachChunk(fd, offset: volume.offset, length: volume.length, buffer: buffer,
+                                                 checkCancellation: checkCancellation) { chunk, position in
+                    try VolumePublishFS.write(output, bytes: chunk, offset: position)
+                    hash.update(bufferPointer: chunk)
                 }
                 try attributes[index < attributes.count ? index : 0].apply(to: output, quarantine: quarantine,
                                                                         avoidsAppleDouble: avoidsAppleDouble)

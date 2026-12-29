@@ -134,31 +134,58 @@ nonisolated enum VolumePublishFS {
     }
 
     static func write(_ fd: Int32, data: Data, offset: UInt64) throws {
-        try data.withUnsafeBytes { buffer in
-            var written = 0
-            while written < buffer.count {
-                let count = pwrite(fd, buffer.baseAddress!.advanced(by: written), buffer.count - written,
-                                   off_t(offset) + off_t(written))
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw VolumePublishError.system(count < 0 ? errno : EIO) }
-                written += count
-            }
+        try data.withUnsafeBytes { try write(fd, bytes: $0, offset: offset) }
+    }
+
+    /// `bytes` をすべて書く。
+    static func write(_ fd: Int32, bytes: UnsafeRawBufferPointer, offset: UInt64) throws {
+        var written = 0
+        while written < bytes.count {
+            let count = pwrite(fd, bytes.baseAddress!.advanced(by: written), bytes.count - written,
+                               off_t(offset) + off_t(written))
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw VolumePublishError.system(count < 0 ? errno : EIO) }
+            written += count
         }
     }
 
     static func read(_ fd: Int32, length: Int, offset: UInt64) throws -> Data {
         var data = Data(count: length)
-        try data.withUnsafeMutableBytes { buffer in
-            var readCount = 0
-            while readCount < length {
-                let count = pread(fd, buffer.baseAddress!.advanced(by: readCount), length - readCount,
-                                  off_t(offset) + off_t(readCount))
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw VolumePublishError.system(count < 0 ? errno : EIO) }
-                readCount += count
-            }
-        }
+        try data.withUnsafeMutableBytes { try read(fd, into: $0, offset: offset) }
         return data
+    }
+
+    /// `buffer` をすべて満たす。途中でファイルが終わったら EIO。
+    static func read(_ fd: Int32, into buffer: UnsafeMutableRawBufferPointer, offset: UInt64) throws {
+        var readCount = 0
+        while readCount < buffer.count {
+            let count = pread(fd, buffer.baseAddress!.advanced(by: readCount), buffer.count - readCount,
+                              off_t(offset) + off_t(readCount))
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw VolumePublishError.system(count < 0 ? errno : EIO) }
+            readCount += count
+        }
+    }
+
+    /// `forEachChunk` で使い回す、ページ境界に揃えた hashChunkSize の領域。呼び出し側が解放する。
+    static func allocateChunkBuffer() -> UnsafeMutableRawBufferPointer {
+        .allocate(byteCount: Int(hashChunkSize), alignment: Int(getpagesize()))
+    }
+
+    /// `offset` から `length` byte を `buffer` の長さずつ読み、読んだ塊とその先頭までの長さを順に渡す。
+    /// 塊ごとに、取消しを確かめ、`buffer` へすべて読んでから `body` を呼ぶ。渡した塊は `body` の間だけ有効。
+    static func forEachChunk(_ fd: Int32, offset: UInt64, length: UInt64, buffer: UnsafeMutableRawBufferPointer,
+                             checkCancellation: () throws -> Void,
+                             _ body: (_ chunk: UnsafeRawBufferPointer, _ position: UInt64) throws -> Void) throws {
+        precondition(!buffer.isEmpty)
+        var position: UInt64 = 0
+        while position < length {
+            try checkCancellation()
+            let chunk = UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(Int(min(UInt64(buffer.count), length - position))))
+            try read(fd, into: chunk, offset: offset + position)
+            try body(UnsafeRawBufferPointer(chunk), position)
+            position += UInt64(chunk.count)
+        }
     }
 
     /// 64 桁の小文字 16 進。journal・xattr・台帳に書く digest の書式はすべてこれ。
@@ -174,12 +201,11 @@ nonisolated enum VolumePublishFS {
         defer { close(fd) }
         var before = stat(), after = stat()
         guard fstat(fd, &before) == 0, before.st_size >= 0 else { throw VolumePublishError.system(errno) }
-        var hash = SHA256(), offset: UInt64 = 0
-        while offset < UInt64(before.st_size) {
-            try checkCancellation()
-            let data = try read(fd, length: Int(min(hashChunkSize, UInt64(before.st_size) - offset)), offset: offset)
-            hash.update(data: data)
-            offset += UInt64(data.count)
+        let buffer = allocateChunkBuffer()
+        defer { buffer.deallocate() }
+        var hash = SHA256()
+        try forEachChunk(fd, offset: 0, length: UInt64(before.st_size), buffer: buffer, checkCancellation: checkCancellation) { chunk, _ in
+            hash.update(bufferPointer: chunk)
         }
         guard fstat(fd, &after) == 0, sameFile(before, after),
               let path = try directory.info(name), sameFile(after, path) else { throw VolumePublishError.setChanged }

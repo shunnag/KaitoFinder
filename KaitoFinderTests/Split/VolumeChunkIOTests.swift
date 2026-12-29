@@ -7,6 +7,7 @@ import XCTest
 
 /// 巻を塊ごとに読む三つの処理（全文 hash・巻の切り出し・入力の連結）の結果を、一つの部品にまとめる前のループと比べる。
 /// digest と書いた byte だけでなく、取消しの確認と通知の順番、途中で止めたときに残るファイルと error も同じことを確かめる。
+/// 部品（VolumePublishFS.forEachChunk）は、塊の位置・バッファの使い回し・足りない読み取りも直接確かめる。
 nonisolated final class VolumeChunkIOTests: XCTestCase {
     /// まとめる前のループの写し。製品の読み書きの部品（VolumePublishFS）は使わない。
     private enum Reference {
@@ -53,6 +54,18 @@ nonisolated final class VolumeChunkIOTests: XCTestCase {
         }
 
         static func hex(_ digest: some Sequence<UInt8>) -> String { digest.map { String(format: "%02x", $0) }.joined() }
+
+        /// 三つのループに共通する形。
+        static func forEachChunk(_ fd: Int32, offset: UInt64, length: UInt64, chunk: UInt64, checkCancellation: () throws -> Void,
+                                 _ body: (Data, UInt64) throws -> Void) throws {
+            var done: UInt64 = 0
+            while done < length {
+                try checkCancellation()
+                let data = try read(fd, length: Int(min(chunk, length - done)), offset: offset + done)
+                try body(data, done)
+                done += UInt64(data.count)
+            }
+        }
 
         /// 全文 hash（VolumePublishFS.hash）のループ。
         static func hash(_ url: URL, checkCancellation: () throws -> Void) throws -> String {
@@ -120,6 +133,7 @@ nonisolated final class VolumeChunkIOTests: XCTestCase {
     }
 
     private enum Implementation { case reference, product }
+    private enum Failure: Error { case body }
 
     /// 一回の実行で外から見えるものすべて。`trace` は確認・通知のたびに見えたファイルの長さ、`files` は終わった後に残ったファイル。
     private struct Outcome: Equatable {
@@ -159,6 +173,89 @@ nonisolated final class VolumeChunkIOTests: XCTestCase {
     private static func files(in directory: URL) throws -> [URL] {
         try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    // MARK: 塊を読む部品
+
+    /// `offset` から `length` byte を読む。`fileLength` を渡すと、その長さで終わるファイルを読む。
+    private func runChunks(_ implementation: Implementation, offset: Int, length: Int, bufferLength: Int, fileLength: Int? = nil,
+                           onCheck: (Int) throws -> Void = { _ in }, onChunk: (Int) throws -> Void = { _ in }) throws -> Outcome {
+        let fixture = try ArchiveTestDirectory()
+        defer { withExtendedLifetime(fixture) {} }
+        let url = fixture.url.appendingPathComponent("file")
+        try Self.bytes(fileLength ?? offset + length).write(to: url)
+        let fd = try Reference.open(url, O_RDONLY)
+        defer { close(fd) }
+        var checks = 0, chunks = 0, outcome = Outcome(), trace: [String] = []
+        func checkCancellation() throws {
+            trace.append("check")
+            defer { checks += 1 }
+            try onCheck(checks)
+        }
+        func received(_ data: Data, at position: UInt64) throws {
+            trace.append("\(position) \(data.count) \(Self.digest(data))")
+            defer { chunks += 1 }
+            try onChunk(chunks)
+        }
+        do {
+            switch implementation {
+            case .reference:
+                try Reference.forEachChunk(fd, offset: UInt64(offset), length: UInt64(length), chunk: UInt64(bufferLength),
+                                           checkCancellation: checkCancellation) { try received($0, at: $1) }
+            case .product:
+                let buffer = VolumePublishFS.allocateChunkBuffer()
+                defer { buffer.deallocate() }
+                XCTAssertEqual(buffer.count, Self.chunk)
+                XCTAssertEqual(Int(bitPattern: buffer.baseAddress) % Int(getpagesize()), 0)
+                // 前の内容が残っていても、渡される塊には出てこない。
+                buffer.initializeMemory(as: UInt8.self, repeating: 0xff)
+                try VolumePublishFS.forEachChunk(fd, offset: UInt64(offset), length: UInt64(length),
+                                                 buffer: UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(bufferLength)),
+                                                 checkCancellation: checkCancellation) { chunk, position in
+                    XCTAssertEqual(chunk.baseAddress, UnsafeRawPointer(buffer.baseAddress), "毎回同じバッファを使う")
+                    try received(Data(chunk), at: position)
+                }
+            }
+        } catch { outcome.error = String(describing: error) }
+        outcome.trace = trace
+        return outcome
+    }
+
+    func testChunksMatchTheReplacedLoopAtAnyOffsetAndBufferLength() throws {
+        var cases = [(5, 0, 16), (5, 15, 16), (5, 16, 16), (5, 17, 16), (0, 40, 1)]
+        for size in Self.sizes { cases += [(0, size, Self.chunk), (Self.chunk + 13, size, Self.chunk)] }
+        for (offset, length, bufferLength) in cases {
+            let outcome = try runChunks(.product, offset: offset, length: length, bufferLength: bufferLength)
+            XCTAssertEqual(outcome, try runChunks(.reference, offset: offset, length: length, bufferLength: bufferLength),
+                           "\(offset) \(length) \(bufferLength)")
+            XCTAssertNil(outcome.error, "\(offset) \(length) \(bufferLength)")
+            XCTAssertEqual(outcome.trace.count, 2 * ((length + bufferLength - 1) / bufferLength), "\(offset) \(length) \(bufferLength)")
+        }
+    }
+
+    func testChunksStopAtEveryCheckAndBodyFailureOfTheReplacedLoop() throws {
+        for stop in 0..<3 {
+            func cancel(_ check: Int) throws { if check == stop { throw CancellationError() } }
+            func fail(_ chunk: Int) throws { if chunk == stop { throw Failure.body } }
+            let cancelled = try runChunks(.product, offset: 3, length: 40, bufferLength: 16, onCheck: cancel)
+            XCTAssertEqual(cancelled, try runChunks(.reference, offset: 3, length: 40, bufferLength: 16, onCheck: cancel), "\(stop)")
+            XCTAssertEqual(cancelled.error, "CancellationError()", "\(stop)")
+            XCTAssertEqual(cancelled.trace.count, 2 * stop + 1, "\(stop)")
+            let failed = try runChunks(.product, offset: 3, length: 40, bufferLength: 16, onChunk: fail)
+            XCTAssertEqual(failed, try runChunks(.reference, offset: 3, length: 40, bufferLength: 16, onChunk: fail), "\(stop)")
+            XCTAssertEqual(failed.error, String(describing: Failure.body), "\(stop)")
+            XCTAssertEqual(failed.trace.count, 2 * stop + 2, "\(stop)")
+        }
+    }
+
+    /// 足りない塊は一部も渡さない。
+    func testChunksNeverDeliverAShortChunk() throws {
+        for fileLength in [16, 20, 31] {
+            let outcome = try runChunks(.product, offset: 0, length: 40, bufferLength: 16, fileLength: fileLength)
+            XCTAssertEqual(outcome, try runChunks(.reference, offset: 0, length: 40, bufferLength: 16, fileLength: fileLength), "\(fileLength)")
+            XCTAssertEqual(outcome.error, String(describing: VolumePublishError.system(EIO)), "\(fileLength)")
+            XCTAssertEqual(outcome.trace.count, 3, "\(fileLength)")
+        }
     }
 
     // MARK: 全文 hash
