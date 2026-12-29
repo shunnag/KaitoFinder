@@ -3,8 +3,14 @@ import Foundation
 
 /// 開いてあるディレクトリからの相対名でだけ再帰的に削除する。symlink はたどらない。
 nonisolated enum VolumePublishRemoval {
+    /// 破棄が確定した staging の墓標の名前（`<staging>.discard`）。
+    static func tombstoneName(_ stagingName: String) -> String { stagingName + tombstoneSuffix }
+    static func isTombstone(_ name: String) -> Bool { name.hasSuffix(tombstoneSuffix) }
+    private static let tombstoneSuffix = ".discard"
+
+    /// staging かその墓標の名前から staging の名前を取り出す。どちらの形でもなければ nil。
     static func stagingName(_ name: String) -> String? {
-        let base = name.hasSuffix(".discard") ? String(name.dropLast(8)) : name
+        let base = isTombstone(name) ? String(name.dropLast(tombstoneSuffix.count)) : name
         guard base.hasPrefix(VolumePublishFS.stagingPrefix),
               UUID(uuidString: String(base.dropFirst(VolumePublishFS.stagingPrefix.count))) != nil else { return nil }
         return base
@@ -22,7 +28,7 @@ nonisolated enum VolumePublishRemoval {
                         operations: VolumePublishOperations, isNetworkVolume: Bool = false) throws {
         let name = staging.url.lastPathComponent
         guard stagingName(name) == name else { throw VolumePublishError.unsafePath(name) }
-        let tombstone = name + ".discard"
+        let tombstone = tombstoneName(name)
         try requireIdentity(staging, in: parent, name: name)
         try parent.requireAbsent(tombstone)
         var result = operations.renameStaging(parent.fd, name, tombstone, UInt32(RENAME_EXCL))
@@ -70,5 +76,12 @@ nonisolated enum VolumePublishRemoval {
             guard unlinkat(parent.fd, name, 0) == 0 else { throw VolumePublishError.system(errno) }
         }
         try operations.didRemove(parent.url.appendingPathComponent(name))
+    }
+}
+
+nonisolated extension VolumePublishDirectory {
+    /// この親に staging か、破棄の途中で残った墓標がある。
+    func hasStagingOrTombstone(_ stagingName: String) throws -> Bool {
+        try info(stagingName) != nil || info(VolumePublishRemoval.tombstoneName(stagingName)) != nil
     }
 }

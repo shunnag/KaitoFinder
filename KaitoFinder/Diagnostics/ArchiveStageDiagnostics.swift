@@ -20,6 +20,9 @@ nonisolated enum ArchiveStageDiagnostics {
         case splitStagedProof = "split_staged_proof", splitStagedReader = "split_staged_reader", splitStagedRecheck = "split_staged_recheck"
         case splitPlacedProof = "split_placed_proof", splitPlacedReader = "split_placed_reader", splitPlacedRecheck = "split_placed_recheck"
         case splitDisposeProof = "split_dispose_proof", splitInputCopy = "split_input_copy"
+        // 旧巻の退避と新巻の配置（rename と同期）と、ファイル協調の取得待ち。取得した後の処理は含まない。
+        case splitRetirePlace = "split_retire_place"
+        case splitCoordinationWait = "split_coordination_wait", splitRecoveryCoordinationWait = "split_recovery_coordination_wait"
         case planBuild = "plan_build", planValidation = "plan_validation"
         case nameIndexBuild = "name_index_build", nameIndexAdvance = "name_index_advance"
         case representabilityDifferential = "representability_differential"

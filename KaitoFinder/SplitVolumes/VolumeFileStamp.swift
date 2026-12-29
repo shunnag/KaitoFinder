@@ -20,3 +20,18 @@ nonisolated extension stat {
     var isRegularFile: Bool { st_mode & S_IFMT == S_IFREG }
     var isDirectory: Bool { st_mode & S_IFMT == S_IFDIR }
 }
+
+nonisolated extension statfs {
+    /// ファイルシステムの種類（f_fstypename）。常に小文字にして返す。
+    var fileSystemName: String {
+        withUnsafePointer(to: f_fstypename) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MFSTYPENAMELEN)) { String(cString: $0).lowercased() }
+        }
+    }
+    /// マウント先の path（f_mntonname）。
+    var mountPoint: String {
+        withUnsafePointer(to: f_mntonname) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
+    }
+}
