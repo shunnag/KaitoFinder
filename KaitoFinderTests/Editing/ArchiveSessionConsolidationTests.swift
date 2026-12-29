@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import GyoshukuKit
+@testable import GyoshukuKit
 @_spi(SevenZipEditLayout) import KaitoKit
 import Synchronization
 import XCTest
@@ -584,6 +584,68 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
                 await session.close()
             }
         }
+    }
+
+    // MARK: - 実行の方針
+
+    /// 渡した設定の値をそのまま使い、方針を知るために WriterOptions を作らない。辞書上限は reader を開いたときの値。
+    func testPasswordVerificationUsesThePolicyOfThePreferences() async throws {
+        let directory = try ArchiveTestDirectory(), url = directory.url.appendingPathComponent("many.zip")
+        let writer = try ArchiveWriter.create(url: url, options: .init(compressionMethod: .stored, password: "secret", zipEncryption: .zipCrypto))
+        for index in 0..<80 { try writer.add(data: Data([UInt8(index)]), as: "item-\(index)") }
+        try writer.finish()
+        for (threads, expected) in [(3, 3), (0, 5)] {
+            let current = Mutex(ArchivePreferences()), writerOptions = ArchiveTestCounter()
+            let workers = Mutex<[Int]>([]), asked = Mutex<[CompressionPowerPolicy]>([])
+            let session = try ArchiveSession(url: url, writerOptions: { _ in writerOptions.increment(); return WriterOptions(compressionThreads: 1) },
+                                             executionPolicy: { current.withLock { ArchiveExecutionPolicy(preferences: $0) } })
+            // 開いた後の設定の変更にも従う。
+            current.withLock { $0 = ArchivePreferences(compressionThreads: threads, powerPolicy: .alwaysUseAllCores) }
+            XCTAssertEqual(session.executionPolicy, .init(powerPolicy: .alwaysUseAllCores, explicitThreads: threads == 0 ? nil : threads,
+                                                          dictionarySize: session.dictionarySizeLimit))
+            session.setPasswordPrompt(PasswordPrompts.fixed("secret"))
+            try await WriterOptions.$testingAutomaticThreads.withValue({ policy in
+                asked.withLock { $0.append(policy) }
+                return 5
+            }) {
+                try await ArchivePasswordVerification.observer.withValue({ event in
+                    if case .workers(let count) = event { workers.withLock { $0.append(count) } }
+                }) { _ = try await session.preparedPassword() }
+            }
+            XCTAssertEqual(workers.withLock { $0.last }, expected)
+            XCTAssertEqual(Set(asked.withLock { $0 }), threads == 0 ? [.alwaysUseAllCores] : [])
+            XCTAssertEqual(writerOptions.value, 0)
+            await session.close()
+        }
+    }
+
+    /// 文書が直に開いた書庫も、先に開いた書庫を文書が引き取った後も、その文書の今の設定から方針を作る。
+    @MainActor func testDocumentSessionsReadThePolicyFromTheirPreferences() async throws {
+        let directory = try ArchiveTestDirectory(), url = try archive(directory.url, format: .zip)
+        let defaults = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: defaults.defaults)
+        let document = ArchiveDocument(undoStack: ArchiveUndoStack(), preferencesStore: store)
+        try document.read(from: url, ofType: "public.zip-archive")
+        closeDocumentAfterTest(document, controller: nil, retaining: (directory, defaults))
+        let session = try XCTUnwrap(document.session)
+        XCTAssertNotNil(session.executionPolicySource)
+        for (threads, power) in [(7, .alwaysUseAllCores), (0, .reduceInLowPowerMode)] as [(Int, ArchivePreferences.PowerPolicy)] {
+            store.preferences.compressionThreads = threads
+            store.preferences.powerPolicy = power
+            try await waitUntil("設定の変更が文書へ届くこと") { document.preferencesSnapshot.value.withLock { $0 } == store.preferences }
+            XCTAssertEqual(session.executionPolicy, .init(powerPolicy: power, explicitThreads: threads == 0 ? nil : threads,
+                                                          dictionarySize: session.dictionarySizeLimit))
+        }
+        let preopened = try await ArchiveDocument.preopen(url, preferences: ArchivePreferences(compressionThreads: 2),
+                                                          metadataStore: .shared, recoveryIndex: .shared)
+        let opened = try XCTUnwrap(preopened.sessionForTesting)
+        XCTAssertEqual(opened.executionPolicy.explicitThreads, 2)
+        let adopting = ArchiveDocument(undoStack: ArchiveUndoStack(), preferencesStore: store)
+        try ArchiveDocument.preopenedArchive.withValue(.success(preopened)) { try adopting.read(from: url, ofType: "public.zip-archive") }
+        closeDocumentAfterTest(adopting, controller: nil, retaining: (directory, defaults))
+        await preopened.close()
+        XCTAssertTrue(adopting.session === opened)
+        store.preferences.compressionThreads = 6
+        XCTAssertEqual(opened.executionPolicy.explicitThreads, 6)
     }
 
     // MARK: - 性能計測

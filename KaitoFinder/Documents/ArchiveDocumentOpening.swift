@@ -106,7 +106,8 @@ extension ArchiveDocument {
             let layout: ArchiveVolumeLayout?
             do {
                 let session = try await openArchive(url, password: nil, writerOptions: { options.writerOptions($0) },
-                    importOptions: { options.importOptions() }, splitEditing: .init(preferences.saveBehavior), volumeMetadataStore: metadataStore)
+                    importOptions: { options.importOptions() }, executionPolicy: { options.executionPolicy() },
+                    splitEditing: .init(preferences.saveBehavior), volumeMetadataStore: metadataStore)
                 contents = .open(session)
                 identity = await session.sourceIdentity
                 layout = session.volumeLayout
@@ -143,6 +144,7 @@ extension ArchiveDocument {
         _ url: URL, password: String?,
         writerOptions: @escaping @Sendable (GyoshukuKit.ArchiveFormat) -> WriterOptions,
         importOptions: @escaping @Sendable () -> ArchiveImportPlan.Options,
+        executionPolicy: @escaping @Sendable () -> ArchiveExecutionPolicy,
         checksCancellation: Bool = true, splitEditing: ArchiveCapabilities.SplitEditing, volumeMetadataStore: ArchiveVolumeMetadataStore
     ) async throws -> ArchiveSession {
         if checksCancellation { try Task.checkCancellation() }
@@ -151,10 +153,10 @@ extension ArchiveDocument {
             // Task の取消しを検査するため、取消し状態を継承しない detached Task で開く。
             return try await Task.detached(priority: Task.currentPriority) {
                 try ArchiveSession(url: url, password: password, splitEditing: splitEditing, volumeMetadataStore: volumeMetadataStore,
-                                   writerOptions: writerOptions, importOptions: importOptions)
+                                   writerOptions: writerOptions, importOptions: importOptions, executionPolicy: executionPolicy)
             }.value
         }
         return try ArchiveSession(url: url, password: password, splitEditing: splitEditing, volumeMetadataStore: volumeMetadataStore,
-                                   writerOptions: writerOptions, importOptions: importOptions)
+                                   writerOptions: writerOptions, importOptions: importOptions, executionPolicy: executionPolicy)
     }
 }

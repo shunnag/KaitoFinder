@@ -114,6 +114,8 @@ actor ArchiveSession {
     nonisolated var volumeLayout: ArchiveVolumeLayout? { volumeLayoutStorage.withLock { $0 } }
     nonisolated let writerOptions: @Sendable (GyoshukuKit.ArchiveFormat) -> WriterOptions
     nonisolated private let importOptions: @Sendable () -> ArchiveImportPlan.Options
+    /// 文書の設定から直に作る実行の方針。渡されなければ、executionPolicy が writerOptions から求める。
+    nonisolated let executionPolicySource: (@Sendable () -> ArchiveExecutionPolicy)?
     private(set) var quarantine: Data?
 
     // MARK: - 開く・読み出しの門
@@ -121,7 +123,8 @@ actor ArchiveSession {
     init(url: URL, password: String? = nil, splitEditing: ArchiveCapabilities.SplitEditing = .refused,
          volumeMetadataStore: ArchiveVolumeMetadataStore = .shared,
          writerOptions: @escaping @Sendable (GyoshukuKit.ArchiveFormat) -> WriterOptions = { _ in WriterOptions() },
-         importOptions: @escaping @Sendable () -> ArchiveImportPlan.Options = { .init() }) throws {
+         importOptions: @escaping @Sendable () -> ArchiveImportPlan.Options = { .init() },
+         executionPolicy: (@Sendable () -> ArchiveExecutionPolicy)? = nil) throws {
         self.splitEditing = splitEditing
         self.volumeMetadataStore = volumeMetadataStore
         sourceURLStorage = Mutex(url)
@@ -133,6 +136,7 @@ actor ArchiveSession {
             return options
         }
         self.importOptions = importOptions
+        executionPolicySource = executionPolicy
         let options = ReaderOptions.kaitoFinder(password: password)
         dictionarySizeStorage = Mutex(options.limits.maxDictionarySize)
         let original = try ArchiveSetIdentity.capture(url: url)
@@ -302,11 +306,11 @@ actor ArchiveSession {
     @discardableResult private func verify(_ entries: [ArchiveEntry], using reader: ArchiveReader,
                                            progress: Progress? = nil, dictionarySize: UInt64? = nil) throws -> Set<Int> {
         guard !entries.isEmpty else { return [] }
-        let options = writerOptions(passwordFormat ?? .zip)
-        let threads = options.compressionThreads
-            ?? ArchiveHardware.current.automaticCompressionThreads(powerPolicy: options.powerPolicy)
+        let policy = executionPolicy
+        let threads = policy.explicitThreads
+            ?? ArchiveHardware.current.automaticCompressionThreads(powerPolicy: policy.powerPolicy.writerPolicy)
         return try ArchivePasswordVerification.verify(entries, using: reader, workers: max(1, threads), progress: progress,
-                                                       dictionarySize: dictionarySize ?? dictionarySizeLimit)
+                                                       dictionarySize: dictionarySize ?? policy.dictionarySize)
     }
 
     // MARK: - 閉じる

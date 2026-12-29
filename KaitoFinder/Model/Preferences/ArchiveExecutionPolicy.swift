@@ -32,6 +32,9 @@ nonisolated extension ArchiveExecutionPolicy {
 nonisolated extension ArchiveSession {
     /// 文書の設定は開いた後でも変わる。保持せず、使う直前に読む。辞書上限だけは、今の reader を開いたときの値に従う。
     var executionPolicy: ArchiveExecutionPolicy {
+        if let policy = executionPolicySource?() {
+            return .init(powerPolicy: policy.powerPolicy, explicitThreads: policy.explicitThreads, dictionarySize: dictionarySizeLimit)
+        }
         let options = writerOptions(passwordFormat ?? .zip)
         return .init(powerPolicy: .init(options.powerPolicy), explicitThreads: options.compressionThreads,
                      dictionarySize: dictionarySizeLimit)
@@ -39,7 +42,7 @@ nonisolated extension ArchiveSession {
 }
 
 private nonisolated extension ArchivePreferences.PowerPolicy {
-    /// `writerPolicy` の逆。文書は設定そのものではなく、設定から作った WriterOptions を渡されている。
+    /// `writerPolicy` の逆。文書を持たない一括展開は、設定そのものではなく、設定から作った WriterOptions だけを session に渡す。
     init(_ policy: CompressionPowerPolicy) {
         switch policy {
         case .reduceInLowPowerMode: self = .reduceInLowPowerMode
