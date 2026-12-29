@@ -76,35 +76,9 @@ nonisolated enum ArchiveImportTransaction {
                 try updater.remove(entriesAt: plan.replacingEntries)
                 ledger.didCount(plan.replacingEntries.count)
             }
-            let additions = plan.items.map { item in
-                ArchiveAddition(path: item.path, source: item.isDirectory
-                    ? .directory(modificationDate: nil) : .contents(of: item.url))
-            }
-            if !additions.isEmpty {
-                var callbackFailure: (any Error)?
-                do {
-                    try updater.add(additions) { event in
-                        switch event {
-                        case .willStart(let index):
-                            try ArchiveImportPlan.checkCancellation(progress)
-                            #if DEBUG
-                            let item = plan.items[index]
-                            if !item.isDirectory { willAddFileForTesting.get()?(item.url) }
-                            #endif
-                        case .progress(let index, let value):
-                            try ledger.addition(index)(value)
-                        case .didFinish(let index):
-                            ledger.didFinishAddition(index)
-                            do { try didProcess?(index) }
-                            catch { callbackFailure = error; throw error }
-                        }
-                    }
-                } catch let error as ArchiveAdditionError {
-                    // callback 自身が、別の操作の batch エラーを投げることがある。
-                    if let callbackFailure { throw callbackFailure }
-                    throw ExtractionFailure.refused("\(plan.items[error.index].path): \(ArchiveErrorText.describe(error.underlying))")
-                }
-            }
+            try ArchiveAdditionBatch.add(plan.items, progress: progress, ledger: ledger, didProcess: didProcess, mapError: { error in
+                ExtractionFailure.refused("\(plan.items[error.index].path): \(ArchiveErrorText.describe(error.underlying))")
+            }, batch: { try updater.add($0, events: $1) })
             for stamp in plan.sourceStamps {
                 try ArchiveImportPlan.checkCancellation(progress)
                 try stamp.verify()

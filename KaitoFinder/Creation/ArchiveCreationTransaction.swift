@@ -239,29 +239,10 @@ nonisolated enum ArchiveCreationTransaction {
 
     private static func add(_ items: [ArchiveImportPlan.Item], progress: Progress, ledger: ArchiveWriteProgress, additionBase: Int = 0,
                             batch: ([ArchiveAddition], ((ArchiveAdditionEvent) throws -> Void)?) throws -> Void) throws {
-        let additions = items.map { item in
-            ArchiveAddition(path: item.path, source: item.isDirectory
-                ? .directory(modificationDate: nil) : .contents(of: item.url))
-        }
-        guard !additions.isEmpty else { return }
-        do {
-            try batch(additions) { event in
-                switch event {
-                case .willStart(let index):
-                    try ArchiveImportPlan.checkCancellation(progress)
-                    #if DEBUG
-                    let item = items[index]
-                    if !item.isDirectory { ArchiveImportTransaction.willAddFileForTesting.get()?(item.url) }
-                    #endif
-                case .progress(let index, let value):
-                    try ledger.addition(additionBase + index)(value)
-                case .didFinish(let index):
-                    ledger.didFinishAddition(additionBase + index)
-                }
-            }
-        } catch let error as ArchiveAdditionError {
-            if let underlying = error.underlying as? RewriterError { throw underlying }
-            throw ExtractionFailure.refused("\(items[error.index].path): \(ArchiveErrorText.describe(error.underlying))")
-        }
+        try ArchiveAdditionBatch.add(items, progress: progress, ledger: ledger, additionBase: additionBase, mapError: { error in
+            // 認証の失敗は run が UI の型に戻すので、RewriterError は包まない。
+            if let underlying = error.underlying as? RewriterError { return underlying }
+            return ExtractionFailure.refused("\(items[error.index].path): \(ArchiveErrorText.describe(error.underlying))")
+        }, batch: batch)
     }
 }
