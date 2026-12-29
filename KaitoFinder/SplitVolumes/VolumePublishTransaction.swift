@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import KaitoKit
+import Synchronization
 
 /// staging の中の領域。rawValue はディスク上のディレクトリ名なので、以前の版が残した staging を回復できるよう変えない。
 nonisolated enum VolumePublishArea: String, Sendable {
@@ -35,6 +36,8 @@ nonisolated struct VolumePublishTransaction: Sendable {
     var stagingLock: VolumePublishLock? = nil
     var isNetworkVolume = false
     var stampsProveContent = false
+    /// `validateHashes` が巻を並べて hash する。公開中の取引だけに渡し、journal には残さない。回復は一つずつ計算する。
+    var hashesConcurrently = false
     var metadataStore = ArchiveVolumeMetadataStore.shared
     var indexedURL: URL? = nil
     var oldProof: [String: VolumeFileStamp] = [:]
@@ -258,14 +261,39 @@ nonisolated struct VolumePublishTransaction: Sendable {
         inodes[volume.name] = info.st_ino
     }
 
+    /// 一つの巻の大きさと全文 hash を照合し、その直後に証拠にする stat を採る。
+    private func prove(_ volume: VolumePublishJournalRecord.NewVolume, in directory: VolumePublishDirectory) throws -> stat {
+        guard try volume.matches(in: directory), let info = try directory.info(volume.name) else { throw VolumePublishError.contentMismatch(volume.name) }
+        operations.didProve(directory.url.appendingPathComponent(volume.name))
+        return info
+    }
+    /// 全巻の `prove` を並べて実行し、巻の番号順に結果を返す。幅は concurrentPerform が機械に合わせ、呼び出した thread も加わる。
+    /// 失敗した巻より番号の大きい巻は省いてよい。省いた巻は nil で、番号順に結果を見る `validateHashes` は手前の失敗で止まる。
+    private func proveConcurrently(in directory: VolumePublishDirectory) -> [Result<stat, any Error>?] {
+        struct State { var results: [Result<stat, any Error>?]; var firstFailure = Int.max }
+        let volumes = record.newVolumes
+        let state = Mutex(State(results: .init(repeating: nil, count: volumes.count)))
+        DispatchQueue.concurrentPerform(iterations: volumes.count) { index in
+            guard state.withLock({ index < $0.firstFailure }) else { return }
+            let result = Result { try prove(volumes[index], in: directory) }
+            state.withLock {
+                $0.results[index] = result
+                if case .failure = result { $0.firstFailure = min($0.firstFailure, index) }
+            }
+        }
+        return state.withLock { $0.results }
+    }
     mutating func validateHashes(in directory: VolumePublishDirectory, inodes: [String: UInt64]? = nil) throws {
         try record.validate(stagingName: staging.url.lastPathComponent)
         guard !record.newVolumes.isEmpty else { throw VolumePublishError.validationFailed }
         try directory.verifyPath()
         try directory.requireAbsent(record.nextName)
         var identityChanged = false
-        for volume in record.newVolumes {
-            guard try volume.matches(in: directory), let info = try directory.info(volume.name) else { throw VolumePublishError.contentMismatch(volume.name) }
+        let volumes = record.newVolumes
+        let proven = hashesConcurrently && volumes.count > 1 ? proveConcurrently(in: directory) : .init(repeating: nil, count: volumes.count)
+        // 並べた結果も番号順に反映する。証拠の stat は採り直さない。採り直すと、hash した後の書き込みまで証明済みになる。
+        for (volume, result) in zip(volumes, proven) {
+            let info = try result?.get() ?? prove(volume, in: directory)
             if let inodes, inodes[volume.name] != info.st_ino { identityChanged = true }
             operations.didHash(directory.url.appendingPathComponent(volume.name))
             newProof[volume.name] = VolumeFileStamp(info)
