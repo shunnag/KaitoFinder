@@ -62,12 +62,7 @@ nonisolated final class ArchiveTabTests: XCTestCase {
     }
 
     @MainActor func testDocumentControllerOpeningAndReopeningUsesSelectedPolicyWithoutDuplicatingDocuments() async throws {
-        let key = ArchivePreferencesStore.Key.openingBehavior
-        let previous = UserDefaults.standard.object(forKey: key)
-        defer {
-            if let previous { UserDefaults.standard.set(previous, forKey: key) }
-            else { UserDefaults.standard.removeObject(forKey: key) }
-        }
+        let store = ArchivePreferencesStore.shared
         let fixture = try ScenarioFixture()
         let secondURL = try fixture.pythonArchive("second.zip", script: "with zipfile.ZipFile(p, 'w') as z: z.writestr('second.txt', b'second')")
         let thirdURL = try fixture.pythonArchive("third.zip", script: "with zipfile.ZipFile(p, 'w') as z: z.writestr('third.txt', b'third')")
@@ -94,17 +89,17 @@ nonisolated final class ArchiveTabTests: XCTestCase {
             if !documents.contains(where: { $0 === archive }) { documents.append(archive) }
             return (archive, wasOpen)
         }
-        UserDefaults.standard.set("newWindow", forKey: key)
+        store.preferences.openingBehavior = .newWindow
         let (first, _) = try await open(fixture.archive)
         let firstWindow = try XCTUnwrap(first.windowControllers.first?.window)
         firstWindow.makeMain()
-        UserDefaults.standard.set("newTab", forKey: key)
+        store.preferences.openingBehavior = .newTab
         let (second, _) = try await open(secondURL)
         let secondWindow = try XCTUnwrap(second.windowControllers.first?.window)
         try await scenarioWait { firstWindow.tabGroup === secondWindow.tabGroup }
         XCTAssertEqual(firstWindow.tabGroup?.windows.count, 2)
 
-        UserDefaults.standard.set("newWindow", forKey: key)
+        store.preferences.openingBehavior = .newWindow
         let (reopened, wasOpen) = try await open(fixture.archive)
         XCTAssertTrue(wasOpen)
         XCTAssertTrue(reopened === first)
@@ -120,12 +115,7 @@ nonisolated final class ArchiveTabTests: XCTestCase {
 
     @MainActor func testLaunchServicesOpenEventsFollowPreferenceWithSettingsInFront() async throws {
         NSApp.activate(ignoringOtherApps: true)
-        let key = ArchivePreferencesStore.Key.openingBehavior
-        let previous = UserDefaults.standard.object(forKey: key)
-        defer {
-            if let previous { UserDefaults.standard.set(previous, forKey: key) }
-            else { UserDefaults.standard.removeObject(forKey: key) }
-        }
+        let store = ArchivePreferencesStore.shared
         let fixture = try ScenarioFixture()
         let urls = try [fixture.archive] + (1...3).map { index in
             try fixture.pythonArchive("event-\(index).zip", script: "with zipfile.ZipFile(p, 'w') as z: z.writestr('note.txt', b'contents')")
@@ -155,7 +145,7 @@ nonisolated final class ArchiveTabTests: XCTestCase {
             }
             return try urls.map { try XCTUnwrap(NSDocumentController.shared.document(for: $0)?.windowControllers.first?.window) }
         }
-        UserDefaults.standard.set("newTab", forKey: key)
+        store.preferences.openingBehavior = .newTab
         let first = try await openEvent([urls[0]])[0]
         let settings = PreferencesWindowController()
         defer { settings.close() }
@@ -163,7 +153,7 @@ nonisolated final class ArchiveTabTests: XCTestCase {
         let second = try await openEvent([urls[1]])[0]
         try await scenarioWait { first.tabGroup === second.tabGroup }
         XCTAssertEqual(first.tabGroup?.windows.count, 2)
-        UserDefaults.standard.set("newWindow", forKey: key)
+        store.preferences.openingBehavior = .newWindow
         let others = try await openEvent(Array(urls[2...]))
         XCTAssertFalse(others[0].tabGroup === first.tabGroup)
         XCTAssertFalse(others[1].tabGroup === first.tabGroup)

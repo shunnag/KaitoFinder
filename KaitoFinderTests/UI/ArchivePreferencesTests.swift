@@ -271,10 +271,13 @@ nonisolated final class ArchivePreferencesTests: XCTestCase {
             let plan = ArchiveCreationController().creationPlan(sources: [], destination: URL(fileURLWithPath: "/tmp/injected.zip"), format: .zip)
             XCTAssertEqual(plan.options.powerPolicy, policy.writerPolicy)
         }
-        XCTAssertEqual(standardValues(), before)
+        // 戻した後の静的な読み取りが元の store の保存先を見ることを、差し替え中の最後の値とも既定値とも違う値で確かめる。
         Store.shared = original
-        XCTAssertEqual(Store.storedPowerPolicy(), Store.storedPowerPolicy(defaults: .standard))
-        XCTAssertEqual(Store.storedDictionaryLimitGiB(), Store.storedDictionaryLimitGiB(defaults: .standard))
+        original.preferences.powerPolicy = .alwaysUseAllCores
+        original.preferences.dictionaryLimitGiB = 8
+        XCTAssertEqual(Store.storedPowerPolicy(), .alwaysUseAllCores)
+        XCTAssertEqual(Store.storedDictionaryLimitGiB(), 8)
+        XCTAssertEqual(standardValues(), before)
     }
     #endif
 

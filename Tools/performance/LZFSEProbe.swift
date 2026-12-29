@@ -8,7 +8,7 @@ enum WriterError: Error {
 
 func encode(_ bytes: Data, mode: String, size: Int) throws -> Data {
     if mode == "baseline" {
-        let encoder = try LZFSEStreamEncoder()
+        let encoder = try AppleCompressionStreamEncoder(algorithm: .lzfse)
         var packed = Data()
         for start in stride(from: 0, to: bytes.count, by: IOChunk.size) {
             try encoder.write(bytes[start..<min(start + IOChunk.size, bytes.count)]) { packed.append($0) }
@@ -24,7 +24,7 @@ func encode(_ bytes: Data, mode: String, size: Int) throws -> Data {
         let block = bytes[start..<min(bytes.count, start + size)]
         var packed = Data()
         if mode == "stream" {
-            let encoder = try! LZFSEStreamEncoder()
+            let encoder = try! AppleCompressionStreamEncoder(algorithm: .lzfse)
             try! encoder.write(block, finish: true) { packed.append($0) }
         } else {
             packed = Data(count: block.count + 65536)
