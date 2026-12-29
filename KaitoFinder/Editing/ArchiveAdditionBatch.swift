@@ -11,7 +11,6 @@ nonisolated enum ArchiveAdditionBatch {
     static func add(_ items: [ArchiveImportPlan.Item], progress: Progress, ledger: ArchiveWriteProgress, additionBase: Int = 0,
                     didProcess: ((Int) throws -> Void)? = nil, mapError: (ArchiveAdditionError) -> any Error,
                     batch: ([ArchiveAddition], ((ArchiveAdditionEvent) throws -> Void)?) throws -> Void) throws {
-        // 空の batch でも add を呼ぶと追記用の writer を準備し、commit の方式が変わる。
         guard !items.isEmpty else { return }
         var callbackFailure: (any Error)?
         do {
