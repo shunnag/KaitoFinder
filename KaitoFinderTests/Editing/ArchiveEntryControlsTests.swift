@@ -371,7 +371,9 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         let catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf:
             root.appendingPathComponent("KaitoFinder/Resources/Localizable.xcstrings"))) as? [String: Any])
         let strings = try XCTUnwrap(catalog["strings"] as? [String: Any])
-        let sources = ["UI/ArchiveOutlineView.swift", "UI/ArchiveWindowController.swift", "UI/ArchiveToolbarItem.swift",
+        let sources = ["UI/ArchiveOutlineView.swift", "UI/ArchiveWindowController.swift", "UI/ArchiveWindowController+OpenWith.swift",
+                       "UI/ArchiveWindowController+DragAndDrop.swift", "UI/ArchiveWindowLayout.swift", "UI/ArchiveWindowOperation.swift",
+                       "UI/ArchiveListFilterCoordinator.swift", "UI/ArchiveToolbarItem.swift",
                        "UI/ArchiveEntryFormatter.swift", "UI/ArchiveLockedPlaceholderView.swift", "UI/ArchiveListLoadingIndicator.swift",
                        "App/AppDelegate.swift", "Documents/ArchiveUndoManager.swift", "UI/ExtractionProgressSheet.swift",
                        "Extraction/EntryMaterializer.swift", "Extraction/ArchiveFilePromise.swift", "Extraction/FilePromiseRegistry.swift",

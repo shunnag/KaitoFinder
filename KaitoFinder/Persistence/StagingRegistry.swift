@@ -34,25 +34,15 @@ nonisolated final class StagingRegistry: Sendable {
 
     struct Temporary: Sendable {
         let registry: StagingRegistry
-        let pendingWork: PendingWorkRegistry
-        func remove() { pendingWork.removeAndUnregister(registry.root) }
+        fileprivate let directory: PendingWorkRegistry.WorkDirectory
+        func remove() { directory.remove() }
     }
 
     static func temporary(beside archive: URL, pendingWork: PendingWorkRegistry = .shared) throws -> Temporary {
-        let directory = archive.deletingLastPathComponent()
-            .appendingPathComponent(WorkAreaName.staging + UUID().uuidString, isDirectory: true)
-        try pendingWork.register(directory)
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                   attributes: [.posixPermissions: 0o700])
-            try pendingWork.recordIdentity(directory)
-        } catch {
-            pendingWork.removeAndUnregister(directory)
-            throw error
-        }
+        let directory = try pendingWork.makeWorkDirectory(named: WorkAreaName.staging, beside: archive, onRegistrationFailure: .throw)
         // 即時編集の入力と台帳は保存先にまとめ、終了時は親ごと回収する。
-        return Temporary(registry: StagingRegistry(root: directory, fileURL: directory.appendingPathComponent("staging.json")),
-                         pendingWork: pendingWork)
+        return Temporary(registry: StagingRegistry(root: directory.url, fileURL: directory.url.appendingPathComponent("staging.json")),
+                         directory: directory)
     }
 
     nonisolated final class Lease: Sendable {

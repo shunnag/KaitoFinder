@@ -27,6 +27,11 @@ nonisolated struct ArchiveImportPlan: Sendable {
         func rebased(under folder: String) -> Self {
             folder.isEmpty ? self : Self(url: url, path: folder + "/" + path, isDirectory: isDirectory, byteCount: byteCount)
         }
+
+        /// 一括追加に渡す形。フォルダは中身を読ませず、日時を指定しない空の directory にする。
+        var addition: ArchiveAddition {
+            ArchiveAddition(path: path, source: isDirectory ? .directory(modificationDate: nil) : .contents(of: url))
+        }
     }
     struct Failure: Sendable {
         let name: String
