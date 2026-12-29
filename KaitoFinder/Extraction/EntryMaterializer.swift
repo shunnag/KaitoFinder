@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import KaitoKit
+import Synchronization
 
 /// ファイル属性だけでなく、一時コピーの出自を文書の再オープンにも引き継ぐ。
 nonisolated enum ArchiveTemporaryCopy {
@@ -25,6 +26,10 @@ actor EntryMaterializer {
     private let temporaryDirectory: ExtractionTemporaryDirectory
     private var documentDirectory: URL?
     private var closed = false
+    #if DEBUG
+    /// 項目を読むために開いた reader の数。保存前モードの読み取りは数えない。
+    nonisolated let readerOpenCount = Mutex(0)
+    #endif
 
     init(session: ArchiveSession, temporaryDirectory: ExtractionTemporaryDirectory = ExtractionTemporaryDirectory()) {
         self.session = session
@@ -35,12 +40,12 @@ actor EntryMaterializer {
                      didWrite: (@Sendable (Int) -> Void)? = nil) async throws -> URL {
         if closed || progress.isCancelled || Task.isCancelled { throw CancellationError() }
         if documentDirectory == nil { documentDirectory = try temporaryDirectory.create() }
-        return try await Self.extract(payload, session: session, documentDirectory: documentDirectory!,
+        return try await Self.extract(payload, for: self, session: session, documentDirectory: documentDirectory!,
                                       progress: progress, didWrite: didWrite)
     }
 
-    @concurrent private static func extract(_ payload: ArchiveEntryPayload, session: ArchiveSession,
-                                            documentDirectory: URL, progress: Progress,
+    @concurrent private static func extract(_ payload: ArchiveEntryPayload, for materializer: EntryMaterializer,
+                                            session: ArchiveSession, documentDirectory: URL, progress: Progress,
                                             didWrite: (@Sendable (Int) -> Void)?) async throws -> URL {
         let entries: [KaitoKit.ArchiveEntry]
         if session.usesPendingReading {
@@ -57,6 +62,9 @@ actor EntryMaterializer {
         let directory = try ExtractionTemporaryDirectory(root: documentDirectory).create()
         let url = directory.appendingPathComponent(leaf)
         do {
+            #if DEBUG
+            if !session.usesPendingReading { materializer.readerOpenCount.withLock { $0 += 1 } }
+            #endif
             let result = try await ExtractionService.extract([payload], from: session, to: url,
                 progress: progress, promisedItem: payload, readOnly: true, didWrite: didWrite)
             try ArchiveCopyOut.check(result)
