@@ -107,15 +107,20 @@ actor ArchiveSession {
         }
     }
     private var encryptsSevenZipHeaders = false
-    /// 今の reader の一覧から求めた値。install が reader と一緒に改める。
-    private var encryptionFacts: ArchiveEncryptionFacts
+    /// 今の reader の一覧から求めた値。開く・読み直すだけの session に全項目を調べさせないよう、最初に要るときに求める。
+    /// 前の reader の値を残さないよう、install と close が捨てる。
+    private var computedEncryptionFacts: ArchiveEncryptionFacts?
+    private var encryptionFacts: ArchiveEncryptionFacts {
+        if let computedEncryptionFacts { return computedEncryptionFacts }
+        let facts = ArchiveEncryptionFacts(entries: hasEncryptedEntries ? reader?.entries ?? [] : [])
+        computedEncryptionFacts = facts
+        return facts
+    }
     private(set) var sourceIdentity: ArchiveSetIdentity
     nonisolated private let volumeLayoutStorage: Mutex<ArchiveVolumeLayout?>
     nonisolated var volumeLayout: ArchiveVolumeLayout? { volumeLayoutStorage.withLock { $0 } }
     nonisolated let writerOptions: @Sendable (GyoshukuKit.ArchiveFormat) -> WriterOptions
     nonisolated private let importOptions: @Sendable () -> ArchiveImportPlan.Options
-    /// 文書の設定から直に作る実行の方針。渡されなければ、executionPolicy が writerOptions から求める。
-    nonisolated let executionPolicySource: (@Sendable () -> ArchiveExecutionPolicy)?
     private(set) var quarantine: Data?
 
     // MARK: - 開く・読み出しの門
@@ -123,8 +128,7 @@ actor ArchiveSession {
     init(url: URL, password: String? = nil, splitEditing: ArchiveCapabilities.SplitEditing = .refused,
          volumeMetadataStore: ArchiveVolumeMetadataStore = .shared,
          writerOptions: @escaping @Sendable (GyoshukuKit.ArchiveFormat) -> WriterOptions = { _ in WriterOptions() },
-         importOptions: @escaping @Sendable () -> ArchiveImportPlan.Options = { .init() },
-         executionPolicy: (@Sendable () -> ArchiveExecutionPolicy)? = nil) throws {
+         importOptions: @escaping @Sendable () -> ArchiveImportPlan.Options = { .init() }) throws {
         self.splitEditing = splitEditing
         self.volumeMetadataStore = volumeMetadataStore
         sourceURLStorage = Mutex(url)
@@ -136,7 +140,6 @@ actor ArchiveSession {
             return options
         }
         self.importOptions = importOptions
-        executionPolicySource = executionPolicy
         let options = ReaderOptions.kaitoFinder(password: password)
         dictionarySizeStorage = Mutex(options.limits.maxDictionarySize)
         let original = try ArchiveSetIdentity.capture(url: url)
@@ -155,12 +158,10 @@ actor ArchiveSession {
         // 同期の init は actor に隔離されず install を呼べないので、同じ値をここで据える。
         self.reader = reader
         formatStorage = Mutex(reader.format)
-        let facts = ArchiveEncryptionFacts(entries: reader.entries)
-        encryptionFacts = facts
         // 開いたばかりの reader を渡し、編集可否のために書庫を開き直さない（actor 内で所有したまま読む）。
         capabilitiesStorage = Mutex(ArchiveCapabilities.inspect(reader: reader, url: url, password: password,
             splitLayout: layout, splitEditing: splitEditing, mixedVolumes: metadata.mixed))
-        encryptionStorage = Mutex(EncryptionState(hasEncryptedEntries: !facts.encryptedPositions.isEmpty,
+        encryptionStorage = Mutex(EncryptionState(hasEncryptedEntries: reader.entries.contains(where: \.isEncrypted),
                                                   hasKnownPassword: password != nil))
         encryptsSevenZipHeaders = try Self.hasEncryptedHeaders(of: reader, url: url, password: password)
         guard try Self.currentIdentity(url: url, layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
@@ -306,11 +307,11 @@ actor ArchiveSession {
     @discardableResult private func verify(_ entries: [ArchiveEntry], using reader: ArchiveReader,
                                            progress: Progress? = nil, dictionarySize: UInt64? = nil) throws -> Set<Int> {
         guard !entries.isEmpty else { return [] }
-        let policy = executionPolicy
-        let threads = policy.explicitThreads
-            ?? ArchiveHardware.current.automaticCompressionThreads(powerPolicy: policy.powerPolicy.writerPolicy)
+        let options = writerOptions(passwordFormat ?? .zip)
+        let threads = options.compressionThreads
+            ?? ArchiveHardware.current.automaticCompressionThreads(powerPolicy: options.powerPolicy)
         return try ArchivePasswordVerification.verify(entries, using: reader, workers: max(1, threads), progress: progress,
-                                                       dictionarySize: dictionarySize ?? policy.dictionarySize)
+                                                       dictionarySize: dictionarySize ?? dictionarySizeLimit)
     }
 
     // MARK: - 閉じる
@@ -319,7 +320,7 @@ actor ArchiveSession {
         closed = true
         password = nil
         reader = nil
-        encryptionFacts = .init()
+        computedEncryptionFacts = nil
         clearFolderIndex()
         clearVerification()
         promptStorage.withLock { $0 = nil }
@@ -919,7 +920,7 @@ actor ArchiveSession {
     // パスワードなしで一覧を読めるかを、開き直して調べる。
     private static func hasEncryptedHeaders(of reader: ArchiveReader, url: URL, password: String?, afterPublication: Bool = false) throws -> Bool {
         guard reader.format == .sevenZip, password != nil else { return false }
-        if let snapshot = reader.sevenZipEditingSnapshot() { return snapshot.header.isEncrypted }
+        if let isEncrypted = reader.sevenZipHeaderIsEncrypted() { return isEncrypted }
         do {
             #if DEBUG
             try willProbeEncryptedHeadersForTesting.get()?()
@@ -938,14 +939,13 @@ actor ArchiveSession {
     /// 値ごとの Mutex は分けたままだが、actor の中では await を挟まずに揃える。編集可否は、環境も調べる呼び出し側が続けて改める。
     private func install(_ replacement: ArchiveReader, dictionarySizeLimit: UInt64, layout: ArchiveVolumeLayout?) {
         reader = replacement
+        computedEncryptionFacts = nil
         clearFolderIndex()
-        let facts = ArchiveEncryptionFacts(entries: replacement.entries)
-        encryptionFacts = facts
         dictionarySizeStorage.withLock { $0 = dictionarySizeLimit }
         formatStorage.withLock { $0 = replacement.format }
         volumeLayoutStorage.withLock { $0 = layout }
         encryptionStorage.withLock {
-            $0 = EncryptionState(hasEncryptedEntries: !facts.encryptedPositions.isEmpty, hasKnownPassword: password != nil)
+            $0 = EncryptionState(hasEncryptedEntries: replacement.entries.contains(where: \.isEncrypted), hasKnownPassword: password != nil)
         }
     }
 

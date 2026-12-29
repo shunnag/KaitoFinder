@@ -55,9 +55,6 @@ import Synchronization
     nonisolated private var sessionImportOptions: @Sendable () -> ArchiveImportPlan.Options {
         { [preferencesSnapshot] in preferencesSnapshot.value.withLock { $0.importOptions } }
     }
-    nonisolated private var sessionExecutionPolicy: @Sendable () -> ArchiveExecutionPolicy {
-        { [preferencesSnapshot] in preferencesSnapshot.value.withLock { ArchiveExecutionPolicy(preferences: $0) } }
-    }
     var session: ArchiveSession? {
         contentsStorage.withLock { if case .open(let session) = $0 { session } else { nil } }
     }
@@ -260,8 +257,7 @@ import Synchronization
             if let adopted = preopened?.adopt(into: self, from: url) { contents = adopted }
             else {
                 contents = .open(try ArchiveSession(url: url, splitEditing: .init(saveBehavior),
-                    volumeMetadataStore: volumeMetadataStore, writerOptions: sessionWriterOptions, importOptions: sessionImportOptions,
-                    executionPolicy: sessionExecutionPolicy))
+                    volumeMetadataStore: volumeMetadataStore, writerOptions: sessionWriterOptions, importOptions: sessionImportOptions))
             }
         }
         catch KaitoError.passwordRequired {
@@ -295,7 +291,7 @@ import Synchronization
     func unlock(password: String, remember: Bool = false, vaultGeneration: UInt64? = nil) async throws {
         guard !closed, let url = lockedURL else { throw CancellationError() }
         let opened = try await Self.openArchive(url, password: password, writerOptions: sessionWriterOptions,
-                                                importOptions: sessionImportOptions, executionPolicy: sessionExecutionPolicy, splitEditing: .init(saveBehavior),
+                                                importOptions: sessionImportOptions, splitEditing: .init(saveBehavior),
                                                 volumeMetadataStore: volumeMetadataStore)
         guard !closed, !Task.isCancelled, lockedURL == url else {
             await opened.close()
@@ -721,8 +717,7 @@ import Synchronization
         // 新しい reader・capabilities・identity が揃うまでは文書の参照先を変えない。
         // 作成 transaction の公開後は、遅れて届いた取消しで成功を隠さない。
         let opened = try await Self.openArchive(url, password: password, writerOptions: sessionWriterOptions,
-                                                importOptions: sessionImportOptions, executionPolicy: sessionExecutionPolicy,
-                                                checksCancellation: false, splitEditing: .init(saveBehavior),
+                                                importOptions: sessionImportOptions, checksCancellation: false, splitEditing: .init(saveBehavior),
                                                 volumeMetadataStore: volumeMetadataStore)
         guard !closed, session === oldSession else {
             await opened.close()

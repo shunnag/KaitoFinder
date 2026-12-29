@@ -1,13 +1,13 @@
 import Darwin
 import Foundation
-@testable import GyoshukuKit
+import GyoshukuKit
 @_spi(SevenZipEditLayout) import KaitoKit
 import Synchronization
 import XCTest
 @testable import KaitoFinder
 
 /// ArchiveSession が reader を差し替えるたびに公開する値、パスワードの変更と保存の再試行、編集可否の通知、
-/// header の暗号化の判定、保存前モードの ZIP の検証回数を固定する。
+/// header の暗号化の判定、暗号化の事実を求める回数、保存前モードの ZIP の検証回数を固定する。
 /// 観測点は公開の property・encryptionSettings・ArchiveStageDiagnostics・ArchiveReservationDiagnostics・kaitoFinderOpenCount。
 nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
     private enum Entry: CaseIterable { case immediate, deferred }
@@ -544,6 +544,46 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
         }
     }
 
+    // MARK: - 暗号化の事実
+
+    /// 開く・読み直すだけでは一覧を調べず、最初に要るときに reader ごとに一度だけ調べる。暗号化した項目が無ければ調べない。
+    func testEncryptionFactsAreComputedOncePerReaderOnFirstUse() async throws {
+        for (format, password) in [(.zip, "secret"), (.sevenZip, "secret"), (.zip, nil)] as [(GyoshukuKit.ArchiveFormat, String?)] {
+            let directory = try ArchiveTestDirectory(), label = "\(format) \(password ?? "plain")", walks = Mutex<[Int]>([])
+            let url = try archive(directory.url, format: format, settings: .init(password: password, zipEncryption: .zipCrypto))
+            try await ArchiveEncryptionFacts.willComputeForTesting.withValue({ count in walks.withLock { $0.append(count) } }) {
+                let session = try ArchiveSession(url: url, password: password), count = await session.entries().count
+                let once = password == nil ? [] : [count]
+                XCTAssertEqual(session.hasEncryptedEntries, password != nil, label)
+                XCTAssertEqual(walks.withLock { $0 }, [], label + " open")
+                try await session.reloadAfterMutation()
+                XCTAssertEqual(walks.withLock { $0 }, [], label + " reload")
+                for _ in 0..<3 {
+                    _ = try await session.deferredSnapshot()
+                    _ = await session.encryptionSettings()
+                    XCTAssertEqual(walks.withLock { $0 }, once, label + " reservation")
+                }
+                try await session.reloadAfterMutation()
+                XCTAssertEqual(walks.withLock { $0 }, once, label + " second reload")
+                _ = try await session.deferredSnapshot()
+                XCTAssertEqual(walks.withLock { $0 }, once + once, label + " second reader")
+
+                // 鍵の分かる保存の後の再読込は、検証した項目を引き継ぐために調べ、続く予約がその値を使う。
+                walks.withLock { $0.removeAll() }
+                var pending = ArchivePendingChanges()
+                pending.createdFolders = [.init(id: UUID(), path: "new/")]
+                let result = try await save(pending, session)
+                XCTAssertNil(result.reloadFailure, label)
+                _ = try await session.deferredSnapshot()
+                XCTAssertEqual(walks.withLock { $0 }, once.map { $0 + 1 }, label + " save")
+
+                await session.close()
+                let closed = await session.encryptionSettings()
+                XCTAssertEqual(closed, .init(), label + " close")
+            }
+        }
+    }
+
     // MARK: - 保存前モードの ZIP の検証
 
     /// 中央ディレクトリと local header の照合は、準備・予約・保存を通して一世代に一度だけ行う。
@@ -588,37 +628,6 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
 
     // MARK: - 実行の方針
 
-    /// 渡した設定の値をそのまま使い、方針を知るために WriterOptions を作らない。辞書上限は reader を開いたときの値。
-    func testPasswordVerificationUsesThePolicyOfThePreferences() async throws {
-        let directory = try ArchiveTestDirectory(), url = directory.url.appendingPathComponent("many.zip")
-        let writer = try ArchiveWriter.create(url: url, options: .init(compressionMethod: .stored, password: "secret", zipEncryption: .zipCrypto))
-        for index in 0..<80 { try writer.add(data: Data([UInt8(index)]), as: "item-\(index)") }
-        try writer.finish()
-        for (threads, expected) in [(3, 3), (0, 5)] {
-            let current = Mutex(ArchivePreferences()), writerOptions = ArchiveTestCounter()
-            let workers = Mutex<[Int]>([]), asked = Mutex<[CompressionPowerPolicy]>([])
-            let session = try ArchiveSession(url: url, writerOptions: { _ in writerOptions.increment(); return WriterOptions(compressionThreads: 1) },
-                                             executionPolicy: { current.withLock { ArchiveExecutionPolicy(preferences: $0) } })
-            // 開いた後の設定の変更にも従う。
-            current.withLock { $0 = ArchivePreferences(compressionThreads: threads, powerPolicy: .alwaysUseAllCores) }
-            XCTAssertEqual(session.executionPolicy, .init(powerPolicy: .alwaysUseAllCores, explicitThreads: threads == 0 ? nil : threads,
-                                                          dictionarySize: session.dictionarySizeLimit))
-            session.setPasswordPrompt(PasswordPrompts.fixed("secret"))
-            try await WriterOptions.$testingAutomaticThreads.withValue({ policy in
-                asked.withLock { $0.append(policy) }
-                return 5
-            }) {
-                try await ArchivePasswordVerification.observer.withValue({ event in
-                    if case .workers(let count) = event { workers.withLock { $0.append(count) } }
-                }) { _ = try await session.preparedPassword() }
-            }
-            XCTAssertEqual(workers.withLock { $0.last }, expected)
-            XCTAssertEqual(Set(asked.withLock { $0 }), threads == 0 ? [.alwaysUseAllCores] : [])
-            XCTAssertEqual(writerOptions.value, 0)
-            await session.close()
-        }
-    }
-
     /// 文書が直に開いた書庫も、先に開いた書庫を文書が引き取った後も、その文書の今の設定から方針を作る。
     @MainActor func testDocumentSessionsReadThePolicyFromTheirPreferences() async throws {
         let directory = try ArchiveTestDirectory(), url = try archive(directory.url, format: .zip)
@@ -627,7 +636,6 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
         try document.read(from: url, ofType: "public.zip-archive")
         closeDocumentAfterTest(document, controller: nil, retaining: (directory, defaults))
         let session = try XCTUnwrap(document.session)
-        XCTAssertNotNil(session.executionPolicySource)
         for (threads, power) in [(7, .alwaysUseAllCores), (0, .reduceInLowPowerMode)] as [(Int, ArchivePreferences.PowerPolicy)] {
             store.preferences.compressionThreads = threads
             store.preferences.powerPolicy = power
