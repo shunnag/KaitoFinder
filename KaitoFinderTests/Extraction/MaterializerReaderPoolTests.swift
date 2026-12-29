@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import GyoshukuKit
-import KaitoKit
+@testable import KaitoKit
 import Synchronization
 import XCTest
 @testable import KaitoFinder
@@ -109,6 +109,15 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         let writer = try ArchiveWriter.create(url: url, format: format, options: options)
         for item in items { try writer.add(data: item.data, as: item.name) }
         try writer.finish()
+    }
+
+    /// LZMA2 が 1 MiB ごとに復号を始め直せる solid の 7z。1 MiB の項目が二つ以上あれば、KaitoKit は並列に復号する。
+    private static func writeRestartableArchive(_ items: [(name: String, data: Data)], to archive: URL, in directory: ArchiveTestDirectory) throws {
+        let files = directory.url.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: false)
+        for item in items { try item.data.write(to: files.appendingPathComponent(item.name)) }
+        try ArchiveTestDirectory.run(ExternalTool.sevenZip, ["a", "-bso0", "-ms=on", "-m0=lzma2:d=1m:c=1m", "-mmt=4", archive.path]
+            + items.map(\.name), in: files)
     }
 
     private static func fixture(_ path: String) throws -> Data {
@@ -418,6 +427,44 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
             XCTAssertTrue((1...2).contains(idle), "\(idle)")
             await subject.close()
         }
+    }
+
+    // MARK: - 復号のメモリ予算
+
+    /// process のすべての復号が分け合うメモリ予算の残り。
+    private static var availableDecodeMemory: Int { FinderArchiveLimits.decodeMemory.availableBytes }
+
+    /// 前のテストの reader と復号が、予算をすべて返し終えるまで待つ。
+    @MainActor private func waitForFreeDecodeMemory() async throws {
+        try await waitUntil(timeout: .seconds(30), "復号のメモリ予算が返ること: \(Self.availableDecodeMemory)") {
+            Self.availableDecodeMemory == FinderArchiveLimits.decodeMemory.capacity
+        }
+    }
+
+    /// solid folder の途中で止まった reader を残せるだけ残しても、全体の展開やほかの文書が並列に復号できる予算を残す。
+    @MainActor func testIdleReadersLeaveDecodeMemoryForOtherDecoders() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("budget.7z")
+        let items = (0..<8).map { (name: "item\($0).bin", data: Self.data($0, count: 1 << 20)) }
+        try Self.writeRestartableArchive(items, to: archive, in: directory)
+        try await waitForFreeDecodeMemory()
+        let capacity = FinderArchiveLimits.decodeMemory.capacity
+        let subject = try Subject(archive, in: directory), materializer = subject.materializer
+        let payloads = await subject.payloads(), gate = ScenarioGate()
+        defer { gate.release() }
+        // 一つ目の読み取りを途中で止めている間に二つ目を読み、別の reader を開かせる。
+        let first = Task { try await materializer.materialize(payloads[0], progress: Progress(), didWrite: { _ in gate.pauseOnce() }) }
+        try await waitUntil { gate.isEntered }
+        let second = await subject.materialized(payloads[1])
+        XCTAssertEqual(second, .bytes(items[1].data))
+        gate.release()
+        let copy = try await first.value, idle = await materializer.idleReaderCount
+        XCTAssertEqual(try Data(contentsOf: copy), items[0].data)
+        XCTAssertEqual(idle, 2)
+        // 並列復号の途中で止まっていなければ何も持たず、下の確認に意味がない。
+        XCTAssertLessThan(Self.availableDecodeMemory, capacity)
+        XCTAssertGreaterThanOrEqual(Self.availableDecodeMemory, capacity / 2)
+        await subject.close()
+        try await waitForFreeDecodeMemory()
     }
 
     // MARK: - reader の使い回しと後始末

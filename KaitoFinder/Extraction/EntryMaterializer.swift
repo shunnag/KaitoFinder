@@ -149,7 +149,7 @@ actor EntryMaterializer {
             reusing: retained?.revision, progress: progress)
         let reader: RetainedReader
         if let opened {
-            reader = RetainedReader(opened, revision: revision)
+            reader = RetainedReader(try materializer.limitingDecodeMemory(of: opened), revision: revision)
             #if DEBUG
             let serial = materializer.readerOpenCount.withLock { $0 += 1; return $0 }
             reader.serial.withLock { $0 = serial }
@@ -175,6 +175,15 @@ actor EntryMaterializer {
     private static func solidGroup(_ entry: KaitoKit.ArchiveEntry) -> Int? { entry.solidGroup >= 0 ? entry.solidGroup : nil }
 
     // MARK: - 残しておく reader
+
+    /// KaitoKit の 7z の reader は、solid folder の途中で止まっている間、並列復号のメモリの予約を持ち続ける。予約の既定は、
+    /// すべての復号が分け合う予算の全部なので、残せる reader を合わせても予算の半分までになる分け前に替え、全体の展開やほかの文書に残す。
+    /// ほかの形式の reader が読み終えた後も持つのは、先読みした出力などの実際の大きさだけなので、替えない（StuffIt や ISO 9660 の DMG
+    /// では、替えるために一覧を読み直すことにもなる）。
+    private nonisolated func limitingDecodeMemory(of reader: sending ArchiveReader) throws -> sending ArchiveReader {
+        guard maximumIdleReaders > 0, reader.format == .sevenZip else { return reader }
+        return try reader.reopenForFinder(workers: 2 * maximumIdleReaders)
+    }
 
     /// `solidGroup` の項目を読む reader を取り出す。空いているものがなければ、ほかの読み取りを待たずに nil を返す。
     private func takeReader(for solidGroup: Int?) -> RetainedReader? {
