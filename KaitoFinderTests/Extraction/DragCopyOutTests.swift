@@ -248,6 +248,7 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         registry.began(sessionID: 43, promises: promises.map(\.id))
         let queue = try XCTUnwrap(promises.first?.provider.delegate as? ArchiveFilePromise).debugExtractionQueue
         let delegates = try promises.map { try XCTUnwrap($0.provider.delegate as? ArchiveFilePromise) }
+        queue.expectedRowCount.withLock { $0 = count }
         let completed = expectation(description: "Independent promises")
         completed.expectedFulfillmentCount = count
         let callbackCount = Mutex(0), callbacksFinished = AsyncGate()
@@ -300,12 +301,14 @@ nonisolated final class DragCopyOutTests: XCTestCase {
     }
 
     /// `rows` を一度に drag し、`output` へそれぞれの名前で書き出す。自動の並列数は `threads` に差し替える。
+    /// 書き出しは、すべての行が queue に届いてから始まる。
     @MainActor private func startDrag(_ rows: [(path: String, isDirectory: Bool)], from session: ArchiveSession, fixture: Fixture,
                                       to output: URL, threads: Int, queue: ArchivePromiseExtractionQueue = .init(),
                                       didWrite: (@Sendable (Int) -> Void)? = nil) -> Drag {
         let completed = expectation(description: "Promises")
         completed.expectedFulfillmentCount = rows.count
         let drag = Drag(queue: queue, completed: completed)
+        queue.expectedRowCount.withLock { $0 += rows.count }
         WriterOptions.$testingAutomaticThreads.withValue({ _ in threads }) {
             for row in rows {
                 let path = row.path
@@ -486,6 +489,7 @@ nonisolated final class DragCopyOutTests: XCTestCase {
         try await waitUntil { meter.active == threads }
         let late = startDrag([("folder1", true)], from: session, fixture: fixture, to: fixture.output, threads: threads,
                              queue: first.queue, didWrite: { _ in meter.enter() })
+        try await waitUntil { first.queue.scheduledRowCount.withLock { $0 } == 2 }
         try await assertStays({ meter.active == threads }, for: .milliseconds(200))
         XCTAssertEqual(first.queue.activeCount.withLock { $0 }, 1)
         meter.release()

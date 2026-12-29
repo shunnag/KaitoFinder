@@ -19,6 +19,10 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
     let activeCount = Mutex(0)
     let maximumActiveCount = Mutex(0)
     let processedIndices = Mutex<[Int]>([])
+    /// テストで、この数の行が届くまで書き出しを始めない。一度に drag した行の届く時刻がずれても、同じ回に並べる。
+    let expectedRowCount = Mutex(0)
+    /// 分類を終えて、書き出しの順番に並べた行の数。
+    let scheduledRowCount = Mutex(0)
 #endif
 
     func enqueue(_ job: Job) {
@@ -60,6 +64,9 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
 
         private func startScheduling(_ queue: ArchivePromiseExtractionQueue, coalescing: Bool = false) {
             guard !scheduling else { return }
+#if DEBUG
+            guard sequence + incoming.count >= queue.expectedRowCount.withLock({ $0 }) else { return }
+#endif
             scheduling = true
             Task {
                 // AppKit の行ごとの callback をまとめ、到着済みの行をアーカイブ順に流す。
@@ -98,6 +105,9 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
                     pending.append(.init(job: job, resources: resources, threads: threads,
                         order: entries.map(\.index).min() ?? job.payload.entryIndex ?? Int.max, sequence: sequence))
                     sequence += 1
+#if DEBUG
+                    queue.scheduledRowCount.withLock { $0 = sequence }
+#endif
                 }
             }
             pending.sort { $0.order == $1.order ? $0.sequence < $1.sequence : $0.order < $1.order }
