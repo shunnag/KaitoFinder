@@ -108,6 +108,8 @@ actor ArchiveSession {
         }
     }
     private var encryptsSevenZipHeaders = false
+    /// 今の reader の一覧から求めた値。install が reader と一緒に改める。
+    private var encryptionFacts: ArchiveEncryptionFacts
     private(set) var sourceIdentity: ArchiveSetIdentity
     nonisolated private let volumeLayoutStorage: Mutex<ArchiveVolumeLayout?>
     nonisolated var volumeLayout: ArchiveVolumeLayout? { volumeLayoutStorage.withLock { $0 } }
@@ -148,12 +150,15 @@ actor ArchiveSession {
         singleFileReference = Self.fileReference(for: url, layout: layout)
         volumeLayoutStorage = Mutex(layout)
         quarantine = try ExtractionQuarantine.firstValue(from: layout?.volumes.map(\.url) ?? [url]) {} ?? metadata.quarantine
+        // 同期の init は actor に隔離されず install を呼べないので、同じ値をここで据える。
         self.reader = reader
         formatStorage = Mutex(reader.format)
+        let facts = ArchiveEncryptionFacts(entries: reader.entries)
+        encryptionFacts = facts
         // 開いたばかりの reader を渡し、編集可否のために書庫を開き直さない（actor 内で所有したまま読む）。
         capabilitiesStorage = Mutex(ArchiveCapabilities.inspect(reader: reader, url: url, password: password,
             splitLayout: layout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata.mixed))
-        encryptionStorage = Mutex(EncryptionState(hasEncryptedEntries: reader.entries.contains(where: \.isEncrypted),
+        encryptionStorage = Mutex(EncryptionState(hasEncryptedEntries: !facts.encryptedPositions.isEmpty,
                                                   hasKnownPassword: password != nil))
         encryptsSevenZipHeaders = try Self.hasEncryptedHeaders(url: url, format: reader.format, password: password)
         guard try Self.currentIdentity(url: url, layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
@@ -264,11 +269,9 @@ actor ArchiveSession {
                                                   dictionarySize: options.limits.maxDictionarySize)
                         try checkReadRequest(generation: expectedGeneration)
                         // 間違った候補は保持しない。採用は検証が最後まで成功した時だけ。
-                        reader = replacement
-                        clearFolderIndex()
-                        dictionarySizeStorage.withLock { $0 = options.limits.maxDictionarySize }
                         password = candidate
                         passwordRevision &+= 1
+                        install(replacement, dictionarySizeLimit: options.limits.maxDictionarySize, layout: volumeLayout)
                         verifiedEntries = verified
                         rememberVerification()
                         refreshCapabilities()
@@ -314,6 +317,7 @@ actor ArchiveSession {
         closed = true
         password = nil
         reader = nil
+        encryptionFacts = .init()
         clearFolderIndex()
         clearVerification()
         promptStorage.withLock { $0 = nil }
@@ -630,12 +634,9 @@ actor ArchiveSession {
         let assembled = try replacement.volumeSet.map { ArchiveSetIdentity(volumeSet: $0) } ?? ArchiveSetIdentity.capture(url: url)
         guard assembled.volumes == identity.volumes,
               try ArchiveSetIdentity.capture(layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
-        reader = replacement
-        clearFolderIndex()
-        dictionarySizeStorage.withLock { $0 = options.limits.maxDictionarySize }
         sourceURLStorage.withLock { $0 = url }
         sourceIdentity = identity
-        volumeLayoutStorage.withLock { $0 = layout }
+        install(replacement, dictionarySizeLimit: options.limits.maxDictionarySize, layout: layout)
         refreshCapabilities()
     }
 
@@ -795,7 +796,7 @@ actor ArchiveSession {
 
     func encryptionSettings() -> ArchiveEncryptionSettings {
         ArchiveEncryptionSettings(password: hasEncryptedEntries || encryptsSevenZipHeaders ? password : nil,
-                                  zipEncryption: ArchiveEncryptionSettings.zipMethod(in: reader?.entries ?? []),
+                                  zipEncryption: encryptionFacts.zipEncryption,
                                   encryptsSevenZipHeaders: encryptsSevenZipHeaders)
     }
 
@@ -804,12 +805,13 @@ actor ArchiveSession {
         let span = ArchiveStageDiagnostics.begin(.passwordVerification)
         defer { span?.end() }
         #endif
-        let reader = try requireCurrentReader()
-        let encrypted = reader.entries.filter(\.isEncrypted)
-        if !encrypted.isEmpty, password == nil {
+        let reader = try requireCurrentReader(), positions = encryptionFacts.encryptedPositions
+        if !positions.isEmpty, password == nil {
             throw ExtractionFailure.refused(ArchiveCapabilities(refusal: .encrypted).readOnlyReason!)
         }
-        mergeVerification(try verify(encrypted.filter { !verifiedEntries.contains($0.index) }, using: reader, progress: progress))
+        let entries = reader.entries
+        mergeVerification(try verify(positions.compactMap { verifiedEntries.contains(entries[$0].index) ? nil : entries[$0] },
+                                     using: reader, progress: progress))
     }
 
     func updatePassword(_ action: ArchivePasswordAction, settings: ArchiveEncryptionSettings,
@@ -906,9 +908,6 @@ actor ArchiveSession {
         let capabilities = ArchiveCapabilities.inspect(reader: reader, url: sourceURL, password: password,
             splitLayout: volumeLayout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata?.mixed ?? true)
         capabilitiesStorage.withLock { $0 = capabilities }
-        encryptionStorage.withLock {
-            $0 = EncryptionState(hasEncryptedEntries: reader.entries.contains(where: \.isEncrypted), hasKnownPassword: password != nil)
-        }
         notifyCapabilitiesChanged()
     }
 
@@ -935,13 +934,28 @@ actor ArchiveSession {
 
     // MARK: - 変更後の再読込と取り消しの復元
 
+    /// reader と、その reader から決まる公開の値を一緒に改める。password と sourceURL は呼び出し側が先に据える。
+    /// 値ごとの Mutex は分けたままだが、actor の中では await を挟まずに揃える。編集可否は、環境も調べる呼び出し側が続けて改める。
+    private func install(_ replacement: ArchiveReader, dictionarySizeLimit: UInt64, layout: ArchiveVolumeLayout?) {
+        reader = replacement
+        clearFolderIndex()
+        let facts = ArchiveEncryptionFacts(entries: replacement.entries)
+        encryptionFacts = facts
+        dictionarySizeStorage.withLock { $0 = dictionarySizeLimit }
+        formatStorage.withLock { $0 = replacement.format }
+        volumeLayoutStorage.withLock { $0 = layout }
+        encryptionStorage.withLock {
+            $0 = EncryptionState(hasEncryptedEntries: !facts.encryptedPositions.isEmpty, hasKnownPassword: password != nil)
+        }
+    }
+
     // atomic replace 後はこの入口で reader と世代を一緒に更新する。
     // 検証した inode が今のパスと一致するときだけ、解析を引き継ぐ。
     func reloadAfterMutation(willOpen: (@Sendable () throws -> Void)? = nil,
                              verification: ArchiveEntryVerification? = nil, adopting output: consuming ArchiveVerifiedOutput? = nil,
                              advancing change: ArchiveNameIndexChange? = nil) throws {
         let previousEntries = reader?.entries
-        // 名前索引と違い、次の世代へ進めて引き継ぐことはない。
+        // 名前索引と違い、次の世代へ進めて引き継ぐことはない。開き直す前に、古い世代の索引を手放す。
         clearFolderIndex()
         var advanced = false
         defer { if !advanced { nameIndexCache.clear() } }
@@ -963,11 +977,9 @@ actor ArchiveSession {
         let adopted = adoptVerifiedReader(output, identity: original)
         // fallback の open より先に staging と eager なキャッシュを解放する。
         output = nil
-        let replacement = try adopted ?? ArchiveStageDiagnostics.measure(.reloadOpen) {
+        let (replacement, dictionaryLimit) = try adopted ?? ArchiveStageDiagnostics.measure(.reloadOpen) {
             let options = ReaderOptions.kaitoFinder(password: password)
-            let replacement = try ArchiveVerifiedOutput.openAfterPublication(url: sourceURL, options: options)
-            dictionarySizeStorage.withLock { $0 = options.limits.maxDictionarySize }
-            return replacement
+            return (try ArchiveVerifiedOutput.openAfterPublication(url: sourceURL, options: options), options.limits.maxDictionarySize)
         }
         let metadata = try ArchiveVolumeMetadata.inspect(url: sourceURL, volumeSet: replacement.volumeSet, store: volumeMetadataStore)
         let layout = metadata.layout
@@ -982,24 +994,19 @@ actor ArchiveSession {
         }
         let reference = Self.fileReference(for: sourceURL, layout: layout)
         guard try Self.currentIdentity(url: sourceURL, layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
-        reader = replacement
         singleFileReference = reference
         quarantine = updatedQuarantine
         sourceIdentity = identity
-        volumeLayoutStorage.withLock { $0 = layout }
-        formatStorage.withLock { $0 = replacement.format }
+        install(replacement, dictionarySizeLimit: dictionaryLimit, layout: layout)
         capabilitiesStorage.withLock { $0 = updatedCapabilities }
-        encryptionStorage.withLock {
-            $0 = EncryptionState(hasEncryptedEntries: replacement.entries.contains(where: \.isEncrypted), hasKnownPassword: password != nil)
-        }
         // プローブ不能は暗号化なしの証拠ではない。公開前に決めた出力方針を維持する。
         encryptsSevenZipHeaders = (try? Self.hasEncryptedHeaders(url: sourceURL, format: replacement.format, password: password, afterPublication: true)) ?? encryptsSevenZipHeaders
         if let verification, password != nil, verification.matches(identity) {
             // 自前の公開は CRC/HMAC 検証済みの本文を保持するか、既知の鍵で新規作成する。
             // 公開した inode・長さ・mtime が一致する場合だけ、新しい index に検証結果を継ぐ。
-            verifiedEntries = Set(replacement.entries.filter {
-                $0.isEncrypted && (verification.indices?.contains($0.index) ?? true)
-            }.map(\.index))
+            let entries = replacement.entries
+            verifiedEntries = Set(encryptionFacts.encryptedPositions.lazy.map { entries[$0].index }
+                .filter { verification.indices?.contains($0) ?? true })
             rememberVerification()
         }
         deferredUpdaterGeneration = adopted != nil && replacement.format == .zip && layout == nil ? generation : nil
@@ -1019,8 +1026,8 @@ actor ArchiveSession {
         invalidationStorage.withLock { $0 = false }
     }
 
-    private func adoptVerifiedReader(_ output: ArchiveVerifiedOutput?, identity: ArchiveSetIdentity) -> ArchiveReader? {
-        func fallback(_ reason: ArchiveReaderAdoption.Reason) -> ArchiveReader? {
+    private func adoptVerifiedReader(_ output: ArchiveVerifiedOutput?, identity: ArchiveSetIdentity) -> (ArchiveReader, dictionarySizeLimit: UInt64)? {
+        func fallback(_ reason: ArchiveReaderAdoption.Reason) -> (ArchiveReader, dictionarySizeLimit: UInt64)? {
             #if DEBUG
             Self.readerAdoptionObserverForTesting.get()?(.fallback(reason))
             #endif
@@ -1043,8 +1050,7 @@ actor ArchiveSession {
             #if DEBUG
             Self.readerAdoptionObserverForTesting.get()?(.adopted)
             #endif
-            dictionarySizeStorage.withLock { $0 = output.dictionarySizeLimit }
-            return replacement
+            return (replacement, output.dictionarySizeLimit)
         } catch { return fallback(.reopenFailed) }
     }
 

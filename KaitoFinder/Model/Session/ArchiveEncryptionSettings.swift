@@ -12,11 +12,13 @@ nonisolated struct ArchiveEncryptionSettings: Sendable, Equatable {
         format == .zip || format == .sevenZip
     }
 
-    static func zipMethod(in entries: [ArchiveEntry]) -> ZipEncryption {
-        let encrypted = entries.filter(\.isEncrypted)
-        return !encrypted.isEmpty && encrypted.allSatisfy {
-            $0.formatSpecific["encryption"] == "ZipCrypto" || $0.methodDescription.contains("ZipCrypto")
-        } ? .zipCrypto : .aes256
+    static func zipMethod(in entries: some Sequence<ArchiveEntry>) -> ZipEncryption {
+        var found = false
+        for entry in entries where entry.isEncrypted {
+            guard entry.formatSpecific["encryption"] == "ZipCrypto" || entry.methodDescription.contains("ZipCrypto") else { return .aes256 }
+            found = true
+        }
+        return found ? .zipCrypto : .aes256
     }
 
     func applying(to base: WriterOptions, format: GyoshukuKit.ArchiveFormat) -> WriterOptions {
@@ -25,6 +27,18 @@ nonisolated struct ArchiveEncryptionSettings: Sendable, Equatable {
         options.zipEncryption = zipEncryption
         options.encryptsSevenZipHeaders = format == .sevenZip && options.password != nil && encryptsSevenZipHeaders
         return options
+    }
+}
+
+/// 一つの reader の一覧から決まる暗号化の事実。reader を差し替えるたびに一度だけ求め、編集のたびに全項目を調べ直さない。
+nonisolated struct ArchiveEncryptionFacts: Sendable {
+    /// 暗号化された項目の、一覧の中の位置。
+    let encryptedPositions: [Int]
+    let zipEncryption: ZipEncryption
+
+    init(entries: [ArchiveEntry] = []) {
+        encryptedPositions = entries.indices.filter { entries[$0].isEncrypted }
+        zipEncryption = ArchiveEncryptionSettings.zipMethod(in: encryptedPositions.lazy.map { entries[$0] })
     }
 }
 
