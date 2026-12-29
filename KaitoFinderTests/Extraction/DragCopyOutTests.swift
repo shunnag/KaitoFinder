@@ -56,6 +56,16 @@ nonisolated final class DragCopyOutTests: XCTestCase {
                         z.writestr(f'folder{folder}/{i}', bytes([(folder * \(files) + i) & 0xff]) * \(size))
             """)
         }
+        /// 小さい file `file0` からの `count` 個と、`writeLargeFolders` と同じ大きさのフォルダを並べる。
+        func writeFiles(_ count: Int, besideLargeFolders folders: Int, filesFirst: Bool) throws {
+            let small = "for i in range(\(count)): z.writestr(f'file{i}', 'small')"
+            let large = "for i in range(\(folders * 72)): z.writestr(f'folder{i // 72}/{i % 72}', bytes(131072))"
+            try run("""
+            with zipfile.ZipFile(p, 'w') as z:
+                \(filesFirst ? small : large)
+                \(filesFirst ? large : small)
+            """)
+        }
         // 置換で新しい inode を作り、旧 reader の reopen との差を検査する。
         private static func zipScript(_ entries: [(String, String)]) -> String {
             let pairs = entries.map { "('\($0.0)', '\($0.1)')" }.joined(separator: ",")
@@ -301,10 +311,10 @@ nonisolated final class DragCopyOutTests: XCTestCase {
     }
 
     /// `rows` を一度に drag し、`output` へそれぞれの名前で書き出す。自動の並列数は `threads` に差し替える。
-    /// 書き出しは、すべての行が queue に届いてから始まる。
+    /// 書き出しは、すべての行が queue に届いてから始まる。`didWrite` には行の path を渡す。
     @MainActor private func startDrag(_ rows: [(path: String, isDirectory: Bool)], from session: ArchiveSession, fixture: Fixture,
                                       to output: URL, threads: Int, queue: ArchivePromiseExtractionQueue = .init(),
-                                      didWrite: (@Sendable (Int) -> Void)? = nil) -> Drag {
+                                      didWrite: (@Sendable (_ path: String) -> Void)? = nil) -> Drag {
         let completed = expectation(description: "Promises")
         completed.expectedFulfillmentCount = rows.count
         let drag = Drag(queue: queue, completed: completed)
@@ -314,13 +324,23 @@ nonisolated final class DragCopyOutTests: XCTestCase {
                 let path = row.path
                 queue.enqueue(.init(payload: fixture.payload(path, session: session, directory: row.isDirectory), session: session,
                     url: output.appendingPathComponent((path as NSString).lastPathComponent), progress: Progress(),
-                    didWrite: didWrite, completion: { error in
+                    didWrite: { _ in didWrite?(path) }, completion: { error in
                         if let error { drag.failures.withLock { $0[path] = String(describing: error) } }
                         drag.completed.fulfill()
                     }))
             }
         }
         return drag
+    }
+
+    /// `names` の順に、`filesPerGroup` 個ずつの solid group に分けた 7z。フォルダの中の file だけを大きくする。
+    @concurrent private static func writeSolidGroups(_ names: [String], filesPerGroup: Int, to url: URL) async throws {
+        let writer = try ArchiveWriter.create(url: url, format: .sevenZip, options: .init(sevenZipSolid: .on(filesPerBlock: filesPerGroup)))
+        for (index, name) in names.enumerated() {
+            let count = name.contains("/") ? 131_072 : 5
+            try writer.add(data: Data(repeating: UInt8(truncatingIfNeeded: index), count: count), as: name)
+        }
+        try writer.finish()
     }
 
     private struct Node: Equatable {
@@ -452,30 +472,120 @@ nonisolated final class DragCopyOutTests: XCTestCase {
 
     /// 小さい行と一緒に drag した大きいフォルダも並列に書く。小さい行がいくつあっても、空いている thread の半分は使う。
     @MainActor func testLargeFolderStaysParallelBesideSmallRows() async throws {
-        for (threads, small, folder) in [(4, 1, 3), (4, 12, 2), (8, 3, 5), (8, 12, 4), (2, 5, 1), (1, 2, 1)] {
+        for (threads, small, folder) in [(4, 1, 3), (4, 3, 2), (4, 12, 2), (8, 3, 5), (8, 12, 4), (2, 5, 1), (1, 2, 1)] {
+            try await assertShares(threads: threads, small: small, folders: [folder], smallRowsFirst: false)
+        }
+    }
+
+    /// 書庫の中で小さい行が先にあっても、大きいフォルダの分け前は変わらない。小さい行だけで thread が埋まらない数で確かめる。
+    @MainActor func testLargeFolderBehindFewSmallRowsKeepsItsShare() async throws {
+        for (threads, small, folder) in [(4, 1, 3), (4, 3, 2), (8, 3, 5), (8, 7, 4)] {
+            try await assertShares(threads: threads, small: small, folders: [folder], smallRowsFirst: true)
+        }
+    }
+
+    /// 先にある小さい行だけで thread が埋まる数でも、大きいフォルダの分け前は変わらない。
+    @MainActor func testLargeFolderBehindManySmallRowsKeepsItsShare() async throws {
+        for (threads, small, folder) in [(4, 5, 2), (4, 12, 2), (8, 9, 4), (8, 20, 4), (2, 5, 1)] {
+            try await assertShares(threads: threads, small: small, folders: [folder], smallRowsFirst: true)
+        }
+    }
+
+    /// 小さい行の後ろに並ぶ大きいフォルダが複数でも、半分の thread を等分する。
+    @MainActor func testLargeFoldersBehindSmallRowsDivideTheirShare() async throws {
+        for (threads, small, folders) in [(8, 12, [2, 2]), (10, 20, [2, 3]), (9, 2, [3, 4])] {
+            try await assertShares(threads: threads, small: small, folders: folders, smallRowsFirst: true)
+        }
+    }
+
+    /// 小さい file `small` 行と大きいフォルダを一度に drag し、フォルダごとに `folders` の数の thread が、残りの thread で
+    /// 小さい行が書いていることを、書き込みを止めて確かめる。`smallRowsFirst` なら、書庫でも小さい行を先に並べる。
+    @MainActor private func assertShares(threads: Int, small: Int, folders: [Int], smallRowsFirst: Bool,
+                                         line: UInt = #line) async throws {
+        let fixture = try Fixture(), message = "threads=\(threads) small=\(small) smallRowsFirst=\(smallRowsFirst)"
+        try fixture.writeFiles(small, besideLargeFolders: folders.count, filesFirst: smallRowsFirst)
+        let session = try ArchiveSession(url: fixture.archive), fileMeter = ExtractionThreadMeter()
+        let folderMeters = Dictionary(uniqueKeysWithValues: folders.indices.map { ("folder\($0)", ExtractionThreadMeter()) })
+        defer { for meter in folderMeters.values { meter.release() }; fileMeter.release() }
+        let folderRows = folders.indices.map { (path: "folder\($0)", isDirectory: true) }
+        let fileRows = (0..<small).map { (path: "file\($0)", isDirectory: false) }
+        let drag = startDrag(smallRowsFirst ? fileRows + folderRows : folderRows + fileRows, from: session, fixture: fixture,
+                             to: fixture.output, threads: threads, didWrite: { (folderMeters[$0] ?? fileMeter).enter() })
+        let files = min(threads - folders.reduce(0, +), small)
+        let isShared = {
+            fileMeter.active == files && folders.indices.allSatisfy { folderMeters["folder\($0)"]?.active == folders[$0] }
+        }
+        try await waitUntil(message, line: line, isShared)
+        try await assertStays(isShared, for: .milliseconds(200), message, line: line)
+        for meter in folderMeters.values { meter.release() }
+        fileMeter.release()
+        await fulfillment(of: [drag.completed], timeout: 60)
+        XCTAssertLessThanOrEqual(drag.queue.maximumActiveCount.withLock { $0 }, threads, message, line: line)
+        XCTAssertTrue(drag.failures.withLock { $0.isEmpty }, message, line: line)
+        XCTAssertEqual(try ScenarioFixture.files(under: fixture.output).count, folders.count * 72 + small, message, line: line)
+        await session.close()
+    }
+
+    /// 小さい行がすべての thread で書いている間に届いた大きいフォルダは、分け前が空くまで待ってから並列に書く。
+    /// 待つ間は次の小さい行を始めない。
+    @MainActor func testLateLargeFolderTakesItsShareBeforeWaitingSmallRows() async throws {
+        for (threads, small, share) in [(4, 12, 2), (8, 24, 4)] {
             let fixture = try Fixture()
-            try fixture.run("""
-            with zipfile.ZipFile(p, 'w') as z:
-                for i in range(72): z.writestr(f'folder/{i}', bytes(131072))
-                for i in range(\(small)): z.writestr(f'file{i}', 'small')
-            """)
+            try fixture.writeFiles(small, besideLargeFolders: 1, filesFirst: true)
             let session = try ArchiveSession(url: fixture.archive), folderMeter = ExtractionThreadMeter(), fileMeter = ExtractionThreadMeter()
             defer { folderMeter.release(); fileMeter.release() }
-            let rows = [(path: "folder", isDirectory: true)] + (0..<small).map { (path: "file\($0)", isDirectory: false) }
-            // どちらの行の thread かは、書いた長さで見分ける。小さい file は 5 byte。
-            let drag = startDrag(rows, from: session, fixture: fixture, to: fixture.output, threads: threads,
-                                 didWrite: { $0 > 5 ? folderMeter.enter() : fileMeter.enter() })
-            let files = min(threads - folder, small)
-            try await waitUntil { folderMeter.active == folder && fileMeter.active == files }
-            try await assertStays({ folderMeter.active == folder && fileMeter.active == files }, for: .milliseconds(200),
-                                  "threads=\(threads) small=\(small)")
-            folderMeter.release()
+            let files = startDrag((0..<small).map { (path: "file\($0)", isDirectory: false) }, from: session, fixture: fixture,
+                                  to: fixture.output, threads: threads, didWrite: { _ in fileMeter.enter() })
+            try await waitUntil { fileMeter.active == threads }
+            let folder = startDrag([("folder0", true)], from: session, fixture: fixture, to: fixture.output, threads: threads,
+                                   queue: files.queue, didWrite: { _ in folderMeter.enter() })
+            try await waitUntil { files.queue.scheduledRowCount.withLock { $0 } == small + 1 }
+            XCTAssertEqual(folderMeter.active, 0)
             fileMeter.release()
-            await fulfillment(of: [drag.completed], timeout: 60)
-            XCTAssertTrue(drag.failures.withLock { $0.isEmpty })
+            try await waitUntil("threads=\(threads)") { folderMeter.active == share }
+            // フォルダが書いている間に、残りの小さい行はすべて終わる。
+            await fulfillment(of: [files.completed], timeout: 60)
+            XCTAssertEqual(folderMeter.active, share)
+            folderMeter.release()
+            await fulfillment(of: [folder.completed], timeout: 60)
+            XCTAssertLessThanOrEqual(files.queue.maximumActiveCount.withLock { $0 }, threads)
+            XCTAssertTrue(files.failures.withLock { $0.isEmpty })
+            XCTAssertTrue(folder.failures.withLock { $0.isEmpty })
             XCTAssertEqual(try ScenarioFixture.files(under: fixture.output).count, 72 + small)
             await session.close()
         }
+    }
+
+    /// 大きいフォルダは、同じ solid group を先に使う小さい行を追い越さない。その間も、ほかの group の行は止めない。
+    @MainActor func testLargeFolderKeepsArchiveOrderWithinItsSolidGroups() async throws {
+        let fixture = try Fixture(), threads = 4
+        let first = (0..<3).map { "first\($0)" }, folder = (0..<73).map { "folder/\($0)" }, last = (0..<12).map { "last\($0)" }
+        // 四つずつの solid group。先頭の group を first の三つと folder/0 が共有し、last は別の三つの group になる。
+        try FileManager.default.removeItem(at: fixture.archive)
+        try await Self.writeSolidGroups(first + folder + last, filesPerGroup: 4, to: fixture.archive)
+        let session = try ArchiveSession(url: fixture.archive), entries = await session.entries()
+        XCTAssertEqual(entries.map(\.name), first + folder + last)
+        XCTAssertEqual(entries.map(\.solidGroup), entries.indices.map { $0 / 4 })
+        let folderMeter = ExtractionThreadMeter(), fileMeter = ExtractionThreadMeter()
+        defer { folderMeter.release(); fileMeter.release() }
+        let rows = (first + ["folder"] + last).map { (path: $0, isDirectory: $0 == "folder") }
+        let drag = startDrag(rows, from: session, fixture: fixture, to: fixture.output, threads: threads,
+                             didWrite: { $0 == "folder" ? folderMeter.enter() : fileMeter.enter() })
+        // first の一つと、last の group から一つずつが書いている。
+        try await waitUntil { fileMeter.active == threads }
+        try await assertStays({ fileMeter.active == threads && folderMeter.active == 0 }, for: .milliseconds(200))
+        fileMeter.release()
+        // 待っていたフォルダは、残る last の行の数によらず半分以上の thread で書く。
+        try await waitUntil { folderMeter.active >= threads / 2 }
+        folderMeter.release()
+        await fulfillment(of: [drag.completed], timeout: 60)
+        XCTAssertTrue(drag.failures.withLock { $0.isEmpty }, "\(drag.failures.withLock { $0 })")
+        XCTAssertLessThanOrEqual(drag.queue.maximumActiveCount.withLock { $0 }, threads)
+        let processed = drag.queue.processedIndices.withLock { $0 }
+        XCTAssertEqual(processed.filter { $0 / 4 == 0 }, [0, 1, 2, 3])
+        for group in 19..<22 { XCTAssertEqual(processed.filter { $0 / 4 == group }, Array(group * 4..<group * 4 + 4)) }
+        XCTAssertEqual(try ScenarioFixture.files(under: fixture.output).count, entries.count)
+        await session.close()
     }
 
     /// 一行だけの大きいフォルダがすべての thread を使っている間に届いた行は、thread が空くまで待つ。

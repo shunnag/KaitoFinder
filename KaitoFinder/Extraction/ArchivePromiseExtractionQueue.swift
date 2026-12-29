@@ -2,7 +2,7 @@ import Foundation
 import KaitoKit
 import Synchronization
 
-// 一回の drag の行を、自動の並列数までの thread で並列に書き出す。大きいフォルダの行は、空いている thread を分け合う。
+// 一回の drag の行を、自動の並列数までの thread で並列に書き出す。大きいフォルダの行は小さい行より先に始め、thread を分け合う。
 // 同じ solid group は直列に流し、worker の reader と復号状態を引き継ぐ。
 nonisolated final class ArchivePromiseExtractionQueue: Sendable {
     struct Job: Sendable {
@@ -48,6 +48,8 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
             var solidGroups = Set<Resource>()
             /// 書き出し中の行が使う thread の数。
             var threads = 0
+            /// 最後に始めた行が、並列に書き出せる大きいフォルダかどうか。
+            var writesLargeFolder = false
             var busy: Bool { threads > 0 }
         }
         /// 最初の行の文書の設定で、一度だけ数を決める。書き出し中の行の thread の合計は、この数を超えない。
@@ -111,58 +113,105 @@ nonisolated final class ArchivePromiseExtractionQueue: Sendable {
                 }
             }
             pending.sort { $0.order == $1.order ? $0.sequence < $1.sequence : $0.order < $1.order }
-            var available = slots.count - slots.reduce(0) { $0 + $1.threads }
-            while available > 0 {
-                let occupied = slots.filter(\.busy).reduce(into: Set<Resource>()) { $0.formUnion($1.resources) }
-                var assignment: (job: Int, slot: Int)?
-                for next in pending.indices where pending[next].resources.isDisjoint(with: occupied) {
-                    let matching = slots.indices.filter { !slots[$0].solidGroups.isDisjoint(with: pending[next].resources) }
-                    // 遅れて届く同じ group も元の reader へ戻し、新しい group は空き worker へ分散する。
-                    let candidates = matching.isEmpty ? slots.indices.sorted {
-                        slots[$0].solidGroups.count < slots[$1].solidGroups.count
-                    } : matching
-                    if let slot = candidates.first(where: { !slots[$0].busy }) {
-                        assignment = (next, slot)
-                        break
-                    }
-                }
-                guard let (next, slot) = assignment else { break }
-                let scheduled = pending.remove(at: next), job = scheduled.job
-                let threads = min(scheduled.threads, share(of: available, for: scheduled))
-                available -= threads
-                slots[slot].threads = threads
-                slots[slot].resources = scheduled.resources
-                slots[slot].solidGroups.formUnion(scheduled.resources.filter {
-                    if case .solid = $0 { return true }
-                    return false
-                })
-                let worker = slots[slot].worker
-                // 書き出しは thread を長く塞ぐ。CPU の数だけ並ぶので、Swift concurrency の共有の thread では行わない。
-                Task.detached(executorPreference: DispatchQueue.global(qos: .userInitiated)) {
-#if DEBUG
-                    let active = queue.activeCount.withLock { $0 += 1; return $0 }
-                    queue.maximumActiveCount.withLock { $0 = max($0, active) }
-#endif
-                    var failure: (any Error)?
-                    do { try await worker.extract(job, execution: threads > 1 ? .parallel(workers: threads) : .serial, queue: queue) }
-                    catch { failure = error }
-#if DEBUG
-                    queue.activeCount.withLock { $0 -= 1 }
-#endif
-                    job.completion(failure)
-                    await self.finished(slot, queue: queue)
-                }
+            // 分け前を待っている大きいフォルダがあれば、小さい行には次の thread を渡さない。
+            if startLargeFolders(queue) {
+                while availableThreads > 0, let (next, slot) = nextSmallRow() { start(next, in: slot, threads: 1, queue: queue) }
             }
             scheduling = false
         }
 
-        /// これから書き出す `scheduled` が使ってよい thread の数。待っている大きいフォルダと等分する。
-        /// 小さい行にも一つずつ残すが、多いときは空きの半分までにして、大きいフォルダが直列にならないようにする。
-        private func share(of available: Int, for scheduled: ScheduledJob) -> Int {
-            guard scheduled.threads > 1 else { return 1 }
-            let waitingFolders = pending.count(where: { $0.threads > 1 })
-            let reserved = min(available / 2, pending.count - waitingFolders)
-            return max(1, (available - reserved) / (waitingFolders + 1))
+        private var availableThreads: Int { slots.count - slots.reduce(0) { $0 + $1.threads } }
+
+        private var occupiedResources: Set<Resource> {
+            slots.filter(\.busy).reduce(into: []) { $0.formUnion($1.resources) }
+        }
+
+        /// 今すぐ書ける大きいフォルダを、書庫の順番によらず小さい行より先に始める。行の thread の数は、始めた後には増やせない。
+        /// 小さい行を先に始めると、大きいフォルダは残りのわずかな thread で最後まで書くことになる。
+        /// 小さい行の thread が戻れば分け前に届くときは、始めずに false を返す。
+        private func startLargeFolders(_ queue: ArchivePromiseExtractionQueue) -> Bool {
+            guard availableThreads > 0 else { return true }
+            let occupied = occupiedResources
+            let folders = pending.indices.filter { pending[$0].threads > 1 && canStart(largeFolder: $0, occupied: occupied) }
+            guard !folders.isEmpty else { return true }
+            // 書き出し中の大きいフォルダは待たない。それ以外の thread から、小さい行に一つずつ、多くても半分までを残して等分する。
+            let shared = slots.count - slots.reduce(0) { $0 + ($1.writesLargeFolder ? $1.threads : 0) }
+            var share = shared - smallRowCount(beside: folders, limit: shared / 2), started = 0
+            for (position, folder) in folders.enumerated() {
+                let next = folder - started
+                let threads = min(pending[next].threads, max(1, share / (folders.count - position)))
+                // 前のフォルダが同じ worker を使い始めたときは、その行が終わってから始める。小さい行は待たせない。
+                guard let slot = freeSlot(for: pending[next]) else { continue }
+                guard threads <= availableThreads else { return false }
+                start(next, in: slot, threads: threads, queue: queue)
+                share -= threads
+                started += 1
+            }
+            return true
+        }
+
+        /// 同じ solid group を先に使う行を追い越さずに、大きいフォルダ `index` を始められるか。
+        private func canStart(largeFolder index: Int, occupied: Set<Resource>) -> Bool {
+            let folder = pending[index]
+            return folder.resources.isDisjoint(with: occupied) && freeSlot(for: folder) != nil
+                && pending[..<index].allSatisfy { $0.resources.isDisjoint(with: folder.resources) }
+        }
+
+        /// `folders` と同時に書ける小さい行の数。書き出し中の行も数える。同じ solid group の行は、まとめて一つに数える。
+        private func smallRowCount(beside folders: [Int], limit: Int) -> Int {
+            var count = slots.count(where: { $0.busy && !$0.writesLargeFolder })
+            var resources = folders.reduce(into: occupiedResources) { $0.formUnion(pending[$1].resources) }
+            for next in pending.indices where pending[next].threads == 1 {
+                guard count < limit else { break }
+                guard pending[next].resources.isDisjoint(with: resources) else { continue }
+                resources.formUnion(pending[next].resources)
+                count += 1
+            }
+            return min(count, limit)
+        }
+
+        private func nextSmallRow() -> (job: Int, slot: Int)? {
+            let occupied = occupiedResources
+            for next in pending.indices where pending[next].threads == 1 && pending[next].resources.isDisjoint(with: occupied) {
+                if let slot = freeSlot(for: pending[next]) { return (next, slot) }
+            }
+            return nil
+        }
+
+        /// 遅れて届く同じ group も元の reader へ戻し、新しい group は空き worker へ分散する。
+        private func freeSlot(for scheduled: ScheduledJob) -> Int? {
+            let matching = slots.indices.filter { !slots[$0].solidGroups.isDisjoint(with: scheduled.resources) }
+            let candidates = matching.isEmpty ? slots.indices.sorted {
+                slots[$0].solidGroups.count < slots[$1].solidGroups.count
+            } : matching
+            return candidates.first { !slots[$0].busy }
+        }
+
+        private func start(_ next: Int, in slot: Int, threads: Int, queue: ArchivePromiseExtractionQueue) {
+            let scheduled = pending.remove(at: next), job = scheduled.job
+            slots[slot].threads = threads
+            slots[slot].writesLargeFolder = scheduled.threads > 1
+            slots[slot].resources = scheduled.resources
+            slots[slot].solidGroups.formUnion(scheduled.resources.filter {
+                if case .solid = $0 { return true }
+                return false
+            })
+            let worker = slots[slot].worker
+            // 書き出しは thread を長く塞ぐ。CPU の数だけ並ぶので、Swift concurrency の共有の thread では行わない。
+            Task.detached(executorPreference: DispatchQueue.global(qos: .userInitiated)) {
+#if DEBUG
+                let active = queue.activeCount.withLock { $0 += 1; return $0 }
+                queue.maximumActiveCount.withLock { $0 = max($0, active) }
+#endif
+                var failure: (any Error)?
+                do { try await worker.extract(job, execution: threads > 1 ? .parallel(workers: threads) : .serial, queue: queue) }
+                catch { failure = error }
+#if DEBUG
+                queue.activeCount.withLock { $0 -= 1 }
+#endif
+                job.completion(failure)
+                await self.finished(slot, queue: queue)
+            }
         }
 
         private func finished(_ slot: Int, queue: ArchivePromiseExtractionQueue) {
