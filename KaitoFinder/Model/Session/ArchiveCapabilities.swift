@@ -3,7 +3,7 @@ import Foundation
 import KaitoKit
 import GyoshukuKit
 
-nonisolated struct ArchiveCapabilities: Sendable {
+nonisolated struct ArchiveCapabilities: Sendable, Equatable {
     enum Mode: Sendable, Equatable {
         case inPlace
         case rewrite(GyoshukuKit.ArchiveFormat)

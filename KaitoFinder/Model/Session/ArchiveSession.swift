@@ -614,7 +614,7 @@ actor ArchiveSession {
         guard current.contentEqualsAfterMove(sourceIdentity) else { throw ArchiveEditError.archiveChanged }
         sourceURLStorage.withLock { $0 = url }
         sourceIdentity = current
-        refreshCapabilities()
+        refreshCapabilities(sourceMoved: true)
         return true
     }
 
@@ -634,10 +634,11 @@ actor ArchiveSession {
         let assembled = try replacement.volumeSet.map { ArchiveSetIdentity(volumeSet: $0) } ?? ArchiveSetIdentity.capture(url: url)
         guard assembled.volumes == identity.volumes,
               try ArchiveSetIdentity.capture(layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
+        let moved = url != sourceURL
         sourceURLStorage.withLock { $0 = url }
         sourceIdentity = identity
         install(replacement, dictionarySizeLimit: options.limits.maxDictionarySize, layout: layout)
-        refreshCapabilities()
+        refreshCapabilities(sourceMoved: moved)
     }
 
     func validateDeferredPassword(progress: Progress? = nil) throws {
@@ -890,14 +891,20 @@ actor ArchiveSession {
         return .refused(refusal.readOnlyReason!)
     }
 
-    private func refreshCapabilities() {
+    /// 編集可否を調べ直す。権限・巻の混在・書庫の終端は外から変わるので、検査は毎回すべて行い、結果が変わったときだけ知らせる。
+    /// `sourceMoved` のときは、観測側が書庫名の表示も改めるので、結果が同じでも知らせる。
+    private func refreshCapabilities(sourceMoved: Bool = false) {
         guard let reader else { return }
         if requiresSplitRecovery { return }
         let metadata = try? ArchiveVolumeMetadata.inspect(url: sourceURL, volumeSet: reader.volumeSet, store: volumeMetadataStore)
         let capabilities = ArchiveCapabilities.inspect(reader: reader, url: sourceURL, password: password,
             splitLayout: volumeLayout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata?.mixed ?? true)
-        capabilitiesStorage.withLock { $0 = capabilities }
-        notifyCapabilitiesChanged()
+        let changed = capabilitiesStorage.withLock { stored in
+            guard stored != capabilities else { return false }
+            stored = capabilities
+            return true
+        }
+        if changed || sourceMoved { notifyCapabilitiesChanged() }
     }
 
     /// capabilities の差し替えを UI へ知らせる。観測側は main actor で読み直すだけなので、actor の外で呼ぶ。

@@ -402,14 +402,26 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
             let after = await notifications(counter)
             XCTAssertGreaterThan(after, before, message)
         }
+        /// 予約のたびに調べ直しても、結果が同じなら知らせない。
+        func unchanged(_ message: String) async throws {
+            let before = await notifications(counter), capabilities = session.capabilities
+            for _ in 0..<3 { _ = try? await session.deferredSnapshot() }
+            XCTAssertEqual(session.capabilities, capabilities, message)
+            let after = await notifications(counter)
+            XCTAssertEqual(after, before, message)
+        }
+        try await unchanged("untouched")
         // 読めない印は、別のセットの巻が混ざった証拠として扱う。
         XCTAssertEqual(setxattr(second.path, ArchiveVolumeMetadata.setKey, "x", 1, 0, 0), 0)
         try await refused({ $0 == .mixedVolumes }, "mixed volumes")
+        try await unchanged("still mixed")
         XCTAssertEqual(removexattr(second.path, ArchiveVolumeMetadata.setKey, 0), 0)
         try await allowed("volumes restored")
+        try await unchanged("still restored")
         XCTAssertEqual(chmod(root.path, 0o555), 0)
         defer { chmod(root.path, 0o700) }
         try await refused({ if case .unavailable = $0 { true } else { false } }, "read-only folder")
+        try await unchanged("still read-only")
         XCTAssertEqual(chmod(root.path, 0o700), 0)
         try await allowed("folder restored")
         await session.close()
