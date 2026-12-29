@@ -57,8 +57,7 @@ nonisolated final class ParallelExtraction: Sendable {
              budget: ExtractionOutputBudget, counter: ExtractionProgress) throws {
             let position = Position()
             self.position = position
-            // hard link を含む選択は、並列に展開しない（workerCount）。
-            let output = try ExtractionDestination(url: destination, request: request, budget: budget, recordsIdentities: false, counter: counter) {
+            let output = try ExtractionDestination(url: destination, request: request, budget: budget, counter: counter) {
                 position.value.withLock { $0 }
             }
             resources = Mutex(Resources(reader: reader, output: output))

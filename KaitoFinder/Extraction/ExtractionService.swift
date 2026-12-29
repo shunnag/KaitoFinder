@@ -203,8 +203,7 @@ nonisolated enum ExtractionService {
         let budget = ExtractionOutputBudget(archiveLimit: reader.maximumTotalOutputSize)
         let counter = ExtractionProgress(entries: entries, progress: progress)
         let position = Mutex(0)
-        let output = try ExtractionDestination(url: destination, request: request, budget: budget,
-                                               recordsIdentities: entries.contains { $0.kind == .hardlink }, counter: counter) {
+        let output = try ExtractionDestination(url: destination, request: request, budget: budget, counter: counter) {
             position.withLock { $0 }
         }
         if !progress.isCancelled && !Task.isCancelled {
