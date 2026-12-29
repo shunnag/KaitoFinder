@@ -71,7 +71,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
                         : entry.resolved(on: root, uuid: volume.uuid)
                     guard let candidate, !VolumePublishFS.knownUUID(entry.volumeUUID) || entry.volumeUUID == volume.uuid else { continue }
                     guard let found = try discover(candidate, entry: entry, volume: volume, root: root, requireStaging: true) else { continue }
-                    recoverLocated(candidate, found, sweep: &sweep)
+                    recoverLocated(candidate, Discovery(parent: found.parent, volume: volume, root: root, entry: entry), sweep: &sweep)
                     continue
                 }
                 // 保存したパスは、複製された volume も含めて、最も安く曖昧さの少ない発見の手がかり。
@@ -79,7 +79,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
                       !VolumePublishFS.knownUUID(entry.volumeUUID) || entry.volumeUUID == found.volume.uuid else {
                     unresolved.entries.append(entry); continue
                 }
-                recoverLocated(stored, found, sweep: &sweep)
+                recoverLocated(stored, Discovery(parent: found.parent, volume: found.volume, root: found.root, entry: entry), sweep: &sweep)
             } catch VolumePublishError.ownerAlive { sweep.results.append(.owned(stored)) }
             catch {
                 if notified == nil { unresolved.entries.append(entry); unresolved.failures[entry.stagingPath] = String(describing: error) }
@@ -149,6 +149,8 @@ nonisolated struct VolumePublishRecovery: Sendable {
     }
 
     /// 上限付きの worker では読み取りだけの発見を行う。時間切れになった worker が後から回復や削除をすることはない。
+    /// 結果は、同じ staging を先に調べ始めた別の呼び出しのものかもしれない。そのときの索引の項目は古いことがあるので返さず、
+    /// 項目と、通知された volume・root は、呼び出し側が自分のものを使う。
     private func discover(_ url: URL, entry: RecoverableWorkIndex.Entry? = nil,
                           volume: VolumePublishFS.VolumeInfo? = nil, root: URL? = nil,
                           requireStaging: Bool = false) throws -> Discovery? {
@@ -158,7 +160,7 @@ nonisolated struct VolumePublishRecovery: Sendable {
             if requireStaging && !present { return nil as Discovery? }
             let info = try volume ?? operations.volumeInfo(parent)
             if present, let entry { try Self.requireAttribution(url, entry: entry, parent: parent) }
-            return Discovery(parent: parent, volume: info, root: try root ?? VolumePublishFS.volumeRoot(parent), entry: entry)
+            return Discovery(parent: parent, volume: info, root: try root ?? VolumePublishFS.volumeRoot(parent))
         }
     }
 

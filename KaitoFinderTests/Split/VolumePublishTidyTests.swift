@@ -127,6 +127,71 @@ nonisolated final class VolumePublishTidyTests: XCTestCase {
         XCTAssertEqual(try index.entries().count, 2)
     }
 
+    // MARK: 終わっていない発見への合流
+
+    /// 起動時の回復を staging の発見の途中で時間切れにし、`change` の後、その発見が終わらないうちに `recover` を始める。
+    /// 止まっていた発見は 0.3 秒後に戻るので、同じ staging を調べる `recover` はその結果を受け取る。
+    /// 返す回数は volume の情報を読んだ回数。止めた一回と、合流しなかった読み取りを数える。
+    private func recoverJoiningPendingDiscovery(
+        of staging: URL, index: RecoverableWorkIndex, operations: VolumePublishOperations = .refusingTrash(),
+        pendingVolume: @escaping @Sendable (VolumePublishFS.VolumeInfo) -> VolumePublishFS.VolumeInfo = { $0 },
+        change: () throws -> Void = {}, recover: (VolumePublishRecovery) -> [VolumePublishRecovery.Result]
+    ) throws -> (results: [VolumePublishRecovery.Result], volumeReads: Int) {
+        let reads = Mutex(0), unblock = DispatchSemaphore(value: 0)
+        defer { unblock.signal() }
+        var operations = operations
+        operations.mountedVolumes = { _ in [] }
+        operations.volumeInfo = { directory in
+            let info = try VolumePublishFS.volumeInfo(directory)
+            guard reads.withLock({ $0 += 1; return $0 == 1 }) else { return info }
+            _ = unblock.wait(timeout: .now() + 10)
+            return pendingVolume(info)
+        }
+        let recovery = VolumePublishRecovery(index: index, operations: operations)
+        XCTAssertEqual(recovery.recoverAll().map(describe),
+                       [held(staging, "Volume UUID is unavailable or ambiguous; stored-path probe: system(60)")])
+        try change()
+        Thread.detachNewThread { Thread.sleep(forTimeInterval: 0.3); unblock.signal() }
+        return (recover(recovery), reads.withLock { $0 })
+    }
+
+    func testRecoveryReadsItsOwnIndexEntryWhenJoiningAPendingDiscovery() throws {
+        let passes: [(name: String, recover: (VolumePublishRecovery, URL) -> [VolumePublishRecovery.Result])] = [
+            ("起動時", { recovery, _ in recovery.recoverAll() }),
+            ("mount の通知", { recovery, staging in recovery.recoverAll(mountedVolume: staging.deletingLastPathComponent()) }),
+            ("staging の指定", { recovery, staging in [recovery.recover(staging: staging)] })
+        ]
+        for pass in passes {
+            let fixture = try VolumePublishFixture(), index = fixture.index
+            let staging = URL(fileURLWithPath: try strandedStaging(fixture).path, isDirectory: true)
+            // 止まっている発見は、片付けを許可する前の索引の項目で始まっている。
+            let (results, reads) = try recoverJoiningPendingDiscovery(of: staging, index: index,
+                change: { try index.authorizeCleanup(staging) }, recover: { pass.recover($0, staging) })
+            // 片付けの許可の後は、巻の残る staging を捨てずに残す。許可の前の項目を使うと、準備だけの staging として消える。
+            let label = "\(pass.name): \(results), volume の読み取り \(reads) 回"
+            if results.count == 1, case .recovered(let url, .cleanup, .kept(let kept)) = results[0] {
+                XCTAssertEqual([url.path, kept.path], [staging.path, staging.path], label)
+            } else { XCTFail(label) }
+            XCTAssertEqual(try? VolumePublishDirectory(staging.appendingPathComponent("new", isDirectory: true)).names().sorted(),
+                           fixture.plan.volumes.map(\.name), label)
+            XCTAssertEqual(try index.entries().map(\.cleanupAuthorized), [true], label)
+            try fixture.assertOld()
+        }
+    }
+
+    func testMountNotificationUsesItsOwnVolumeWhenJoiningAPendingDiscovery() throws {
+        let fixture = try VolumePublishFixture(), staging = try strandedStaging(fixture)
+        var operations = VolumePublishOperations.refusingTrash()
+        operations.renameStaging = { _, _, _, _ in errno = EBUSY; return -1 }
+        // 止まっている発見だけが network の volume と答える。その場での削除に切り替えてよいのは network の volume だけ。
+        let (results, reads) = try recoverJoiningPendingDiscovery(of: staging, index: fixture.index, operations: operations, pendingVolume: {
+            .init(uuid: $0.uuid, cacheIdentity: $0.cacheIdentity, fileSystem: $0.fileSystem, available: $0.available, hazard: "non-local")
+        }, recover: { $0.recoverAll(mountedVolume: fixture.root) })
+        XCTAssertEqual(results.map(describe), [held(staging, "system(16)")], "volume の読み取り \(reads) 回")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staging.path))
+        try fixture.assertOld()
+    }
+
     // MARK: ディスク上の名前
 
     func testStagingAreasAndTombstoneKeepTheirNamesOnDisk() throws {
