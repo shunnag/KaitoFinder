@@ -55,6 +55,9 @@ import Synchronization
     nonisolated private var sessionImportOptions: @Sendable () -> ArchiveImportPlan.Options {
         { [preferencesSnapshot] in preferencesSnapshot.value.withLock { $0.importOptions } }
     }
+    nonisolated private var sessionExecutionPolicy: @Sendable () -> ArchiveExecutionPolicy {
+        { [preferencesSnapshot] in preferencesSnapshot.value.withLock { ArchiveExecutionPolicy(preferences: $0) } }
+    }
     var session: ArchiveSession? {
         contentsStorage.withLock { if case .open(let session) = $0 { session } else { nil } }
     }
@@ -256,8 +259,9 @@ import Synchronization
         do {
             if let adopted = preopened?.adopt(into: self, from: url) { contents = adopted }
             else {
-                contents = .open(try ArchiveSession(url: url, allowsSplitSave: saveBehavior == .onSave, allowsImmediateSplitSave: saveBehavior == .immediate,
-                    volumeMetadataStore: volumeMetadataStore, writerOptions: sessionWriterOptions, importOptions: sessionImportOptions))
+                contents = .open(try ArchiveSession(url: url, splitEditing: .init(saveBehavior),
+                    volumeMetadataStore: volumeMetadataStore, writerOptions: sessionWriterOptions, importOptions: sessionImportOptions,
+                    executionPolicy: sessionExecutionPolicy))
             }
         }
         catch KaitoError.passwordRequired {
@@ -291,7 +295,7 @@ import Synchronization
     func unlock(password: String, remember: Bool = false, vaultGeneration: UInt64? = nil) async throws {
         guard !closed, let url = lockedURL else { throw CancellationError() }
         let opened = try await Self.openArchive(url, password: password, writerOptions: sessionWriterOptions,
-                                                importOptions: sessionImportOptions, allowsSplitSave: saveBehavior == .onSave, allowsImmediateSplitSave: saveBehavior == .immediate,
+                                                importOptions: sessionImportOptions, executionPolicy: sessionExecutionPolicy, splitEditing: .init(saveBehavior),
                                                 volumeMetadataStore: volumeMetadataStore)
         guard !closed, !Task.isCancelled, lockedURL == url else {
             await opened.close()
@@ -323,7 +327,7 @@ import Synchronization
         let response = try await request()
         try checkPasswordRequest(session, generation: expectedGeneration)
         // 閉じた session は、正しい候補でも callback を据える前に拒否しなければならない。
-        _ = try await session.extractionReader()
+        try await session.requireOpen()
         try checkPasswordRequest(session, generation: expectedGeneration)
         session.setPasswordAcceptance(nil)
         if response.remember {
@@ -717,7 +721,8 @@ import Synchronization
         // 新しい reader・capabilities・identity が揃うまでは文書の参照先を変えない。
         // 作成 transaction の公開後は、遅れて届いた取消しで成功を隠さない。
         let opened = try await Self.openArchive(url, password: password, writerOptions: sessionWriterOptions,
-                                                importOptions: sessionImportOptions, checksCancellation: false, allowsSplitSave: saveBehavior == .onSave, allowsImmediateSplitSave: saveBehavior == .immediate,
+                                                importOptions: sessionImportOptions, executionPolicy: sessionExecutionPolicy,
+                                                checksCancellation: false, splitEditing: .init(saveBehavior),
                                                 volumeMetadataStore: volumeMetadataStore)
         guard !closed, session === oldSession else {
             await opened.close()
@@ -1520,7 +1525,7 @@ extension ArchiveDocument {
         let alert = ArchiveSplitSaveSheet.mutationAlert(schedule: session.volumeLayout?.immediateSchedule)
         let response = try await withSplitPrompt { window in
             if let splitMutationConfirmation { return try await splitMutationConfirmation(alert) }
-            return try await ArchiveSplitSaveSheet.present(alert, on: window)
+            return try await ArchiveAlertPresentation.present(alert, on: window)
         }
         try ArchiveImportPlan.checkCancellation(progress)
         guard response == .alertFirstButtonReturn else { throw CancellationError() }

@@ -1,6 +1,6 @@
 import Foundation
 import GyoshukuKit
-import KaitoKit
+@_spi(SevenZipEditLayout) import KaitoKit
 import Synchronization
 
 /// スレッドセーフではない reader を所有し、値型の一覧だけを外へ渡す。
@@ -31,8 +31,7 @@ actor ArchiveSession {
     }
     private var reader: ArchiveReader?
     private(set) var password: String?
-    private let allowsSplitSave: Bool
-    private let allowsImmediateSplitSave: Bool
+    private let splitEditing: ArchiveCapabilities.SplitEditing
     private let volumeMetadataStore: ArchiveVolumeMetadataStore
     nonisolated private let splitRecoveryReason = Mutex<String?>(nil)
     nonisolated var requiresSplitRecovery: Bool { splitRecoveryReason.withLock { $0 != nil } }
@@ -108,21 +107,25 @@ actor ArchiveSession {
         }
     }
     private var encryptsSevenZipHeaders = false
+    /// 今の reader の一覧から求めた値。install が reader と一緒に改める。
+    private var encryptionFacts: ArchiveEncryptionFacts
     private(set) var sourceIdentity: ArchiveSetIdentity
     nonisolated private let volumeLayoutStorage: Mutex<ArchiveVolumeLayout?>
     nonisolated var volumeLayout: ArchiveVolumeLayout? { volumeLayoutStorage.withLock { $0 } }
     nonisolated let writerOptions: @Sendable (GyoshukuKit.ArchiveFormat) -> WriterOptions
     nonisolated private let importOptions: @Sendable () -> ArchiveImportPlan.Options
+    /// 文書の設定から直に作る実行の方針。渡されなければ、executionPolicy が writerOptions から求める。
+    nonisolated let executionPolicySource: (@Sendable () -> ArchiveExecutionPolicy)?
     private(set) var quarantine: Data?
 
     // MARK: - 開く・読み出しの門
 
-    init(url: URL, password: String? = nil, allowsSplitSave: Bool = false, allowsImmediateSplitSave: Bool = false,
+    init(url: URL, password: String? = nil, splitEditing: ArchiveCapabilities.SplitEditing = .refused,
          volumeMetadataStore: ArchiveVolumeMetadataStore = .shared,
          writerOptions: @escaping @Sendable (GyoshukuKit.ArchiveFormat) -> WriterOptions = { _ in WriterOptions() },
-         importOptions: @escaping @Sendable () -> ArchiveImportPlan.Options = { .init() }) throws {
-        self.allowsSplitSave = allowsSplitSave
-        self.allowsImmediateSplitSave = allowsImmediateSplitSave
+         importOptions: @escaping @Sendable () -> ArchiveImportPlan.Options = { .init() },
+         executionPolicy: (@Sendable () -> ArchiveExecutionPolicy)? = nil) throws {
+        self.splitEditing = splitEditing
         self.volumeMetadataStore = volumeMetadataStore
         sourceURLStorage = Mutex(url)
         self.password = password
@@ -133,6 +136,7 @@ actor ArchiveSession {
             return options
         }
         self.importOptions = importOptions
+        executionPolicySource = executionPolicy
         let options = ReaderOptions.kaitoFinder(password: password)
         dictionarySizeStorage = Mutex(options.limits.maxDictionarySize)
         let original = try ArchiveSetIdentity.capture(url: url)
@@ -148,20 +152,23 @@ actor ArchiveSession {
         singleFileReference = Self.fileReference(for: url, layout: layout)
         volumeLayoutStorage = Mutex(layout)
         quarantine = try ExtractionQuarantine.firstValue(from: layout?.volumes.map(\.url) ?? [url]) {} ?? metadata.quarantine
+        // 同期の init は actor に隔離されず install を呼べないので、同じ値をここで据える。
         self.reader = reader
         formatStorage = Mutex(reader.format)
+        let facts = ArchiveEncryptionFacts(entries: reader.entries)
+        encryptionFacts = facts
         // 開いたばかりの reader を渡し、編集可否のために書庫を開き直さない（actor 内で所有したまま読む）。
         capabilitiesStorage = Mutex(ArchiveCapabilities.inspect(reader: reader, url: url, password: password,
-            splitLayout: layout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata.mixed))
-        encryptionStorage = Mutex(EncryptionState(hasEncryptedEntries: reader.entries.contains(where: \.isEncrypted),
+            splitLayout: layout, splitEditing: splitEditing, mixedVolumes: metadata.mixed))
+        encryptionStorage = Mutex(EncryptionState(hasEncryptedEntries: !facts.encryptedPositions.isEmpty,
                                                   hasKnownPassword: password != nil))
-        encryptsSevenZipHeaders = try Self.hasEncryptedHeaders(url: url, format: reader.format, password: password)
+        encryptsSevenZipHeaders = try Self.hasEncryptedHeaders(of: reader, url: url, password: password)
         guard try Self.currentIdentity(url: url, layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
     }
 
-    func extractionReader() throws -> sending ArchiveReader {
-        let reader = try requireCurrentReader()
-        return try reader.reopenForFinder()
+    /// 閉じておらず、開いた書庫がそのまま読めることだけを確かめる。reader は複製しない。
+    func requireOpen() throws {
+        _ = try requireCurrentReader()
     }
 
     func extractionSnapshot(entries: [ArchiveEntry]? = nil, progress: Progress? = nil) async throws -> sending (reader: ArchiveReader, quarantine: Data?) {
@@ -264,11 +271,9 @@ actor ArchiveSession {
                                                   dictionarySize: options.limits.maxDictionarySize)
                         try checkReadRequest(generation: expectedGeneration)
                         // 間違った候補は保持しない。採用は検証が最後まで成功した時だけ。
-                        reader = replacement
-                        clearFolderIndex()
-                        dictionarySizeStorage.withLock { $0 = options.limits.maxDictionarySize }
                         password = candidate
                         passwordRevision &+= 1
+                        install(replacement, dictionarySizeLimit: options.limits.maxDictionarySize, layout: volumeLayout)
                         verifiedEntries = verified
                         rememberVerification()
                         refreshCapabilities()
@@ -301,11 +306,11 @@ actor ArchiveSession {
     @discardableResult private func verify(_ entries: [ArchiveEntry], using reader: ArchiveReader,
                                            progress: Progress? = nil, dictionarySize: UInt64? = nil) throws -> Set<Int> {
         guard !entries.isEmpty else { return [] }
-        let options = writerOptions(passwordFormat ?? .zip)
-        let threads = options.compressionThreads
-            ?? ArchiveHardware.current.automaticCompressionThreads(powerPolicy: options.powerPolicy)
+        let policy = executionPolicy
+        let threads = policy.explicitThreads
+            ?? ArchiveHardware.current.automaticCompressionThreads(powerPolicy: policy.powerPolicy.writerPolicy)
         return try ArchivePasswordVerification.verify(entries, using: reader, workers: max(1, threads), progress: progress,
-                                                       dictionarySize: dictionarySize ?? dictionarySizeLimit)
+                                                       dictionarySize: dictionarySize ?? policy.dictionarySize)
     }
 
     // MARK: - 閉じる
@@ -314,6 +319,7 @@ actor ArchiveSession {
         closed = true
         password = nil
         reader = nil
+        encryptionFacts = .init()
         clearFolderIndex()
         clearVerification()
         promptStorage.withLock { $0 = nil }
@@ -431,7 +437,7 @@ actor ArchiveSession {
             }
         }
         let (_, mode, options) = resolvedWriteMode()
-        var (result, verified, publishedMode) = try publishVerified(mode: mode) { verifiedOutput in
+        var (result, verified, publishedMode) = try publishVerified(mode: mode, unrecordedMode: mode) { mode, verifiedOutput in
             try ArchiveImportTransaction.run(plan: plan, archive: sourceURL, mode: mode,
                                              options: options, password: password, progress: progress,
                                              didProcess: didProcess, willPublish: willPublish, expectedIdentity: sourceIdentity, verifiedOutput: verifiedOutput,
@@ -439,8 +445,8 @@ actor ArchiveSession {
         }
         if !result.addedPaths.isEmpty {
             // 公開済みの書き込みと表示の失敗を区別し、旧 byte に戻ったとは報告しない。
-            do { try reloadAfterMutation(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified, advancing: ArchiveNameIndexChange(removed: plan.replacingEntries, appended: plan.items.map { ($0.path, $0.isDirectory) }, mode: publishedMode)) }
-            catch { result.reloadFailure = Self.reloadFailureMessage }
+            result.reloadFailure = reloadPublished(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified,
+                advancing: ArchiveNameIndexChange(removed: plan.replacingEntries, appended: plan.items.map { ($0.path, $0.isDirectory) }, mode: publishedMode))
         }
         return result
     }
@@ -502,14 +508,14 @@ actor ArchiveSession {
             try ArchiveNewFolderPlan.build(in: folder, baseName: baseName, existing: reader.entries, format: reservationFormat, occupancy: currentNameIndex()?.overlay)
         }
         let (_, mode, options) = resolvedWriteMode()
-        var (result, verified, publishedMode) = try publishVerified(mode: mode) { verifiedOutput in
+        var (result, verified, publishedMode) = try publishVerified(mode: mode, unrecordedMode: mode) { mode, verifiedOutput in
             try ArchiveImportTransaction.createFolder(plan: plan, archive: sourceURL, mode: mode,
                                                       options: options, password: password, progress: progress,
                                                       willOpenUpdater: willOpenUpdater, willPublish: willPublish, expectedIdentity: sourceIdentity, verifiedOutput: verifiedOutput,
                                                       sessionReader: mode.reusesSessionReader ? try reader.reopenForFinder() : nil)
         }
-        do { try reloadAfterMutation(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified, advancing: ArchiveNameIndexChange(appended: [(plan.path, true)], mode: publishedMode)) }
-        catch { result.reloadFailure = Self.reloadFailureMessage }
+        result.reloadFailure = reloadPublished(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified,
+            advancing: ArchiveNameIndexChange(appended: [(plan.path, true)], mode: publishedMode))
         return result
     }
 
@@ -529,15 +535,15 @@ actor ArchiveSession {
                                       existing: reader.entries, format: reservationFormat, occupancy: occupancy)
         }
         let (_, mode, options) = resolvedWriteMode()
-        var (result, verified, publishedMode) = try publishVerified(mode: mode) { verifiedOutput in
+        var (result, verified, publishedMode) = try publishVerified(mode: mode, unrecordedMode: mode) { mode, verifiedOutput in
             try ArchiveEditTransaction.run(plan: plan, archive: sourceURL, mode: mode,
                                            options: options, password: password, progress: progress,
                                            willOpenUpdater: willOpenUpdater, willPublish: willPublish, expectedIdentity: sourceIdentity, verifiedOutput: verifiedOutput,
                                            sessionReader: mode.reusesSessionReader ? try reader.reopenForFinder() : nil, occupancy: occupancy)
         }
         if result.published {
-            do { try reloadAfterMutation(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified, advancing: ArchiveNameIndexChange(plan: plan, mode: publishedMode)) }
-            catch { result.reloadFailure = Self.reloadFailureMessage }
+            result.reloadFailure = reloadPublished(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified,
+                advancing: ArchiveNameIndexChange(plan: plan, mode: publishedMode))
         }
         return result
     }
@@ -565,7 +571,7 @@ actor ArchiveSession {
     func deferredSnapshot(progress: Progress? = nil) throws -> (entries: [ArchiveEntry], generation: UInt64) {
         try verifyDeferredIdentity()
         let reader = try requireCurrentReader()
-        if allowsSplitSave || allowsImmediateSplitSave, volumeLayout != nil { refreshCapabilities() }
+        if splitEditing != .refused, volumeLayout != nil { refreshCapabilities() }
         guard capabilities.canEdit else { throw capabilities.editRefusal }
         try verifyBeforeEditing(progress: progress)
         if format == .zip, volumeLayout == nil, deferredUpdaterGeneration != generation {
@@ -610,7 +616,7 @@ actor ArchiveSession {
         guard current.contentEqualsAfterMove(sourceIdentity) else { throw ArchiveEditError.archiveChanged }
         sourceURLStorage.withLock { $0 = url }
         sourceIdentity = current
-        refreshCapabilities()
+        refreshCapabilities(sourceMoved: true)
         return true
     }
 
@@ -630,13 +636,11 @@ actor ArchiveSession {
         let assembled = try replacement.volumeSet.map { ArchiveSetIdentity(volumeSet: $0) } ?? ArchiveSetIdentity.capture(url: url)
         guard assembled.volumes == identity.volumes,
               try ArchiveSetIdentity.capture(layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
-        reader = replacement
-        clearFolderIndex()
-        dictionarySizeStorage.withLock { $0 = options.limits.maxDictionarySize }
+        let moved = url != sourceURL
         sourceURLStorage.withLock { $0 = url }
         sourceIdentity = identity
-        volumeLayoutStorage.withLock { $0 = layout }
-        refreshCapabilities()
+        install(replacement, dictionarySizeLimit: options.limits.maxDictionarySize, layout: layout)
+        refreshCapabilities(sourceMoved: moved)
     }
 
     func validateDeferredPassword(progress: Progress? = nil) throws {
@@ -660,10 +664,7 @@ actor ArchiveSession {
         if let encryption = plan.outputEncryption {
             guard let format = passwordFormat else { throw ArchiveEditError.staleSelection }
             output = encryption.applying(to: writerOptions(format), format: format)
-            mode = resolved.base.resolved(with: output)
-            if format == .sevenZip, case .update = mode, capabilities.sevenZipAssessment?.canReencrypt != true {
-                mode = .rewrite(.sevenZip)
-            }
+            mode = reencryptionMode(resolved.base, options: output)
         }
         let outputFormat = mode.outputFormat
         try validatePendingRepresentability(pending, plan: plan, base: snapshot.entries, generation: baseGeneration, format: outputFormat)
@@ -679,37 +680,24 @@ actor ArchiveSession {
             try ArchiveImportPlan.checkCancellation(progress)
         }
         let sourcePassword = password
-        let (identity, verified, publishedMode) = try publishing {
-            let verifiedOutput = ArchiveVerifiedOutputSink()
-            func publish(_ mode: ArchiveCapabilities.Mode) throws -> ArchiveSetIdentity {
-                return try ArchiveImportTransaction.publish(archive: sourceURL, mode: mode, options: output, password: password,
-                    progress: progress, ledger: ledger, willPublish: {
-                        try plan.validate()
-                        try willPublish?()
-                    }, expectedIdentity: sourceIdentity, verifiedOutput: verifiedOutput,
-                    sessionReader: mode.reusesSessionReader ? try requireCurrentReader().reopenForFinder() : nil,
-                    additionalQuarantine: quarantine,
-                    publication: publication, deferredPlan: plan,
-                    expectedOutput: .init(plan: plan, mode: mode, zipEncryption: zipEncryption, sevenZipEncryption: sevenZipEncryption)) { editor in
-                        try plan.replay(on: editor, sourcePassword: sourcePassword, progress: progress,
-                                        preservingOwnerIDs: output.preserveOwnerIDs && outputFormat.isTarFamily, ledger: ledger)
-                    }
-            }
-            let identity: ArchiveSetIdentity
-            do { identity = try publish(mode) }
-            catch UpdaterError.nonRelocatableEntry where zipEncryption != nil {
-                ledger.reset()
-                identity = try publish(.rewrite(.zip))
-            }
-            return (identity, verifiedOutput.take(), verifiedOutput.publishedMode ?? .rewrite(outputFormat))
+        let (identity, verified, publishedMode) = try publishVerified(mode: mode, unrecordedMode: .rewrite(outputFormat),
+            retryingAs: zipEncryption != nil ? .rewrite(.zip) : nil, ledger: ledger) { mode, verifiedOutput in
+            try ArchiveImportTransaction.publish(archive: sourceURL, mode: mode, options: output, password: password,
+                progress: progress, ledger: ledger, willPublish: {
+                    try plan.validate()
+                    try willPublish?()
+                }, expectedIdentity: sourceIdentity, verifiedOutput: verifiedOutput,
+                sessionReader: mode.reusesSessionReader ? try requireCurrentReader().reopenForFinder() : nil,
+                additionalQuarantine: quarantine,
+                publication: publication, deferredPlan: plan,
+                expectedOutput: .init(plan: plan, mode: mode, zipEncryption: zipEncryption, sevenZipEncryption: sevenZipEncryption)) { editor in
+                    try plan.replay(on: editor, sourcePassword: sourcePassword, progress: progress,
+                                    preservingOwnerIDs: output.preserveOwnerIDs && outputFormat.isTarFamily, ledger: ledger)
+                }
         }
-        if let encryption = plan.outputEncryption {
-            password = encryption.password
-            passwordRevision &+= 1
-            encryptsSevenZipHeaders = encryption.encryptsSevenZipHeaders
-        }
-        do { try reloadAfterMutation(willOpen: willReload, verification: .init(identity: identity, indices: nil), adopting: consume verified, advancing: .init(plan: plan, mode: publishedMode)); return .init() }
-        catch { return .init(reloadFailure: Self.reloadFailureMessage) }
+        if let encryption = plan.outputEncryption { adopt(encryption: encryption) }
+        return .init(reloadFailure: reloadPublished(willOpen: willReload, verification: .init(identity: identity, indices: nil), adopting: consume verified,
+            advancing: .init(plan: plan, mode: publishedMode)))
     }
 
     func savePendingSplit(_ pending: ArchivePendingChanges, baseGeneration: UInt64, target: VolumeSetTarget,
@@ -742,19 +730,15 @@ actor ArchiveSession {
             let result = try ArchiveSplitSavePipeline.run(target: target, estimatedLength: estimatedLength, plan: plan,
                 password: output.password, zipEncryption: format == .zip && plan.outputEncryption != nil ? .init(output) : nil,
                 progress: progress, publication: publication, index: index,
-                metadataStore: volumeMetadataStore, hooks: hooks, willPublish: willPublish, keepsPendingChanges: allowsSplitSave) { split in
+                metadataStore: volumeMetadataStore, hooks: hooks, willPublish: willPublish, keepsPendingChanges: splitEditing == .onSave) { split in
                     guard let input = split.input else { throw VolumePublishError.invalidPlan }
                     return try ArchiveSplitWorkProducer.produce(source: input, workURL: split.workURL, mode: mode,
                         password: password, options: output, plan: plan, progress: progress,
                         verifyAssembledInput: { try split.verifyAssembledInput($0, progress: progress) })
                 }
-            if let encryption = plan.outputEncryption {
-                password = encryption.password; passwordRevision &+= 1
-                encryptsSevenZipHeaders = encryption.encryptsSevenZipHeaders
-            }
-            let failure: String?
-            do { try reloadAfterMutation(willOpen: willReload, verification: .init(identity: result.published.identity, indices: nil), advancing: .init(plan: plan, mode: result.mode)); failure = nil }
-            catch { failure = Self.reloadFailureMessage }
+            if let encryption = plan.outputEncryption { adopt(encryption: encryption) }
+            let failure = reloadPublished(willOpen: willReload, verification: .init(identity: result.published.identity, indices: nil), adopting: nil,
+                advancing: .init(plan: plan, mode: result.mode))
             return ArchiveSplitSaveResult(published: result.published, reloadFailure: failure, recompressedZIP: result.recompressedZIP)
         } catch is CancellationError { throw CancellationError() }
         catch {
@@ -765,7 +749,7 @@ actor ArchiveSession {
                     try reanchorSplitReader(at: sourceURL, layout: layout, identity: identity)
                 } catch {
                     failure = ArchiveSplitSaveFailure(kind: .held, staging: failure.staging, diagnostic: ArchiveErrorText.describe(error),
-                                                      keepsPendingChanges: allowsSplitSave)
+                                                      keepsPendingChanges: splitEditing == .onSave)
                 }
             }
             if failure.requiresReopen {
@@ -793,9 +777,24 @@ actor ArchiveSession {
         return encryptionSettings().applying(to: writerOptions(format), format: format)
     }
 
+    /// 出力の暗号化を変えるときに公開へ渡す mode。7z は、今の folder を組み直せないときだけ全体の書き直しへ下げる。
+    /// 分割セットは常に全体を書き直すので使わない。
+    private func reencryptionMode(_ base: ArchiveCapabilities.Mode, options: WriterOptions) -> ArchiveCapabilities.Mode {
+        let mode = base.resolved(with: options)
+        guard mode == .update(.sevenZip), capabilities.sevenZipAssessment?.canReencrypt != true else { return mode }
+        return .rewrite(.sevenZip)
+    }
+
+    /// 公開した（取り消しでは書き戻した）書庫の鍵と header の方針を採用する。公開の値は、続く再読込の install が改める。
+    private func adopt(encryption: ArchiveEncryptionSettings) {
+        password = encryption.password
+        passwordRevision &+= 1
+        encryptsSevenZipHeaders = encryption.encryptsSevenZipHeaders
+    }
+
     func encryptionSettings() -> ArchiveEncryptionSettings {
         ArchiveEncryptionSettings(password: hasEncryptedEntries || encryptsSevenZipHeaders ? password : nil,
-                                  zipEncryption: ArchiveEncryptionSettings.zipMethod(in: reader?.entries ?? []),
+                                  zipEncryption: encryptionFacts.zipEncryption,
                                   encryptsSevenZipHeaders: encryptsSevenZipHeaders)
     }
 
@@ -804,12 +803,13 @@ actor ArchiveSession {
         let span = ArchiveStageDiagnostics.begin(.passwordVerification)
         defer { span?.end() }
         #endif
-        let reader = try requireCurrentReader()
-        let encrypted = reader.entries.filter(\.isEncrypted)
-        if !encrypted.isEmpty, password == nil {
+        let reader = try requireCurrentReader(), positions = encryptionFacts.encryptedPositions
+        if !positions.isEmpty, password == nil {
             throw ExtractionFailure.refused(ArchiveCapabilities(refusal: .encrypted).readOnlyReason!)
         }
-        mergeVerification(try verify(encrypted.filter { !verifiedEntries.contains($0.index) }, using: reader, progress: progress))
+        let entries = reader.entries
+        mergeVerification(try verify(positions.compactMap { verifiedEntries.contains(entries[$0].index) ? nil : entries[$0] },
+                                     using: reader, progress: progress))
     }
 
     func updatePassword(_ action: ArchivePasswordAction, settings: ArchiveEncryptionSettings,
@@ -826,44 +826,30 @@ actor ArchiveSession {
         let output = action == .remove ? ArchiveEncryptionSettings() : settings
         let options = output.applying(to: writerOptions(format), format: format)
         let sourcePassword = password
-        var mode = capabilities.mode!.resolved(with: options)
-        if format == .sevenZip, case .update = mode, capabilities.sevenZipAssessment?.canReencrypt != true {
-            mode = .rewrite(.sevenZip)
-        }
+        let mode = reencryptionMode(capabilities.mode!, options: options)
         let sevenZipEncryption: Bool? = format == .sevenZip ? options.password != nil : nil
         let zipEncryption: ArchiveOutputProjection.ExpectedZipEncryption? = format == .zip ? .init(options) : nil
         let ledger = ArchiveWriteProgress(progress: progress, plan: .init(counted: 1, additions: [], itemCount: 1,
             carriedBytes: ArchiveWriteProgress.carriedBytes(reader.entries), changesExisting: true))
-        let (identity, verified, publishedMode) = try publishing {
-            let verifiedOutput = ArchiveVerifiedOutputSink()
-            func publish(_ mode: ArchiveCapabilities.Mode) throws -> ArchiveSetIdentity {
-                return try ArchiveImportTransaction.publish(archive: sourceURL, mode: mode, options: options, password: password,
-                    progress: progress, ledger: ledger,
-                    willPublish: willPublish, expectedIdentity: sourceIdentity, verifiedOutput: verifiedOutput,
-                    expectedOutput: .init(projected: reader.entries, mode: mode, zipEncryption: zipEncryption, sevenZipEncryption: sevenZipEncryption)) { editor in
-                        if mode == .inPlace {
-                            guard let updater = editor as? ArchiveUpdater else { throw ArchiveEditError.staleSelection }
-                            try updater.reencryptExistingEntries(currentPassword: sourcePassword)
-                        } else if format == .sevenZip {
-                            try (editor as? any ArchiveReencrypting)?.reencryptExistingEntries(currentPassword: sourcePassword)
-                        }
-                        ledger.didCount()
+        let (identity, verified, publishedMode) = try publishVerified(mode: mode, unrecordedMode: .rewrite(format),
+            retryingAs: format == .zip ? .rewrite(.zip) : nil, ledger: ledger) { mode, verifiedOutput in
+            try ArchiveImportTransaction.publish(archive: sourceURL, mode: mode, options: options, password: password,
+                progress: progress, ledger: ledger,
+                willPublish: willPublish, expectedIdentity: sourceIdentity, verifiedOutput: verifiedOutput,
+                expectedOutput: .init(projected: reader.entries, mode: mode, zipEncryption: zipEncryption, sevenZipEncryption: sevenZipEncryption)) { editor in
+                    if mode == .inPlace {
+                        guard let updater = editor as? ArchiveUpdater else { throw ArchiveEditError.staleSelection }
+                        try updater.reencryptExistingEntries(currentPassword: sourcePassword)
+                    } else if format == .sevenZip {
+                        try (editor as? any ArchiveReencrypting)?.reencryptExistingEntries(currentPassword: sourcePassword)
                     }
-            }
-            let identity: ArchiveSetIdentity
-            do { identity = try publish(mode) }
-            catch UpdaterError.nonRelocatableEntry where format == .zip {
-                ledger.reset()
-                identity = try publish(.rewrite(.zip))
-            }
-            return (identity, verifiedOutput.take(), verifiedOutput.publishedMode ?? .rewrite(format))
+                    ledger.didCount()
+                }
         }
         // 公開後にだけ新しい鍵を採用する。取消しや競合では旧鍵を維持する。
-        password = output.password
-        passwordRevision &+= 1
-        encryptsSevenZipHeaders = output.encryptsSevenZipHeaders
-        do { try reloadAfterMutation(verification: .init(identity: identity, indices: nil), adopting: consume verified, advancing: publishedMode == .inPlace ? .init(mode: publishedMode) : nil); return ArchivePasswordEditResult() }
-        catch { return ArchivePasswordEditResult(reloadFailure: Self.reloadFailureMessage) }
+        adopt(encryption: output)
+        return .init(reloadFailure: reloadPublished(verification: .init(identity: identity, indices: nil), adopting: consume verified,
+            advancing: publishedMode == .inPlace ? .init(mode: publishedMode) : nil))
     }
 
     // MARK: - 公開時の拒否と capabilities の更新
@@ -882,13 +868,21 @@ actor ArchiveSession {
     }
 
     /// publishing の門番の中で検証済み出力の受け皿を用意し、結果と一緒に実際に公開された mode を返す。
-    /// 公開側が mode を変えなかった（受け皿に記録しなかった）場合は、渡した mode をそのまま返す。
-    private func publishVerified<T>(mode: ArchiveCapabilities.Mode,
-                                    _ body: (ArchiveVerifiedOutputSink) throws -> T) throws -> (T, ArchiveVerifiedOutput?, ArchiveCapabilities.Mode) {
+    /// 公開側が受け皿に mode を記録しなかった場合は `unrecordedMode` を返す。
+    /// `retry` を渡すと、updater が移せない項目（nonRelocatableEntry）に当たったときに、`ledger` の進捗を戻してその mode で
+    /// 一度だけやり直す。どの条件でやり直すかは呼び出し側が決める。門番は両方の試行を覆い、二度目の失敗はそのまま投げる。
+    private func publishVerified<T>(mode: ArchiveCapabilities.Mode, unrecordedMode: ArchiveCapabilities.Mode,
+                                    retryingAs retry: ArchiveCapabilities.Mode? = nil, ledger: ArchiveWriteProgress? = nil,
+                                    _ body: (ArchiveCapabilities.Mode, ArchiveVerifiedOutputSink) throws -> T) throws -> (T, ArchiveVerifiedOutput?, ArchiveCapabilities.Mode) {
         try publishing {
-            let verifiedOutput = ArchiveVerifiedOutputSink()
-            let result = try body(verifiedOutput)
-            return (result, verifiedOutput.take(), verifiedOutput.publishedMode ?? mode)
+            let verifiedOutput = ArchiveVerifiedOutputSink(), result: T
+            do { result = try body(mode, verifiedOutput) }
+            catch {
+                guard let retry, case UpdaterError.nonRelocatableEntry = error else { throw error }
+                ledger?.reset()
+                result = try body(retry, verifiedOutput)
+            }
+            return (result, verifiedOutput.take(), verifiedOutput.publishedMode ?? unrecordedMode)
         }
     }
 
@@ -899,17 +893,20 @@ actor ArchiveSession {
         return .refused(refusal.readOnlyReason!)
     }
 
-    private func refreshCapabilities() {
+    /// 編集可否を調べ直す。権限・巻の混在・書庫の終端は外から変わるので、検査は毎回すべて行い、結果が変わったときだけ知らせる。
+    /// `sourceMoved` のときは、観測側が書庫名の表示も改めるので、結果が同じでも知らせる。
+    private func refreshCapabilities(sourceMoved: Bool = false) {
         guard let reader else { return }
         if requiresSplitRecovery { return }
         let metadata = try? ArchiveVolumeMetadata.inspect(url: sourceURL, volumeSet: reader.volumeSet, store: volumeMetadataStore)
         let capabilities = ArchiveCapabilities.inspect(reader: reader, url: sourceURL, password: password,
-            splitLayout: volumeLayout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata?.mixed ?? true)
-        capabilitiesStorage.withLock { $0 = capabilities }
-        encryptionStorage.withLock {
-            $0 = EncryptionState(hasEncryptedEntries: reader.entries.contains(where: \.isEncrypted), hasKnownPassword: password != nil)
+            splitLayout: volumeLayout, splitEditing: splitEditing, mixedVolumes: metadata?.mixed ?? true)
+        let changed = capabilitiesStorage.withLock { stored in
+            guard stored != capabilities else { return false }
+            stored = capabilities
+            return true
         }
-        notifyCapabilitiesChanged()
+        if changed || sourceMoved { notifyCapabilitiesChanged() }
     }
 
     /// capabilities の差し替えを UI へ知らせる。観測側は main actor で読み直すだけなので、actor の外で呼ぶ。
@@ -917,10 +914,12 @@ actor ArchiveSession {
         if let observer = capabilitiesObserver.withLock({ $0 }) { Task { @MainActor in observer() } }
     }
 
-    // KaitoKit の公開 entry metadata は header の暗号化を含まない。
-    // パスワードなしで一覧を読めるかを調べ、既存の名前の保護を編集でも維持する。
-    private static func hasEncryptedHeaders(url: URL, format: KaitoKit.ArchiveFormat, password: String?, afterPublication: Bool = false) throws -> Bool {
-        guard format == .sevenZip, password != nil else { return false }
+    // 既存の名前の保護を編集でも維持するため、header が暗号化されているかを調べる。
+    // 単一の 7z は開いた reader が編集用に header の形を持っている。分割セットと連結した書庫は持たないので、
+    // パスワードなしで一覧を読めるかを、開き直して調べる。
+    private static func hasEncryptedHeaders(of reader: ArchiveReader, url: URL, password: String?, afterPublication: Bool = false) throws -> Bool {
+        guard reader.format == .sevenZip, password != nil else { return false }
+        if let snapshot = reader.sevenZipEditingSnapshot() { return snapshot.header.isEncrypted }
         do {
             #if DEBUG
             try willProbeEncryptedHeadersForTesting.get()?()
@@ -935,13 +934,28 @@ actor ArchiveSession {
 
     // MARK: - 変更後の再読込と取り消しの復元
 
+    /// reader と、その reader から決まる公開の値を一緒に改める。password と sourceURL は呼び出し側が先に据える。
+    /// 値ごとの Mutex は分けたままだが、actor の中では await を挟まずに揃える。編集可否は、環境も調べる呼び出し側が続けて改める。
+    private func install(_ replacement: ArchiveReader, dictionarySizeLimit: UInt64, layout: ArchiveVolumeLayout?) {
+        reader = replacement
+        clearFolderIndex()
+        let facts = ArchiveEncryptionFacts(entries: replacement.entries)
+        encryptionFacts = facts
+        dictionarySizeStorage.withLock { $0 = dictionarySizeLimit }
+        formatStorage.withLock { $0 = replacement.format }
+        volumeLayoutStorage.withLock { $0 = layout }
+        encryptionStorage.withLock {
+            $0 = EncryptionState(hasEncryptedEntries: !facts.encryptedPositions.isEmpty, hasKnownPassword: password != nil)
+        }
+    }
+
     // atomic replace 後はこの入口で reader と世代を一緒に更新する。
     // 検証した inode が今のパスと一致するときだけ、解析を引き継ぐ。
     func reloadAfterMutation(willOpen: (@Sendable () throws -> Void)? = nil,
                              verification: ArchiveEntryVerification? = nil, adopting output: consuming ArchiveVerifiedOutput? = nil,
                              advancing change: ArchiveNameIndexChange? = nil) throws {
         let previousEntries = reader?.entries
-        // 名前索引と違い、次の世代へ進めて引き継ぐことはない。
+        // 名前索引と違い、次の世代へ進めて引き継ぐことはない。開き直す前に、古い世代の索引を手放す。
         clearFolderIndex()
         var advanced = false
         defer { if !advanced { nameIndexCache.clear() } }
@@ -963,11 +977,9 @@ actor ArchiveSession {
         let adopted = adoptVerifiedReader(output, identity: original)
         // fallback の open より先に staging と eager なキャッシュを解放する。
         output = nil
-        let replacement = try adopted ?? ArchiveStageDiagnostics.measure(.reloadOpen) {
+        let (replacement, dictionaryLimit) = try adopted ?? ArchiveStageDiagnostics.measure(.reloadOpen) {
             let options = ReaderOptions.kaitoFinder(password: password)
-            let replacement = try ArchiveVerifiedOutput.openAfterPublication(url: sourceURL, options: options)
-            dictionarySizeStorage.withLock { $0 = options.limits.maxDictionarySize }
-            return replacement
+            return (try ArchiveVerifiedOutput.openAfterPublication(url: sourceURL, options: options), options.limits.maxDictionarySize)
         }
         let metadata = try ArchiveVolumeMetadata.inspect(url: sourceURL, volumeSet: replacement.volumeSet, store: volumeMetadataStore)
         let layout = metadata.layout
@@ -978,28 +990,23 @@ actor ArchiveSession {
         let updatedQuarantine = try ExtractionQuarantine.firstValue(from: layout?.volumes.map(\.url) ?? [sourceURL]) {} ?? metadata.quarantine
         let updatedCapabilities = ArchiveStageDiagnostics.measure(.capabilityProbe) {
             ArchiveCapabilities.inspect(reader: replacement, url: sourceURL, password: password,
-                splitLayout: layout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata.mixed)
+                splitLayout: layout, splitEditing: splitEditing, mixedVolumes: metadata.mixed)
         }
         let reference = Self.fileReference(for: sourceURL, layout: layout)
         guard try Self.currentIdentity(url: sourceURL, layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
-        reader = replacement
         singleFileReference = reference
         quarantine = updatedQuarantine
         sourceIdentity = identity
-        volumeLayoutStorage.withLock { $0 = layout }
-        formatStorage.withLock { $0 = replacement.format }
+        install(replacement, dictionarySizeLimit: dictionaryLimit, layout: layout)
         capabilitiesStorage.withLock { $0 = updatedCapabilities }
-        encryptionStorage.withLock {
-            $0 = EncryptionState(hasEncryptedEntries: replacement.entries.contains(where: \.isEncrypted), hasKnownPassword: password != nil)
-        }
         // プローブ不能は暗号化なしの証拠ではない。公開前に決めた出力方針を維持する。
-        encryptsSevenZipHeaders = (try? Self.hasEncryptedHeaders(url: sourceURL, format: replacement.format, password: password, afterPublication: true)) ?? encryptsSevenZipHeaders
+        encryptsSevenZipHeaders = (try? Self.hasEncryptedHeaders(of: replacement, url: sourceURL, password: password, afterPublication: true)) ?? encryptsSevenZipHeaders
         if let verification, password != nil, verification.matches(identity) {
             // 自前の公開は CRC/HMAC 検証済みの本文を保持するか、既知の鍵で新規作成する。
             // 公開した inode・長さ・mtime が一致する場合だけ、新しい index に検証結果を継ぐ。
-            verifiedEntries = Set(replacement.entries.filter {
-                $0.isEncrypted && (verification.indices?.contains($0.index) ?? true)
-            }.map(\.index))
+            let entries = replacement.entries
+            verifiedEntries = Set(encryptionFacts.encryptedPositions.lazy.map { entries[$0].index }
+                .filter { verification.indices?.contains($0) ?? true })
             rememberVerification()
         }
         deferredUpdaterGeneration = adopted != nil && replacement.format == .zip && layout == nil ? generation : nil
@@ -1019,8 +1026,18 @@ actor ArchiveSession {
         invalidationStorage.withLock { $0 = false }
     }
 
-    private func adoptVerifiedReader(_ output: ArchiveVerifiedOutput?, identity: ArchiveSetIdentity) -> ArchiveReader? {
-        func fallback(_ reason: ArchiveReaderAdoption.Reason) -> ArchiveReader? {
+    /// 公開した後の再読込。書き込みは済んでいるので、失敗は投げずに表示用の文言で返す。
+    /// 引き継ぐ検証・出力・索引の変更は操作ごとに違うので、呼び出し側が必ず明示する。
+    private func reloadPublished(willOpen: (@Sendable () throws -> Void)? = nil, verification: ArchiveEntryVerification?,
+                                 adopting output: consuming ArchiveVerifiedOutput?, advancing change: ArchiveNameIndexChange?) -> String? {
+        do {
+            try reloadAfterMutation(willOpen: willOpen, verification: verification, adopting: consume output, advancing: change)
+            return nil
+        } catch { return Self.reloadFailureMessage }
+    }
+
+    private func adoptVerifiedReader(_ output: ArchiveVerifiedOutput?, identity: ArchiveSetIdentity) -> (ArchiveReader, dictionarySizeLimit: UInt64)? {
+        func fallback(_ reason: ArchiveReaderAdoption.Reason) -> (ArchiveReader, dictionarySizeLimit: UInt64)? {
             #if DEBUG
             Self.readerAdoptionObserverForTesting.get()?(.fallback(reason))
             #endif
@@ -1043,8 +1060,7 @@ actor ArchiveSession {
             #if DEBUG
             Self.readerAdoptionObserverForTesting.get()?(.adopted)
             #endif
-            dictionarySizeStorage.withLock { $0 = output.dictionarySizeLimit }
-            return replacement
+            return (replacement, output.dictionarySizeLimit)
         } catch { return fallback(.reopenFailed) }
     }
 
@@ -1064,9 +1080,7 @@ actor ArchiveSession {
             $0.matches(try ArchiveSetIdentity.capture(url: slot.url)) ? $0 : nil
         }
         let restorationFailure = try stack.swap(id, archive: sourceURL, encryption: encryptionSettings(), verification: entryVerification)
-        password = slot.encryption.password
-        passwordRevision &+= 1
-        encryptsSevenZipHeaders = slot.encryption.encryptsSevenZipHeaders
+        adopt(encryption: slot.encryption)
         do { try reloadAfterMutation(verification: restorationFailure == nil ? verification : nil) }
         catch { throw restorationFailure ?? error }
         if let restorationFailure { throw restorationFailure }
@@ -1184,8 +1198,13 @@ nonisolated extension ArchiveSession {
 }
 
 #if DEBUG
-/// 試験から単独の編集と一覧の取得を行う入口。
+/// 試験から単独の編集と、一覧・reader の取得を行う入口。
 extension ArchiveSession {
+    func extractionReader() throws -> sending ArchiveReader {
+        let reader = try requireCurrentReader()
+        return try reader.reopenForFinder()
+    }
+
     func remove(_ selections: [ArchiveEditSelection], progress: Progress,
                 willPublish: (@Sendable () throws -> Void)? = nil) throws -> ArchiveEditResult {
         try edit(removing: selections, progress: progress, willPublish: willPublish)

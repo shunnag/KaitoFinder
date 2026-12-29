@@ -41,7 +41,7 @@ nonisolated final class SplitCancellationFollowupTests: XCTestCase {
         for cancels in [false, true] {
             let fixture = try VolumePublishFixture()
             let metadata = ArchiveVolumeMetadataStore(fileURL: fixture.directory.url.appendingPathComponent("metadata.json"))
-            let session = try ArchiveSession(url: fixture.gate, allowsSplitSave: true, volumeMetadataStore: metadata)
+            let session = try ArchiveSession(url: fixture.gate, splitEditing: .onSave, volumeMetadataStore: metadata)
             let hashes = Mutex(0), hashesAtOpen = Mutex<Int?>(nil)
             var hooks = Self.hooks()
             hooks.operations.didHash = { _ in hashes.withLock { $0 += 1 } }
@@ -78,7 +78,7 @@ nonisolated final class SplitCancellationFollowupTests: XCTestCase {
     func testCancelledCallerKeepsProvenRollbackRetryable() async throws {
         let fixture = try VolumePublishFixture()
         let metadata = ArchiveVolumeMetadataStore(fileURL: fixture.directory.url.appendingPathComponent("metadata.json"))
-        let session = try ArchiveSession(url: fixture.gate, allowsSplitSave: true, volumeMetadataStore: metadata)
+        let session = try ArchiveSession(url: fixture.gate, splitEditing: .onSave, volumeMetadataStore: metadata)
         let generation = session.generation
         let reached = XCTestExpectation(description: "S7"), resume = DispatchSemaphore(value: 0)
         var hooks = Self.hooks()

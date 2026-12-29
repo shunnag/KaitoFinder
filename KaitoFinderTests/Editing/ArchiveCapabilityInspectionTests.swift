@@ -15,7 +15,7 @@ nonisolated final class ArchiveCapabilityInspectionTests: XCTestCase {
             XCTAssertEqual(capability.mode, .update(.tar)); XCTAssertNil(capability.rewriteNotice)
         }
         let split = try SplitArchiveFixture(.tar), reader = try ArchiveReader.open(url: split.archive)
-        XCTAssertEqual(ArchiveCapabilities.inspect(reader: reader, url: split.archive, allowsSplitSave: true).mode, .rewrite(.tar))
+        XCTAssertEqual(ArchiveCapabilities.inspect(reader: reader, url: split.archive, splitEditing: .onSave).mode, .rewrite(.tar))
     }
 
     func testSingleTarWithSplitVolumeNameStillRewritesWithoutSiblings() throws {
@@ -81,7 +81,7 @@ nonisolated final class ArchiveCapabilityInspectionTests: XCTestCase {
         XCTAssertEqual(capability.mode, .update(.lha)); XCTAssertNil(capability.lhaRewriteReason)
         XCTAssertNil(capability.editNotice(options: .init(), onSave: false))
         let split = try SplitArchiveFixture(.lha), reader = try ArchiveReader.open(url: split.archive)
-        XCTAssertEqual(ArchiveCapabilities.inspect(reader: reader, url: split.archive, allowsSplitSave: true).mode, .rewrite(.lha))
+        XCTAssertEqual(ArchiveCapabilities.inspect(reader: reader, url: split.archive, splitEditing: .onSave).mode, .rewrite(.lha))
     }
 
     func testLHAUpdaterKeepsExistingNameAndSymlinkRefusals() throws {

@@ -278,7 +278,7 @@ nonisolated final class SplitSaveDocumentUITests: XCTestCase {
                 addTeardownBlock { _ = chmod(member.path, 0o600) }
                 try await fixture.reopen()
             }
-            let deferred = try ArchiveSession(url: fixture.gate, allowsSplitSave: true)
+            let deferred = try ArchiveSession(url: fixture.gate, splitEditing: .onSave)
             XCTAssertFalse(deferred.capabilities.canEdit)
             XCTAssertEqual(fixture.document.session?.capabilities.refusal, deferred.capabilities.refusal)
             XCTAssertNotEqual(deferred.capabilities.refusal, .unevenSplitArchive)

@@ -327,7 +327,7 @@ nonisolated final class DeferredSplitSaveTests: XCTestCase {
         defer { fixture.document.close() }
         XCTAssertEqual(fixture.document.session!.capabilities.refusal, .encrypted)
         do { _ = try await fixture.document.createFolder(in: "", progress: Progress()); XCTFail("Password is required") } catch { }
-        let unlocked = try ArchiveSession(url: fixture.gate, password: "secret", allowsSplitSave: true,
+        let unlocked = try ArchiveSession(url: fixture.gate, password: "secret", splitEditing: .onSave,
                                          volumeMetadataStore: fixture.metadata)
         XCTAssertTrue(unlocked.capabilities.splitSave)
         await unlocked.close()
