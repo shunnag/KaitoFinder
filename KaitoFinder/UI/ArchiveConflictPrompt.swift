@@ -111,16 +111,13 @@ final class ArchiveConflictPrompt: NSObject {
             [label(String(localized: "サイズ", bundle: bundle)), label(size)],
             [label(String(localized: "変更日", bundle: bundle)), label(modified)]
         ])
-        metadata.columnSpacing = 10
-        metadata.rowSpacing = 6
         metadata.xPlacement = .leading
         metadata.rowAlignment = .firstBaseline
-        metadata.column(at: 0).width = (0..<3).compactMap {
+        let labelWidth = (0..<3).compactMap {
             metadata.cell(atColumnIndex: 0, rowIndex: $0).contentView?.intrinsicContentSize.width
         }.max() ?? 0
-        metadata.column(at: 1).xPlacement = .fill
-        metadata.column(at: 0).leadingPadding = 2
-        metadata.column(at: 1).trailingPadding = 2
+        ArchiveFormRow.configureTwoColumnGrid(metadata, labelWidth: labelWidth, spacing: NSSize(width: 10, height: 6),
+                                              xPlacement: (.inherited, .fill), yPlacement: nil)
         for row in 0..<3 {
             (metadata.cell(atColumnIndex: 0, rowIndex: row).contentView as? NSTextField)?.textColor = .secondaryLabelColor
         }

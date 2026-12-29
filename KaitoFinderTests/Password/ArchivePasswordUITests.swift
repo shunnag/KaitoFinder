@@ -702,9 +702,18 @@ nonisolated final class ArchivePasswordUITests: XCTestCase {
             levels.addItems(withTitles: ArchiveSavePanelController.Level.allCases.map { $0.title(bundle: bundle) })
             let checkbox = NSButton(checkboxWithTitle: String(localized: "暗号化", bundle: bundle), target: nil, action: nil)
             checkbox.state = .on
-            let fixedNote = ArchiveSavePanel.makeNote(String(localized: "tar.xz、7z、LHA の圧縮レベルは固定です", bundle: bundle), width: fields.width)
+            let fixedNote = ArchiveSavePanel.makeNote(String(localized: "この形式は圧縮レベルを選べません", bundle: bundle), width: fields.width)
             let encryptionNote = ArchiveSavePanel.makeNote(String(localized: "tar と LHA は暗号化できません", bundle: bundle), width: fields.width)
-            let accessory = ArchiveSavePanel.makeAccessoryView(formatPopup: formats, levelPopup: levels, fixedLevelNote: fixedNote,
+            let methods = NSPopUpButton(frame: .zero, pullsDown: false), filters = NSPopUpButton(frame: .zero, pullsDown: false)
+            filters.addItems(withTitles: ArchivePreferences.SevenZipFilter.allCases.map { $0.title(bundle: bundle) })
+            let solid = NSButton(checkboxWithTitle: String(localized: "ソリッド圧縮", bundle: bundle), target: nil, action: nil)
+            let compatibilityNote = ArchiveSavePanel.makeNote(
+                String(localized: "このZIPはmacOSのアーカイブユーティリティやunzipでは開けません", bundle: bundle), width: fields.width)
+            let solidNote = ArchiveSavePanel.makeNote(
+                String(localized: "ソリッドブロック内の項目を削除すると、そのブロックを再圧縮します", bundle: bundle), width: fields.width)
+            let accessory = ArchiveSavePanel.makeAccessoryView(formatPopup: formats, methodPopup: methods, levelPopup: levels,
+                fixedLevelNote: fixedNote, compatibilityNote: compatibilityNote,
+                sevenZipSolidCheckbox: solid, sevenZipFilterPopup: filters, sevenZipSolidNote: solidNote,
                 encryptionCheckbox: checkbox, passwordFields: fields, encryptionNote: encryptionNote, bundle: bundle)
             let width = accessory.frame.width
             for (index, format) in ArchiveSavePanelController.formats.enumerated() {
@@ -717,7 +726,16 @@ nonisolated final class ArchivePasswordUITests: XCTestCase {
                 fields.selectFormat(format)
                 checkbox.isEnabled = ArchiveEncryptionSettings.supports(format)
                 fields.view.isHidden = !checkbox.isEnabled
-                fixedNote.isHidden = format != .sevenZip && format != .lha
+                fixedNote.isHidden = controller.isLevelEnabled
+                // 行と注記は本番と同じ条件で出し入れする。注記はどちらも、出る形式では必ず出して収まりを見る。
+                methods.removeAllItems()
+                methods.addItems(withTitles: controller.methods.map { $0.title(bundle: bundle) })
+                methods.isHidden = controller.methods.isEmpty
+                solid.isHidden = !controller.showsSevenZipOptions
+                filters.isHidden = !controller.showsSevenZipOptions
+                accessory.setOptionRowsHidden(method: methods.isHidden, sevenZipOptions: solid.isHidden)
+                compatibilityNote.isHidden = format != .zip
+                solidNote.isHidden = !controller.showsSevenZipOptions
                 encryptionNote.isHidden = checkbox.isEnabled
                 ArchiveAccessoryLayout.size(accessory)
                 XCTAssertEqual(accessory.frame.width, width, accuracy: 0.5, language)

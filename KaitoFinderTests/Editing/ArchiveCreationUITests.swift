@@ -235,11 +235,11 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
                 minimumLabelWidth: ArchiveSavePanel.minimumLabelWidth(bundle: bundle), bundle: bundle)
             let formats = NSPopUpButton(), levels = NSPopUpButton(), methods = NSPopUpButton(), filters = NSPopUpButton()
             let split = ArchiveSaveSplitControls(layout: nil, bundle: bundle)
-            let accessory = ArchiveSavePanel.makeAccessoryView(formatPopup: formats, levelPopup: levels,
-                fixedLevelNote: ArchiveSavePanel.makeNote("", width: fields.width), encryptionCheckbox: NSButton(),
-                passwordFields: fields, encryptionNote: ArchiveSavePanel.makeNote("", width: fields.width),
-                splitControls: split, bundle: bundle, methodPopup: methods,
-                sevenZipSolidCheckbox: NSButton(), sevenZipFilterPopup: filters)
+            func note() -> NSTextField { ArchiveSavePanel.makeNote("", width: fields.width) }
+            let accessory = ArchiveSavePanel.makeAccessoryView(formatPopup: formats, methodPopup: methods, levelPopup: levels,
+                fixedLevelNote: note(), compatibilityNote: note(),
+                sevenZipSolidCheckbox: NSButton(), sevenZipFilterPopup: filters, sevenZipSolidNote: note(),
+                encryptionCheckbox: NSButton(), passwordFields: fields, encryptionNote: note(), splitControls: split, bundle: bundle)
             func labels(in view: NSView) -> [String] {
                 (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap { labels(in: $0) }
             }

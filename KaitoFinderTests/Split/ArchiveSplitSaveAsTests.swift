@@ -171,13 +171,19 @@ nonisolated final class ArchiveSplitSaveAsTests: XCTestCase {
         for language in try LocalizationAcceptance.renderedLanguages() {
             let bundle = try LocalizationAcceptance.bundle(language)
             let fields = ArchivePasswordFields(format: .zip, minimumLabelWidth: ArchiveSavePanel.minimumLabelWidth(bundle: bundle), bundle: bundle)
-            let formats = NSPopUpButton(), levels = NSPopUpButton()
+            let formats = NSPopUpButton(), methods = NSPopUpButton(), levels = NSPopUpButton(), filters = NSPopUpButton()
             formats.addItem(withTitle: "ZIP"); levels.addItem(withTitle: String(localized: "標準", bundle: bundle))
+            methods.addItems(withTitles: CompressionCapability.methods(for: .zip).map { $0.title(bundle: bundle) })
+            let solid = NSButton(checkboxWithTitle: String(localized: "ソリッド圧縮", bundle: bundle), target: nil, action: nil)
+            // ZIP では 7z の行を出さない。
+            solid.isHidden = true; filters.isHidden = true
+            func note() -> NSTextField { ArchiveSavePanel.makeNote("", width: fields.width) }
             let controls = ArchiveSaveSplitControls(layout: layout, bundle: bundle)
-            let accessory = ArchiveSavePanel.makeAccessoryView(formatPopup: formats, levelPopup: levels,
-                fixedLevelNote: ArchiveSavePanel.makeNote("", width: fields.width),
+            let accessory = ArchiveSavePanel.makeAccessoryView(formatPopup: formats, methodPopup: methods, levelPopup: levels,
+                fixedLevelNote: note(), compatibilityNote: note(),
+                sevenZipSolidCheckbox: solid, sevenZipFilterPopup: filters, sevenZipSolidNote: note(),
                 encryptionCheckbox: NSButton(checkboxWithTitle: String(localized: "暗号化", bundle: bundle), target: nil, action: nil),
-                passwordFields: fields, encryptionNote: ArchiveSavePanel.makeNote("", width: fields.width),
+                passwordFields: fields, encryptionNote: note(),
                 splitControls: controls, bundle: bundle)
             ArchiveAccessoryLayout.size(accessory)
             try UISnapshot.render(accessory, name: "save-split-" + language)
