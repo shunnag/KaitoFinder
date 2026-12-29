@@ -200,4 +200,36 @@ nonisolated final class ArchivePromiseScheduleTests: XCTestCase {
         }
         XCTAssertEqual(waits, Set(Reference.Wait.allCases))
     }
+
+    /// 一つの行が終わるたびに調べる行の数は、待っている行の数によらない。worker より少ない solid group の行だけなら、
+    /// いつも空いた worker があり、待っている行のほとんどは始められない。
+    func testFinishedRowsDoNotRescanTheWaitingRows() {
+        let slots = 10, session = ObjectIdentifier(Self.sessions[0])
+        // 行の数から、solid group の数を決める。0 は独立した行。
+        let shapes: [(name: String, groups: (Int) -> Int)] = [
+            ("8 groups", { _ in 8 }), ("10 rows in each group", { $0 / 10 }), ("one row in each group", { $0 }), ("independent rows", { _ in 0 })
+        ]
+        for shape in shapes {
+            for count in [200, 2_000] {
+                let groups = shape.groups(count)
+                var schedule = ArchivePromiseSchedule(slots: slots), finished = 0, most = 0
+                for sequence in 0..<count {
+                    var resources: Set = [Resource.progress(ObjectIdentifier(Self.progresses[sequence]))]
+                    if groups > 0 { resources.insert(.solid(session, sequence * groups / count)) }
+                    schedule.add(Row(resources: resources, threads: 1, order: sequence, sequence: sequence))
+                }
+                var busy = schedule.start()
+                while !busy.isEmpty {
+                    let before = schedule.examinedRowCount
+                    schedule.finish(busy.removeFirst().slot)
+                    finished += 1
+                    busy += schedule.start()
+                    most = max(most, schedule.examinedRowCount - before)
+                }
+                XCTAssertEqual(finished, count, shape.name)
+                // 始める行を選ぶときと、もう始められないことを確かめるときに、書き出し中の行が塞ぐ列を一度ずつ調べる。
+                XCTAssertLessThanOrEqual(most, 2 * (slots + 1), "\(shape.name), \(count) rows")
+            }
+        }
+    }
 }
