@@ -141,13 +141,9 @@ nonisolated enum ExtractionService {
     }
 
     /// 解決済みの entry を、与えられた reader で展開する。promise の行では、範囲をその行の部分木か一つの file に絞る。
-    /// `seeksToEntry` は、一つの file だけを読むプレビューが渡す。solid の 7z で、項目自身の CRC で確かめられるときに、LZMA2 の復号を
-    /// 始め直せる位置まで進み、手前の復号を省くことを KaitoKit に許す。省いた部分の破損は見つからないので、書庫全体の展開と検証には
-    /// 渡さない。
     static func extractResolved(
         _ entries: [ArchiveEntry], reader: ArchiveReader, to destination: URL, progress: Progress,
-        promisedItem: ArchiveEntryPayload? = nil, request: ExtractionRequest, environment: ExtractionEnvironment,
-        seeksToEntry: Bool = false
+        promisedItem: ArchiveEntryPayload? = nil, request: ExtractionRequest, environment: ExtractionEnvironment
     ) throws -> ExtractionResult {
         let syntax = ExtractionPath.NameSyntax(reader.format)
         let root: URL, scope: OutputMapping.Scope
@@ -171,8 +167,7 @@ nonisolated enum ExtractionService {
         var mappedRequest = request
         mappedRequest.mapping = OutputMapping(scope: scope, syntax: syntax)
         let result = try ParallelDecodeMemoryBudget.$active.withValue(FinderArchiveLimits.decodeMemory) {
-            try run(entries, reader: reader, destination: root, progress: progress, request: mappedRequest, environment: environment,
-                    seeksToEntry: seeksToEntry && entries.count == 1)
+            try run(entries, reader: reader, destination: root, progress: progress, request: mappedRequest, environment: environment)
         }
         if let virtualRootParent {
             // /var と /private/var を混在させず、親と同じ実パスで root を仕上げる。
@@ -202,7 +197,7 @@ nonisolated enum ExtractionService {
     /// 復号のメモリ予算（ParallelDecodeMemoryBudget）を設定した中で呼ぶ。
     private static func run(
         _ entries: [ArchiveEntry], reader: ArchiveReader, destination: URL, progress: Progress,
-        request: ExtractionRequest, environment: ExtractionEnvironment, seeksToEntry: Bool
+        request: ExtractionRequest, environment: ExtractionEnvironment
     ) throws -> ExtractionResult {
         let mapping = request.mapping, sources = request.sources
         let budget = ExtractionOutputBudget(archiveLimit: reader.maximumTotalOutputSize)
@@ -275,8 +270,7 @@ nonisolated enum ExtractionService {
                     if let staged {
                         writtenIdentity = try output.stagedFile(components, entry: entry, addition: staged, buffer: &buffer, checkCancellation: checkCancellation)
                     } else {
-                        let stream = try seeksToEntry ? reader.streamForRandomAccess(original) : reader.stream(original)
-                        writtenIdentity = try output.file(components, entry: entry, stream: stream, buffer: &buffer,
+                        writtenIdentity = try output.file(components, entry: entry, stream: reader.stream(original), buffer: &buffer,
                                                           checkCancellation: checkCancellation)
                     }
                     materialized[entry.index] = components
