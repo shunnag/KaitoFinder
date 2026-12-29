@@ -31,8 +31,7 @@ actor ArchiveSession {
     }
     private var reader: ArchiveReader?
     private(set) var password: String?
-    private let allowsSplitSave: Bool
-    private let allowsImmediateSplitSave: Bool
+    private let splitEditing: ArchiveCapabilities.SplitEditing
     private let volumeMetadataStore: ArchiveVolumeMetadataStore
     nonisolated private let splitRecoveryReason = Mutex<String?>(nil)
     nonisolated var requiresSplitRecovery: Bool { splitRecoveryReason.withLock { $0 != nil } }
@@ -119,12 +118,11 @@ actor ArchiveSession {
 
     // MARK: - 開く・読み出しの門
 
-    init(url: URL, password: String? = nil, allowsSplitSave: Bool = false, allowsImmediateSplitSave: Bool = false,
+    init(url: URL, password: String? = nil, splitEditing: ArchiveCapabilities.SplitEditing = .refused,
          volumeMetadataStore: ArchiveVolumeMetadataStore = .shared,
          writerOptions: @escaping @Sendable (GyoshukuKit.ArchiveFormat) -> WriterOptions = { _ in WriterOptions() },
          importOptions: @escaping @Sendable () -> ArchiveImportPlan.Options = { .init() }) throws {
-        self.allowsSplitSave = allowsSplitSave
-        self.allowsImmediateSplitSave = allowsImmediateSplitSave
+        self.splitEditing = splitEditing
         self.volumeMetadataStore = volumeMetadataStore
         sourceURLStorage = Mutex(url)
         self.password = password
@@ -157,7 +155,7 @@ actor ArchiveSession {
         encryptionFacts = facts
         // 開いたばかりの reader を渡し、編集可否のために書庫を開き直さない（actor 内で所有したまま読む）。
         capabilitiesStorage = Mutex(ArchiveCapabilities.inspect(reader: reader, url: url, password: password,
-            splitLayout: layout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata.mixed))
+            splitLayout: layout, splitEditing: splitEditing, mixedVolumes: metadata.mixed))
         encryptionStorage = Mutex(EncryptionState(hasEncryptedEntries: !facts.encryptedPositions.isEmpty,
                                                   hasKnownPassword: password != nil))
         encryptsSevenZipHeaders = try Self.hasEncryptedHeaders(of: reader, url: url, password: password)
@@ -569,7 +567,7 @@ actor ArchiveSession {
     func deferredSnapshot(progress: Progress? = nil) throws -> (entries: [ArchiveEntry], generation: UInt64) {
         try verifyDeferredIdentity()
         let reader = try requireCurrentReader()
-        if allowsSplitSave || allowsImmediateSplitSave, volumeLayout != nil { refreshCapabilities() }
+        if splitEditing != .refused, volumeLayout != nil { refreshCapabilities() }
         guard capabilities.canEdit else { throw capabilities.editRefusal }
         try verifyBeforeEditing(progress: progress)
         if format == .zip, volumeLayout == nil, deferredUpdaterGeneration != generation {
@@ -728,7 +726,7 @@ actor ArchiveSession {
             let result = try ArchiveSplitSavePipeline.run(target: target, estimatedLength: estimatedLength, plan: plan,
                 password: output.password, zipEncryption: format == .zip && plan.outputEncryption != nil ? .init(output) : nil,
                 progress: progress, publication: publication, index: index,
-                metadataStore: volumeMetadataStore, hooks: hooks, willPublish: willPublish, keepsPendingChanges: allowsSplitSave) { split in
+                metadataStore: volumeMetadataStore, hooks: hooks, willPublish: willPublish, keepsPendingChanges: splitEditing == .onSave) { split in
                     guard let input = split.input else { throw VolumePublishError.invalidPlan }
                     return try ArchiveSplitWorkProducer.produce(source: input, workURL: split.workURL, mode: mode,
                         password: password, options: output, plan: plan, progress: progress,
@@ -747,7 +745,7 @@ actor ArchiveSession {
                     try reanchorSplitReader(at: sourceURL, layout: layout, identity: identity)
                 } catch {
                     failure = ArchiveSplitSaveFailure(kind: .held, staging: failure.staging, diagnostic: ArchiveErrorText.describe(error),
-                                                      keepsPendingChanges: allowsSplitSave)
+                                                      keepsPendingChanges: splitEditing == .onSave)
                 }
             }
             if failure.requiresReopen {
@@ -898,7 +896,7 @@ actor ArchiveSession {
         if requiresSplitRecovery { return }
         let metadata = try? ArchiveVolumeMetadata.inspect(url: sourceURL, volumeSet: reader.volumeSet, store: volumeMetadataStore)
         let capabilities = ArchiveCapabilities.inspect(reader: reader, url: sourceURL, password: password,
-            splitLayout: volumeLayout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata?.mixed ?? true)
+            splitLayout: volumeLayout, splitEditing: splitEditing, mixedVolumes: metadata?.mixed ?? true)
         let changed = capabilitiesStorage.withLock { stored in
             guard stored != capabilities else { return false }
             stored = capabilities
@@ -988,7 +986,7 @@ actor ArchiveSession {
         let updatedQuarantine = try ExtractionQuarantine.firstValue(from: layout?.volumes.map(\.url) ?? [sourceURL]) {} ?? metadata.quarantine
         let updatedCapabilities = ArchiveStageDiagnostics.measure(.capabilityProbe) {
             ArchiveCapabilities.inspect(reader: replacement, url: sourceURL, password: password,
-                splitLayout: layout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata.mixed)
+                splitLayout: layout, splitEditing: splitEditing, mixedVolumes: metadata.mixed)
         }
         let reference = Self.fileReference(for: sourceURL, layout: layout)
         guard try Self.currentIdentity(url: sourceURL, layout: layout) == identity else { throw ArchiveEditError.archiveChanged }

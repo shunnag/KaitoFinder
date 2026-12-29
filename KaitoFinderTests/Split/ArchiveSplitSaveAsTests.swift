@@ -94,7 +94,7 @@ nonisolated final class ArchiveSplitSaveAsTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: fixture.archive), fixture.original)
             XCTAssertEqual(document.session?.volumeLayout?.volumes.count, 1)
             XCTAssertEqual(document.session?.volumeLayout?.uniformSize, 65536)
-            let reopened = try ArchiveSession(url: gate, allowsImmediateSplitSave: true)
+            let reopened = try ArchiveSession(url: gate, splitEditing: .immediate)
             XCTAssertTrue(reopened.capabilities.splitIrreversible)
             XCTAssertEqual(reopened.volumeLayout?.savedSchedule, .uniform(size: 65536))
             await reopened.close()
@@ -205,7 +205,7 @@ nonisolated final class ArchiveSplitSaveAsTests: XCTestCase {
             XCTAssertEqual(try DeferredSaveFixture.contents(gate), fixture.contents)
             XCTAssertEqual(try fixture.metadata.entry(for: gate)?.publication.layout.schedule, .uniform(size: 65536))
             XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: disk.mount.path).contains { $0.hasPrefix("._") })
-            let reopened = try ArchiveSession(url: gate, allowsImmediateSplitSave: true, volumeMetadataStore: fixture.metadata)
+            let reopened = try ArchiveSession(url: gate, splitEditing: .immediate, volumeMetadataStore: fixture.metadata)
             XCTAssertEqual(reopened.volumeLayout?.uniformSize, 65536)
             await reopened.close()
         }

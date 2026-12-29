@@ -31,6 +31,18 @@ nonisolated struct ArchiveCapabilities: Sendable, Equatable {
         }
     }
 
+    /// 開いている分割セットの編集の扱い。保存前モードはまとめて書き直し、即時モードは変更のたびにセットを公開する。
+    enum SplitEditing: Sendable {
+        case refused, onSave, immediate
+
+        init(_ behavior: ArchivePreferences.SaveBehavior) {
+            self = switch behavior {
+            case .onSave: .onSave
+            case .immediate: .immediate
+            }
+        }
+    }
+
     enum Refusal: Sendable, Equatable {
         case format(String)
         case gatekeeper(UpdateGatekeeper, String)
@@ -131,19 +143,20 @@ nonisolated struct ArchiveCapabilities: Sendable, Equatable {
     /// 呼出側（ArchiveSession の actor 内）が所有したまま呼ぶ。
     static func inspect(reader: ArchiveReader, url: URL, password: String? = nil,
                         format: KaitoKit.ArchiveFormat? = nil, splitLayout: ArchiveVolumeLayout? = nil,
-                        allowsSplitSave: Bool = false, allowsImmediateSplitSave: Bool = false, mixedVolumes: Bool = false) -> Self {
+                        splitEditing: SplitEditing = .refused, mixedVolumes: Bool = false) -> Self {
         if ArchiveTemporaryCopy.contains(url) { return Self(refusal: .temporaryCopy) }
         if mixedVolumes { return Self(refusal: .mixedVolumes) }
         if let layout = splitLayout ?? reader.volumeSet.map({ ArchiveVolumeLayout(volumeSet: $0) }) {
             if case .zipSpanned = layout.scheme { return Self(refusal: .nativeSplitArchive) }
-            if allowsSplitSave { return inspectSplit(reader: reader, layout: layout, password: password) }
-            if allowsImmediateSplitSave {
+            switch splitEditing {
+            case .refused: return Self(refusal: .splitArchive)
+            case .onSave: return inspectSplit(reader: reader, layout: layout, password: password)
+            case .immediate:
                 let inspected = inspectSplit(reader: reader, layout: layout, password: password)
                 guard let mode = inspected.mode else { return inspected }
                 guard layout.immediateSchedule != nil else { return Self(refusal: .unevenSplitArchive) }
                 return Self(mode: mode, splitSave: true, splitIrreversible: true)
             }
-            return Self(refusal: .splitArchive)
         }
         return inspect(url: url, format: format ?? reader.format, password: password) { reader }
     }

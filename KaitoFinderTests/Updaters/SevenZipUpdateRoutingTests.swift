@@ -41,7 +41,7 @@ nonisolated final class SevenZipUpdateRoutingTests: XCTestCase {
                 onSave ? String(localized: "保存するとアーカイブ全体を再圧縮します") : String(localized: "編集するとアーカイブ全体を再圧縮します"))
         }
         let split = try SplitArchiveFixture(.sevenZip), reader = try ArchiveReader.open(url: split.archive, options: .kaitoFinder())
-        XCTAssertEqual(ArchiveCapabilities.inspect(reader: reader, url: split.archive, allowsSplitSave: true).mode, .rewrite(.sevenZip))
+        XCTAssertEqual(ArchiveCapabilities.inspect(reader: reader, url: split.archive, splitEditing: .onSave).mode, .rewrite(.sevenZip))
     }
 
     func testReadOnlyNamesKeepTheRepresentabilityGate() throws {

@@ -72,7 +72,7 @@ nonisolated final class ArchiveReaderAdoptionTests: XCTestCase {
                 try writer.add(data: expected, as: "entry")
                 try writer.finish()
             }
-            let session = try ArchiveSession(url: original, allowsImmediateSplitSave: true)
+            let session = try ArchiveSession(url: original, splitEditing: .immediate)
             var sessions = [session]
             do {
                 let moved: URL

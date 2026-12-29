@@ -242,7 +242,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
             var plan = ArchiveCreationPlan(sources: [], destination: fixture.root.appendingPathComponent("saved.7z"), format: .sevenZip, existing: existing)
             plan.splitSchedule = .uniform(size: singleton ? 100_000 : UInt64(fixture.size))
             let gate = try ArchiveCreationTransaction.run(plan: plan, progress: Progress(), volumeIndex: fixture.index, metadataStore: fixture.metadata)
-            let saved = try ArchiveSession(url: gate, allowsSplitSave: true, volumeMetadataStore: fixture.metadata)
+            let saved = try ArchiveSession(url: gate, splitEditing: .onSave, volumeMetadataStore: fixture.metadata)
             let layout = try XCTUnwrap(saved.volumeLayout)
             await saved.close()
             for volume in layout.volumes {
@@ -254,7 +254,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
             for stem in ["renamed", "duplicate"] {
                 for immediate in [false, true] {
                     let opened = try ArchiveSession(url: fixture.root.appendingPathComponent(stem + ".7z.001"),
-                        allowsSplitSave: !immediate, allowsImmediateSplitSave: immediate, volumeMetadataStore: fixture.metadata)
+                        splitEditing: immediate ? .immediate : .onSave, volumeMetadataStore: fixture.metadata)
                     XCTAssertTrue(opened.capabilities.canEdit, "\(stem): \(String(describing: opened.capabilities.readOnlyReason))")
                     XCTAssertNotEqual(opened.capabilities.refusal, .mixedVolumes)
                     await opened.close()
@@ -282,7 +282,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
         XCTAssertEqual(utimensat(AT_FDCWD, fixture.gate.path, &times, 0), 0)
         XCTAssertEqual(try ArchiveSetIdentity.capture(layout: layout), before)
         XCTAssertNil(try store.entry(for: fixture.gate), "Stale cache must be ignored, not interpreted as mixed")
-        let opened = try ArchiveSession(url: fixture.gate, allowsSplitSave: true, volumeMetadataStore: store)
+        let opened = try ArchiveSession(url: fixture.gate, splitEditing: .onSave, volumeMetadataStore: store)
         XCTAssertNil(opened.volumeLayout?.savedSchedule)
         XCTAssertTrue(opened.capabilities.canEdit)
     }

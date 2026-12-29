@@ -34,10 +34,10 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
     }
 
     /// 同じ書庫を同じパスワードで開き直した session と、公開している値がすべて一致する。
-    private func assertPublishesFreshState(_ session: ArchiveSession, splitSave: Bool = false, _ message: String,
+    private func assertPublishesFreshState(_ session: ArchiveSession, splitEditing: ArchiveCapabilities.SplitEditing = .refused, _ message: String,
                                            file: StaticString = #filePath, line: UInt = #line) async throws {
         let password = await session.password
-        let fresh = try ArchiveSession(url: session.sourceURL, password: password, allowsSplitSave: splitSave)
+        let fresh = try ArchiveSession(url: session.sourceURL, password: password, splitEditing: splitEditing)
         XCTAssertEqual(session.format, fresh.format, message, file: file, line: line)
         XCTAssertEqual(layout(session), layout(fresh), message, file: file, line: line)
         XCTAssertEqual(session.dictionarySizeLimit, fresh.dictionarySizeLimit, message, file: file, line: line)
@@ -62,7 +62,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
             for splits in [false, true] {
                 let directory = try ArchiveTestDirectory(), label = "\(format) \(zipEncryption) split=\(splits)"
                 let whole = try archive(directory.url, format: format, settings: .init(password: "secret", zipEncryption: zipEncryption))
-                let session = try ArchiveSession(url: splits ? SplitArchiveFixture.split(whole) : whole, allowsSplitSave: true)
+                let session = try ArchiveSession(url: splits ? SplitArchiveFixture.split(whole) : whole, splitEditing: .onSave)
                 XCTAssertTrue(session.hasEncryptedEntries, label)
                 XCTAssertFalse(session.hasKnownPassword, label)
                 XCTAssertEqual(session.capabilities.refusal, .encrypted, label)
@@ -70,7 +70,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
                 let password = try await session.preparedPassword()
                 XCTAssertEqual(password, "secret", label)
                 XCTAssertTrue(session.hasKnownPassword, label)
-                try await assertPublishesFreshState(session, splitSave: true, label)
+                try await assertPublishesFreshState(session, splitEditing: .onSave, label)
                 await session.close()
             }
         }
@@ -82,13 +82,13 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
             let source = directory.url.appendingPathComponent("source", isDirectory: true)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
             let gate = try SplitArchiveFixture.split(archive(source, format: format, settings: .init(password: password, zipEncryption: .zipCrypto, encryptsSevenZipHeaders: true)))
-            let session = try ArchiveSession(url: gate, password: password, allowsSplitSave: true)
+            let session = try ArchiveSession(url: gate, password: password, splitEditing: .onSave)
             let moved = directory.url.appendingPathComponent("moved", isDirectory: true)
             try FileManager.default.moveItem(at: source, to: moved)
             let followed = try await session.followDeferredMove(to: moved.appendingPathComponent(gate.lastPathComponent))
             XCTAssertTrue(followed, "\(format)")
             XCTAssertEqual(session.volumeLayout?.volumes.count, 3, "\(format)")
-            try await assertPublishesFreshState(session, splitSave: true, "\(format)")
+            try await assertPublishesFreshState(session, splitEditing: .onSave, "\(format)")
             _ = try await session.deferredSnapshot()
             await session.close()
         }
@@ -135,13 +135,13 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
         await session.close()
 
         let gate = try SplitArchiveFixture.split(archive(directory.url, format: .tar))
-        let set = try ArchiveSession(url: gate, allowsSplitSave: true)
+        let set = try ArchiveSession(url: gate, splitEditing: .onSave)
         XCTAssertEqual(set.volumeLayout?.volumes.count, 3)
         for volume in try XCTUnwrap(set.volumeLayout).volumes { try FileManager.default.removeItem(at: volume.url) }
         _ = try SplitArchiveFixture.split(archive(directory.url, format: .tar), count: 5)
         try await set.reloadAfterMutation()
         XCTAssertEqual(set.volumeLayout?.volumes.count, 5)
-        try await assertPublishesFreshState(set, splitSave: true, "five volumes")
+        try await assertPublishesFreshState(set, splitEditing: .onSave, "five volumes")
         await set.close()
     }
 
@@ -390,7 +390,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
     @MainActor func testEnvironmentChangesOfSplitSetNotifyTheObserver() async throws {
         let directory = try ArchiveTestDirectory(), root = directory.url.appendingPathComponent("set", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-        let gate = try SplitArchiveFixture.split(archive(root, format: .tar)), session = try ArchiveSession(url: gate, allowsSplitSave: true)
+        let gate = try SplitArchiveFixture.split(archive(root, format: .tar)), session = try ArchiveSession(url: gate, splitEditing: .onSave)
         let second = try XCTUnwrap(session.volumeLayout).volumes[1].url, counter = ArchiveTestCounter()
         session.setCapabilitiesObserver { counter.increment() }
         _ = try await session.deferredSnapshot()
@@ -432,6 +432,34 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
         XCTAssertEqual(chmod(root.path, 0o700), 0)
         try await allowed("folder restored")
         await session.close()
+    }
+
+    /// 分割セットの編集の扱いは一つの値で決まり、即時モードだけが巻の揃ったセットを求める。
+    func testSplitEditingDecidesTheCapabilitiesOfVolumeSets() async throws {
+        XCTAssertEqual(ArchiveCapabilities.SplitEditing(.onSave), .onSave)
+        XCTAssertEqual(ArchiveCapabilities.SplitEditing(.immediate), .immediate)
+        let directory = try ArchiveTestDirectory(), gate = try SplitArchiveFixture.split(archive(directory.url, format: .tar))
+        func capabilities(_ splitEditing: ArchiveCapabilities.SplitEditing) async throws -> ArchiveCapabilities {
+            let session = try ArchiveSession(url: gate, splitEditing: splitEditing), result = session.capabilities
+            await session.close()
+            return result
+        }
+        var actual = try await capabilities(.refused)
+        XCTAssertEqual(actual, .init(refusal: .splitArchive))
+        actual = try await capabilities(.onSave)
+        XCTAssertEqual(actual, .init(mode: .rewrite(.tar), splitSave: true))
+        actual = try await capabilities(.immediate)
+        XCTAssertEqual(actual, .init(mode: .rewrite(.tar), splitSave: true, splitIrreversible: true))
+        // 先頭の巻から次の巻へ 1 byte 移すと、途中の巻が先頭より大きくなる。
+        let second = gate.deletingPathExtension().appendingPathExtension("002")
+        var first = try Data(contentsOf: gate)
+        let moved = first.removeLast()
+        try first.write(to: gate)
+        try (Data([moved]) + Data(contentsOf: second)).write(to: second)
+        actual = try await capabilities(.onSave)
+        XCTAssertEqual(actual, .init(mode: .rewrite(.tar), splitSave: true))
+        actual = try await capabilities(.immediate)
+        XCTAssertEqual(actual, .init(refusal: .unevenSplitArchive))
     }
 
     /// 移動への追従は、編集可否が変わらなくても書庫名の表示を更新させる。
@@ -505,7 +533,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
             let gate = try SplitArchiveFixture.split(whole), probes = ArchiveTestCounter()
             XCTAssertNil(try SevenZipUpdateFixture.reader(gate).sevenZipEditingSnapshot())
             try await ArchiveSession.willProbeEncryptedHeadersForTesting.withValue({ probes.increment() }) {
-                let session = try ArchiveSession(url: gate, password: "secret", allowsSplitSave: true)
+                let session = try ArchiveSession(url: gate, password: "secret", splitEditing: .onSave)
                 XCTAssertEqual(probes.value, 1, fixture)
                 try await session.reloadAfterMutation()
                 XCTAssertEqual(probes.value, 2, fixture)
@@ -591,7 +619,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
             let url = splits ? try SplitArchiveFixture.split(whole) : whole
             for iteration in 0...iterations {
                 var opened: ArchiveSession?
-                try await measure(name, "open", iteration) { opened = try ArchiveSession(url: url, password: options.password, allowsSplitSave: splits) }
+                try await measure(name, "open", iteration) { opened = try ArchiveSession(url: url, password: options.password, splitEditing: splits ? .onSave : .refused) }
                 let session = try XCTUnwrap(opened)
                 try await measure(name, "first_reservation", iteration) { _ = try await session.deferredSnapshot() }
                 try await measure(name, "reservation", iteration, repeating: 20) { _ = try await session.deferredSnapshot() }
@@ -612,5 +640,19 @@ extension SplitArchiveFixture {
         }
         try FileManager.default.removeItem(at: url)
         return url.appendingPathExtension("001")
+    }
+}
+
+// SplitEditing へまとめる前の引数。呼び出し側のテスト（KeyDerivationScopeTests・SubtreeIndexCacheTests・ArchiveFormatTraitsTests）が
+// splitEditing: を使うようになったら消す。
+extension ArchiveSession {
+    init(url: URL, password: String? = nil, allowsSplitSave: Bool) throws {
+        try self.init(url: url, password: password, splitEditing: allowsSplitSave ? .onSave : .refused)
+    }
+}
+
+extension ArchiveCapabilities {
+    nonisolated static func inspect(reader: ArchiveReader, url: URL, allowsSplitSave: Bool) -> Self {
+        inspect(reader: reader, url: url, splitEditing: allowsSplitSave ? .onSave : .refused)
     }
 }
