@@ -1525,7 +1525,7 @@ extension ArchiveDocument {
         let alert = ArchiveSplitSaveSheet.mutationAlert(schedule: session.volumeLayout?.immediateSchedule)
         let response = try await withSplitPrompt { window in
             if let splitMutationConfirmation { return try await splitMutationConfirmation(alert) }
-            return try await ArchiveSplitSaveSheet.present(alert, on: window)
+            return try await ArchiveAlertPresentation.present(alert, on: window)
         }
         try ArchiveImportPlan.checkCancellation(progress)
         guard response == .alertFirstButtonReturn else { throw CancellationError() }

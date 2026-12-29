@@ -80,8 +80,4 @@ import AppKit
         alert.suppressionButton?.title = String(localized: "今後、このアーカイブでは確認しない", bundle: bundle)
         return alert
     }
-
-    static func present(_ alert: NSAlert, on window: NSWindow?) async throws -> NSApplication.ModalResponse {
-        try await ArchiveAlertPresentation.present(alert, on: window)
-    }
 }
