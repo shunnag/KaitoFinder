@@ -237,7 +237,7 @@ nonisolated final class ArchiveReaderAdoptionTests: XCTestCase {
                 try await adopting({
                     let result = try await session.savePending(pending, baseGeneration: snapshot.generation, progress: Progress(), publication: publication)
                     XCTAssertNil(result.reloadFailure)
-                }, opens: format == .sevenZip ? 2 : 1)
+                }, opens: 1)
                 let before = ArchivePasswordVerification.bytesReadForTesting.withLock { $0 }
                 _ = try await session.preparedPassword()
                 XCTAssertEqual(ArchivePasswordVerification.bytesReadForTesting.withLock { $0 }, before)

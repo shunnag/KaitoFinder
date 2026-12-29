@@ -1,6 +1,6 @@
 import Foundation
 import GyoshukuKit
-import KaitoKit
+@_spi(SevenZipEditLayout) import KaitoKit
 import Synchronization
 
 /// スレッドセーフではない reader を所有し、値型の一覧だけを外へ渡す。
@@ -160,7 +160,7 @@ actor ArchiveSession {
             splitLayout: layout, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, mixedVolumes: metadata.mixed))
         encryptionStorage = Mutex(EncryptionState(hasEncryptedEntries: !facts.encryptedPositions.isEmpty,
                                                   hasKnownPassword: password != nil))
-        encryptsSevenZipHeaders = try Self.hasEncryptedHeaders(url: url, format: reader.format, password: password)
+        encryptsSevenZipHeaders = try Self.hasEncryptedHeaders(of: reader, url: url, password: password)
         guard try Self.currentIdentity(url: url, layout: layout) == identity else { throw ArchiveEditError.archiveChanged }
     }
 
@@ -912,10 +912,12 @@ actor ArchiveSession {
         if let observer = capabilitiesObserver.withLock({ $0 }) { Task { @MainActor in observer() } }
     }
 
-    // KaitoKit の公開 entry metadata は header の暗号化を含まない。
-    // パスワードなしで一覧を読めるかを調べ、既存の名前の保護を編集でも維持する。
-    private static func hasEncryptedHeaders(url: URL, format: KaitoKit.ArchiveFormat, password: String?, afterPublication: Bool = false) throws -> Bool {
-        guard format == .sevenZip, password != nil else { return false }
+    // 既存の名前の保護を編集でも維持するため、header が暗号化されているかを調べる。
+    // 単一の 7z は開いた reader が編集用に header の形を持っている。分割セットと連結した書庫は持たないので、
+    // パスワードなしで一覧を読めるかを、開き直して調べる。
+    private static func hasEncryptedHeaders(of reader: ArchiveReader, url: URL, password: String?, afterPublication: Bool = false) throws -> Bool {
+        guard reader.format == .sevenZip, password != nil else { return false }
+        if let snapshot = reader.sevenZipEditingSnapshot() { return snapshot.header.isEncrypted }
         do {
             #if DEBUG
             try willProbeEncryptedHeadersForTesting.get()?()
@@ -996,7 +998,7 @@ actor ArchiveSession {
         install(replacement, dictionarySizeLimit: dictionaryLimit, layout: layout)
         capabilitiesStorage.withLock { $0 = updatedCapabilities }
         // プローブ不能は暗号化なしの証拠ではない。公開前に決めた出力方針を維持する。
-        encryptsSevenZipHeaders = (try? Self.hasEncryptedHeaders(url: sourceURL, format: replacement.format, password: password, afterPublication: true)) ?? encryptsSevenZipHeaders
+        encryptsSevenZipHeaders = (try? Self.hasEncryptedHeaders(of: replacement, url: sourceURL, password: password, afterPublication: true)) ?? encryptsSevenZipHeaders
         if let verification, password != nil, verification.matches(identity) {
             // 自前の公開は CRC/HMAC 検証済みの本文を保持するか、既知の鍵で新規作成する。
             // 公開した inode・長さ・mtime が一致する場合だけ、新しい index に検証結果を継ぐ。

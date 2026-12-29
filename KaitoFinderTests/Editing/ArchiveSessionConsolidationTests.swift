@@ -24,17 +24,6 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
         return url
     }
 
-    /// url を count 巻の番号付きセットに置き換え、先頭の巻を返す。
-    private func split(_ url: URL, count: Int = 3) throws -> URL {
-        let bytes = try Data(contentsOf: url), size = (bytes.count + count - 1) / count
-        for (index, offset) in stride(from: 0, to: bytes.count, by: size).enumerated() {
-            try bytes.subdata(in: offset..<min(offset + size, bytes.count))
-                .write(to: url.appendingPathExtension(String(format: "%03d", index + 1)))
-        }
-        try FileManager.default.removeItem(at: url)
-        return url.appendingPathExtension("001")
-    }
-
     private func openCount() -> Int { ReaderOptions.kaitoFinderOpenCount.withLock { $0 } }
 
     /// 分割セットの配置を、一時フォルダの symlink の表記に左右されない形にする。
@@ -73,7 +62,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
             for splits in [false, true] {
                 let directory = try ArchiveTestDirectory(), label = "\(format) \(zipEncryption) split=\(splits)"
                 let whole = try archive(directory.url, format: format, settings: .init(password: "secret", zipEncryption: zipEncryption))
-                let session = try ArchiveSession(url: splits ? split(whole) : whole, allowsSplitSave: true)
+                let session = try ArchiveSession(url: splits ? SplitArchiveFixture.split(whole) : whole, allowsSplitSave: true)
                 XCTAssertTrue(session.hasEncryptedEntries, label)
                 XCTAssertFalse(session.hasKnownPassword, label)
                 XCTAssertEqual(session.capabilities.refusal, .encrypted, label)
@@ -92,7 +81,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
             let directory = try ArchiveTestDirectory(), password = format == .tar ? nil : "secret"
             let source = directory.url.appendingPathComponent("source", isDirectory: true)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
-            let gate = try split(archive(source, format: format, settings: .init(password: password, zipEncryption: .zipCrypto, encryptsSevenZipHeaders: true)))
+            let gate = try SplitArchiveFixture.split(archive(source, format: format, settings: .init(password: password, zipEncryption: .zipCrypto, encryptsSevenZipHeaders: true)))
             let session = try ArchiveSession(url: gate, password: password, allowsSplitSave: true)
             let moved = directory.url.appendingPathComponent("moved", isDirectory: true)
             try FileManager.default.moveItem(at: source, to: moved)
@@ -145,11 +134,11 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
         }
         await session.close()
 
-        let gate = try split(archive(directory.url, format: .tar))
+        let gate = try SplitArchiveFixture.split(archive(directory.url, format: .tar))
         let set = try ArchiveSession(url: gate, allowsSplitSave: true)
         XCTAssertEqual(set.volumeLayout?.volumes.count, 3)
         for volume in try XCTUnwrap(set.volumeLayout).volumes { try FileManager.default.removeItem(at: volume.url) }
-        _ = try split(archive(directory.url, format: .tar), count: 5)
+        _ = try SplitArchiveFixture.split(archive(directory.url, format: .tar), count: 5)
         try await set.reloadAfterMutation()
         XCTAssertEqual(set.volumeLayout?.volumes.count, 5)
         try await assertPublishesFreshState(set, splitSave: true, "five volumes")
@@ -383,7 +372,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
     @MainActor func testEnvironmentChangesOfSplitSetNotifyTheObserver() async throws {
         let directory = try ArchiveTestDirectory(), root = directory.url.appendingPathComponent("set", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-        let gate = try split(archive(root, format: .tar)), session = try ArchiveSession(url: gate, allowsSplitSave: true)
+        let gate = try SplitArchiveFixture.split(archive(root, format: .tar)), session = try ArchiveSession(url: gate, allowsSplitSave: true)
         let second = try XCTUnwrap(session.volumeLayout).volumes[1].url, counter = ArchiveTestCounter()
         session.setCapabilitiesObserver { counter.increment() }
         _ = try await session.deferredSnapshot()
@@ -450,7 +439,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
 
     // MARK: - header の暗号化
 
-    /// 凍結した 7z のどの header の形でも、session の判定は開いている reader の header と一致する。
+    /// 凍結した 7z のどの header の形でも、session の判定は開いている reader の header と一致し、そのために書庫を開き直さない。
     func testHeaderEncryptionFactMatchesTheHeaderOfTheReader() async throws {
         for fixture in ["g_plain", "g_aes", "g_aesh", "z_default", "z_aes", "z_aesh", "z_aesonlyh"] {
             let directory = try ArchiveTestDirectory(), url = try SevenZipUpdateFixture.frozen(fixture, at: directory.url)
@@ -464,7 +453,8 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
                 let session = try ArchiveSession.willProbeEncryptedHeadersForTesting.withValue({ probes.increment() }) {
                     try ArchiveSession(url: url, password: password)
                 }
-                print("SESSION-OPENS\topen\t\(fixture)\tpassword=\(password != nil)\topens=\(openCount() - before)\tprobes=\(probes.value)")
+                XCTAssertEqual(openCount() - before, 1, fixture)
+                XCTAssertEqual(probes.value, 0, fixture)
                 try await assertHeader(session, fixture)
                 try await session.reloadAfterMutation()
                 try await assertHeader(session, fixture + " reload")
@@ -478,7 +468,9 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
                         settings: .init(password: "key-\(headers)", encryptsSevenZipHeaders: headers), progress: Progress())
                     XCTAssertNil(result.reloadFailure)
                 }
-                print("SESSION-OPENS\tupdate\t\(fixture)\theaders=\(headers)\topens=\(openCount() - before)\tprobes=\(probes.value)")
+                // 公開前の検証だけで、公開後はその解析を引き継ぐ。
+                XCTAssertEqual(openCount() - before, 1, "\(fixture) headers=\(headers)")
+                XCTAssertEqual(probes.value, 0, "\(fixture) headers=\(headers)")
                 try await assertHeader(session, "\(fixture) headers=\(headers)")
                 _ = try await session.createFolder(in: "", progress: Progress())
                 try await assertHeader(session, "\(fixture) headers=\(headers) folder")
@@ -492,7 +484,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
         for fixture in ["z_aes", "z_aesh", "z_aesonlyh"] {
             let directory = try ArchiveTestDirectory(), whole = try SevenZipUpdateFixture.frozen(fixture, at: directory.url)
             let encrypted = try XCTUnwrap(SevenZipUpdateFixture.reader(whole).sevenZipEditingSnapshot()).header.isEncrypted
-            let gate = try split(whole), probes = ArchiveTestCounter()
+            let gate = try SplitArchiveFixture.split(whole), probes = ArchiveTestCounter()
             XCTAssertNil(try SevenZipUpdateFixture.reader(gate).sevenZipEditingSnapshot())
             try await ArchiveSession.willProbeEncryptedHeadersForTesting.withValue({ probes.increment() }) {
                 let session = try ArchiveSession(url: gate, password: "secret", allowsSplitSave: true)
@@ -578,7 +570,7 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
             let writer = try ArchiveWriter.create(url: whole, format: format, options: options)
             for index in 0..<count { try writer.add(data: Data([UInt8(truncatingIfNeeded: index)]), as: "d\(index / 1_000)/item-\(index).txt") }
             try writer.finish()
-            let url = splits ? try split(whole) : whole
+            let url = splits ? try SplitArchiveFixture.split(whole) : whole
             for iteration in 0...iterations {
                 var opened: ArchiveSession?
                 try await measure(name, "open", iteration) { opened = try ArchiveSession(url: url, password: options.password, allowsSplitSave: splits) }
@@ -589,5 +581,18 @@ nonisolated final class ArchiveSessionConsolidationTests: XCTestCase {
                 await session.close()
             }
         }
+    }
+}
+
+extension SplitArchiveFixture {
+    /// `url` を `count` 巻の番号付きセットに置き換え、先頭の巻を返す。
+    nonisolated static func split(_ url: URL, count: Int = 3) throws -> URL {
+        let bytes = try Data(contentsOf: url), size = (bytes.count + count - 1) / count
+        for (index, offset) in stride(from: 0, to: bytes.count, by: size).enumerated() {
+            try bytes.subdata(in: offset..<min(offset + size, bytes.count))
+                .write(to: url.appendingPathExtension(String(format: "%03d", index + 1)))
+        }
+        try FileManager.default.removeItem(at: url)
+        return url.appendingPathExtension("001")
     }
 }
