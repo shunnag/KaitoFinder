@@ -443,8 +443,8 @@ actor ArchiveSession {
         }
         if !result.addedPaths.isEmpty {
             // 公開済みの書き込みと表示の失敗を区別し、旧 byte に戻ったとは報告しない。
-            do { try reloadAfterMutation(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified, advancing: ArchiveNameIndexChange(removed: plan.replacingEntries, appended: plan.items.map { ($0.path, $0.isDirectory) }, mode: publishedMode)) }
-            catch { result.reloadFailure = Self.reloadFailureMessage }
+            result.reloadFailure = reloadPublished(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified,
+                advancing: ArchiveNameIndexChange(removed: plan.replacingEntries, appended: plan.items.map { ($0.path, $0.isDirectory) }, mode: publishedMode))
         }
         return result
     }
@@ -512,8 +512,8 @@ actor ArchiveSession {
                                                       willOpenUpdater: willOpenUpdater, willPublish: willPublish, expectedIdentity: sourceIdentity, verifiedOutput: verifiedOutput,
                                                       sessionReader: mode.reusesSessionReader ? try reader.reopenForFinder() : nil)
         }
-        do { try reloadAfterMutation(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified, advancing: ArchiveNameIndexChange(appended: [(plan.path, true)], mode: publishedMode)) }
-        catch { result.reloadFailure = Self.reloadFailureMessage }
+        result.reloadFailure = reloadPublished(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified,
+            advancing: ArchiveNameIndexChange(appended: [(plan.path, true)], mode: publishedMode))
         return result
     }
 
@@ -540,8 +540,8 @@ actor ArchiveSession {
                                            sessionReader: mode.reusesSessionReader ? try reader.reopenForFinder() : nil, occupancy: occupancy)
         }
         if result.published {
-            do { try reloadAfterMutation(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified, advancing: ArchiveNameIndexChange(plan: plan, mode: publishedMode)) }
-            catch { result.reloadFailure = Self.reloadFailureMessage }
+            result.reloadFailure = reloadPublished(verification: result.publishedIdentity.map { .init(identity: $0, indices: nil) }, adopting: consume verified,
+                advancing: ArchiveNameIndexChange(plan: plan, mode: publishedMode))
         }
         return result
     }
@@ -693,8 +693,8 @@ actor ArchiveSession {
                 }
         }
         if let encryption = plan.outputEncryption { adopt(encryption: encryption) }
-        do { try reloadAfterMutation(willOpen: willReload, verification: .init(identity: identity, indices: nil), adopting: consume verified, advancing: .init(plan: plan, mode: publishedMode)); return .init() }
-        catch { return .init(reloadFailure: Self.reloadFailureMessage) }
+        return .init(reloadFailure: reloadPublished(willOpen: willReload, verification: .init(identity: identity, indices: nil), adopting: consume verified,
+            advancing: .init(plan: plan, mode: publishedMode)))
     }
 
     func savePendingSplit(_ pending: ArchivePendingChanges, baseGeneration: UInt64, target: VolumeSetTarget,
@@ -734,9 +734,8 @@ actor ArchiveSession {
                         verifyAssembledInput: { try split.verifyAssembledInput($0, progress: progress) })
                 }
             if let encryption = plan.outputEncryption { adopt(encryption: encryption) }
-            let failure: String?
-            do { try reloadAfterMutation(willOpen: willReload, verification: .init(identity: result.published.identity, indices: nil), advancing: .init(plan: plan, mode: result.mode)); failure = nil }
-            catch { failure = Self.reloadFailureMessage }
+            let failure = reloadPublished(willOpen: willReload, verification: .init(identity: result.published.identity, indices: nil), adopting: nil,
+                advancing: .init(plan: plan, mode: result.mode))
             return ArchiveSplitSaveResult(published: result.published, reloadFailure: failure, recompressedZIP: result.recompressedZIP)
         } catch is CancellationError { throw CancellationError() }
         catch {
@@ -846,8 +845,8 @@ actor ArchiveSession {
         }
         // 公開後にだけ新しい鍵を採用する。取消しや競合では旧鍵を維持する。
         adopt(encryption: output)
-        do { try reloadAfterMutation(verification: .init(identity: identity, indices: nil), adopting: consume verified, advancing: publishedMode == .inPlace ? .init(mode: publishedMode) : nil); return ArchivePasswordEditResult() }
-        catch { return ArchivePasswordEditResult(reloadFailure: Self.reloadFailureMessage) }
+        return .init(reloadFailure: reloadPublished(verification: .init(identity: identity, indices: nil), adopting: consume verified,
+            advancing: publishedMode == .inPlace ? .init(mode: publishedMode) : nil))
     }
 
     // MARK: - 公開時の拒否と capabilities の更新
@@ -1014,6 +1013,16 @@ actor ArchiveSession {
         if !advanced { nameIndexCache.clear() }
         invalidated = false
         invalidationStorage.withLock { $0 = false }
+    }
+
+    /// 公開した後の再読込。書き込みは済んでいるので、失敗は投げずに表示用の文言で返す。
+    /// 引き継ぐ検証・出力・索引の変更は操作ごとに違うので、呼び出し側が必ず明示する。
+    private func reloadPublished(willOpen: (@Sendable () throws -> Void)? = nil, verification: ArchiveEntryVerification?,
+                                 adopting output: consuming ArchiveVerifiedOutput?, advancing change: ArchiveNameIndexChange?) -> String? {
+        do {
+            try reloadAfterMutation(willOpen: willOpen, verification: verification, adopting: consume output, advancing: change)
+            return nil
+        } catch { return Self.reloadFailureMessage }
     }
 
     private func adoptVerifiedReader(_ output: ArchiveVerifiedOutput?, identity: ArchiveSetIdentity) -> (ArchiveReader, dictionarySizeLimit: UInt64)? {
