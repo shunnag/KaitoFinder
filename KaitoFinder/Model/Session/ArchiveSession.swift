@@ -915,7 +915,7 @@ actor ArchiveSession {
     // パスワードなしで一覧を読めるかを、開き直して調べる。
     private static func hasEncryptedHeaders(of reader: ArchiveReader, url: URL, password: String?, afterPublication: Bool = false) throws -> Bool {
         guard reader.format == .sevenZip, password != nil else { return false }
-        if let snapshot = reader.sevenZipEditingSnapshot() { return snapshot.header.isEncrypted }
+        if let isEncrypted = reader.sevenZipHeaderIsEncrypted() { return isEncrypted }
         do {
             #if DEBUG
             try willProbeEncryptedHeadersForTesting.get()?()
