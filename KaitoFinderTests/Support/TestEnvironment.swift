@@ -1,6 +1,7 @@
 import Foundation
 
-/// テストが読む環境変数の一覧。キーの名前と意味はここで一度だけ述べ、値の解釈（既定値、"1" か、空でないか）は
+/// 複数のテストが共有する環境変数の一覧。一つの probe だけが読む `KAITOFINDER_PROBE_*` は、読むファイルのコメントで述べる
+/// （Documentation/ui-integration-testing.md に一覧がある）。ここにあるキーの名前と意味はここで一度だけ述べ、値の解釈（既定値、"1" か、空でないか）は
 /// 読む側が持つ。xcodebuild には `TEST_RUNNER_` を前置して渡す（例: `TEST_RUNNER_KAITOFINDER_PERFORMANCE_PROBES=1`）。
 /// Tools/verify_*.py は .xctestrun の環境変数として渡す。
 nonisolated enum TestEnvironment {
