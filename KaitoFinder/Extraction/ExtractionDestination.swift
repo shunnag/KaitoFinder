@@ -250,7 +250,7 @@ nonisolated final class ExtractionDestination {
         }
     }
 
-    /// O_EXCL で 0600 に作り、quarantine → 本文（fill）→ 属性 → 読み取り専用化 → identity 記録の順を守る。
+    /// O_EXCL で 0600 に作り、quarantine → 本文（fill）→ 一時コピーの印 → 属性 → 読み取り専用化 → identity 記録の順を守る。
     /// 途中で失敗した出力は defer で unlink し、未検証の payload を公開しない。
     /// `beforeRecordingIdentity` は属性を付けた後、取消し検査と identity 記録の前に呼ぶ（退避物の再照合の位置）。
     private func createExclusiveFile(_ components: [String], entry: ArchiveEntry, createParents: Bool = true,
@@ -272,12 +272,11 @@ nonisolated final class ExtractionDestination {
         try ExtractionQuarantine.apply(quarantine, toDescriptor: file)
         var allowance = try budget.begin(on: file, declared: entry.uncompressedSize ?? 0, isStaged: isStaged)
         try fill(file, &allowance)
+        // 所有者の書き込みを含まない mode（0444 など）にした後は xattr を書けない。印は属性の前、0600 のうちに付ける。
+        if readOnly { try ArchiveTemporaryCopy.mark(descriptor: file) }
         try attributes(entry, descriptor: file)
         // プレビューと外部オープンは所有者の読み取りだけを許す。公開前、同じ fd で適用する。
-        if readOnly {
-            try ArchiveTemporaryCopy.mark(descriptor: file)
-            if fchmod(file, 0o400) != 0 { throw ExtractionFailure.system(errno) }
-        }
+        if readOnly, fchmod(file, 0o400) != 0 { throw ExtractionFailure.system(errno) }
         try beforeRecordingIdentity()
         try checkCancellation()
         var info = stat()
