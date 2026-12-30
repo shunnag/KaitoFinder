@@ -530,6 +530,167 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         await subject.close()
     }
 
+    /// 復号のメモリの予約の最大値を、作ってから stop() まで別の thread で調べ続ける。
+    private final class DecodeMemorySampler: Sendable {
+        private let state = Mutex((peak: 0, stopped: false))
+
+        init() {
+            Thread.detachNewThread { [weak self] in
+                while self?.sample() == true { usleep(50) }
+            }
+        }
+
+        private func sample() -> Bool {
+            let reserved = FinderArchiveLimits.decodeMemory.capacity - MaterializerReaderPoolTests.availableDecodeMemory
+            return state.withLock { $0.peak = max($0.peak, reserved); return !$0.stopped }
+        }
+
+        func stop() -> Int { state.withLock { $0.stopped = true; return $0.peak } }
+    }
+
+    /// 並列の復号器が使われる大きさの項目。middle.bin の前後に 1 MiB の項目を置く。
+    private static var largeItems: [(name: String, data: Data)] {
+        ["a.bin", "b.bin", "middle.bin", "x.bin", "y.bin"].enumerated().map { index, name in
+            let part = data(index, count: 1 << 20)
+            return (name, name == "middle.bin" ? (0..<8).reduce(into: Data()) { data, _ in data += part } : part)
+        }
+    }
+
+    /// 項目を file に書き、それを引数にした外部ツールで書庫を作る。
+    private static func write(_ items: [(name: String, data: Data)], with tool: String, _ arguments: [String],
+                              in directory: ArchiveTestDirectory) throws {
+        let files = directory.url.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: false)
+        for item in items { try item.data.write(to: files.appendingPathComponent(item.name)) }
+        try ArchiveTestDirectory.run(tool, arguments, in: files)
+    }
+
+    /// archive の中央の項目を一つプレビューし、残った reader が持ち続ける復号のメモリが bound 以下であることを確かめる。
+    /// decodesInParallel は、KaitoKit がこの書庫を並列に復号して予算を予約すること。書庫が小さすぎて予約しなければ、
+    /// 何も持たないことに意味がないので失敗にする。
+    @MainActor private func assertParkedReader(of archive: URL, in directory: ArchiveTestDirectory, password: String? = nil,
+                                               reads name: String? = nil, decodesInParallel: Bool, holdsAtMost bound: Int = 0,
+                                               file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await waitForFreeDecodeMemory()
+        let title = archive.lastPathComponent, sampler = DecodeMemorySampler()
+        let subject = try Subject(archive, in: directory, password: password), payloads = await subject.payloads()
+        // 書庫を開いたままの session が持つ分は、残した reader の分に数えない。
+        try await waitUntilStable { Self.availableDecodeMemory }
+        let opened = Self.availableDecodeMemory
+        let payload = try XCTUnwrap(name.map { name in payloads.first { $0.path.hasSuffix(name) } } ?? payloads[payloads.count / 2],
+                                    title, file: file, line: line)
+        let outcome = await subject.materialized(payload)
+        guard case .bytes = outcome else { return XCTFail("\(title): \(outcome)", file: file, line: line) }
+        // 先読みの予約は読み終えた後も続くので、落ち着くまで調べ続ける。
+        try await waitUntilStable { Self.availableDecodeMemory }
+        let peak = sampler.stop(), held = opened - Self.availableDecodeMemory, idle = await subject.materializer.idleReaderCount
+        let capacity = FinderArchiveLimits.decodeMemory.capacity
+        print("RETAINED-DECODE-MEMORY\t\(title)\tcapacity=\(capacity)\treserved=\(peak)\theld=\(held)\tbound=\(bound)\tidle=\(idle)")
+        XCTAssertEqual(idle, 1, title, file: file, line: line)
+        if decodesInParallel { XCTAssertGreaterThan(peak, 0, "\(title): 並列に復号していない", file: file, line: line) }
+        XCTAssertLessThanOrEqual(held, bound, title, file: file, line: line)
+        await subject.close()
+        try await waitForFreeDecodeMemory()
+    }
+
+    @MainActor func testParkedReadersOfWrittenArchivesHoldNoDecodeMemory() async throws {
+        // tar は書庫を開くときに、ZIP は項目を読むときに復号する。
+        let cases: [(name: String, format: GyoshukuKit.ArchiveFormat, options: WriterOptions, decodesInParallel: Bool)] = [
+            ("memory.tar.xz", .tarXZ, .init(prefersSpeed: true), true), ("memory.tar.bz2", .tarBzip2, .init(), true),
+            ("memory.tar.zst", .tarZstd, .init(), true), ("memory.tar.lz4", .tarLZ4, .init(), true),
+            ("xz.zip", .zip, .init(compressionMethod: .xz, prefersSpeed: true), true), ("bzip2.zip", .zip, .init(compressionMethod: .bzip2), true),
+            ("zstd.zip", .zip, .init(compressionMethod: .zstd, prefersSpeed: true), true), ("aes.zip", .zip, .init(password: "secret"), false),
+            ("memory.aar", .appleArchive, .init(), false)
+        ]
+        let items = Self.largeItems
+        for (name, format, options, decodesInParallel) in cases {
+            let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name)
+            try Self.write(items, to: archive, format: format, options: options)
+            do {
+                try await assertParkedReader(of: archive, in: directory, password: options.password, reads: "middle.bin",
+                                             decodesInParallel: decodesInParallel)
+            } catch { XCTFail("\(name): \(error)") }
+        }
+    }
+
+    /// 並列の復号器を持たない形式。
+    @MainActor func testParkedReadersOfFixturesHoldNoDecodeMemory() async throws {
+        for path in ["cab-lzx/multi-folder.cab", "container/cab-mszip.cab", "container/cab-multiblock.cab", "rar4/r0-ppmd-solid.rar",
+                     "rar20/solid.rar", "stuffit/testfile.stuffit7_dlx.mac9.sit", "stuffit/testfile.stuffit7_dlx.mac9.sitx",
+                     "iso/rr-joliet.iso", "iso/zisofs-32k.iso"] {
+            let directory = try ArchiveTestDirectory()
+            let archive = directory.url.appendingPathComponent(URL(fileURLWithPath: path).lastPathComponent)
+            try Self.fixture(path.hasSuffix(".iso") ? path + ".gz" : path).write(to: archive)
+            do { try await assertParkedReader(of: archive, in: directory, decodesInParallel: false) }
+            catch { XCTFail("\(path): \(error)") }
+        }
+    }
+
+    /// 32 KiB の chunk が 16 個以上ある LZX の WIM。書庫は KaitoKit の fixture を作る Python の関数で書く。
+    @MainActor func testParkedReaderOfAWIMHoldsNoDecodeMemory() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("lzx.wim")
+        let items = [(name: "a.bin", data: Self.data(1, count: 40_000)), (name: "middle.bin", data: Self.data(2, count: 24 * 32_768)),
+                     (name: "z.bin", data: Self.data(3, count: 40_000))]
+        let script = """
+        import pathlib, sys
+        sys.path.insert(0, sys.argv[1])
+        import generate
+        files = {path.name: path.read_bytes() for path in pathlib.Path(".").iterdir()}
+        pathlib.Path(sys.argv[2]).write_bytes(generate.build_wim([(files, {})], "lzx"))
+        """
+        try Self.write(items, with: ExternalTool.python3, ["-I", "-B", "-c", script,
+            TestPaths.kaitoKitFixtures.appendingPathComponent("wim").path, archive.path], in: directory)
+        try await assertParkedReader(of: archive, in: directory, reads: "middle.bin", decodesInParallel: true)
+    }
+
+    /// rar は ~/.local に入れてある環境だけで使う。RAR4 の書庫は、RAR 6 までの rar でしか作れない。
+    private static let rar = NSHomeDirectory() + "/.local/bin/rar", rar6 = NSHomeDirectory() + "/.local/opt/rar-6.24/rar"
+
+    @MainActor func testParkedReaderOfASolidRAR5ArchiveHoldsNoDecodeMemory() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("solid-rar5.rar")
+        try Self.write(Self.largeItems, with: Self.rar, ["a", "-idq", "-ma5", "-s", archive.path, "."], in: directory)
+        try await assertParkedReader(of: archive, in: directory, reads: "middle.bin", decodesInParallel: true)
+    }
+
+    @MainActor func testParkedReaderOfASolidRAR4ArchiveHoldsNoDecodeMemory() async throws {
+        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("solid-rar4.rar")
+        try Self.write(Self.largeItems, with: Self.rar6, ["a", "-idq", "-ma4", "-s", archive.path, "."], in: directory)
+        try await assertParkedReader(of: archive, in: directory, reads: "middle.bin", decodesInParallel: false)
+    }
+
+    /// solid でない RAR の reader は、読んだ項目の先を復号しておく。先に復号するのは一つの reader で worker の二倍の束までで、
+    /// 束の予約は、この書庫では項目の復号した内容・圧縮された本文（二度）・辞書の、項目の大きさの四倍までになる。
+    @MainActor func testParkedReadersOfRARArchivesHoldOnlyTheEntriesDecodedAhead() async throws {
+        let workers = ProcessInfo.processInfo.activeProcessorCount, size = 1 << 20
+        for (name, tool, version) in [("rar5.rar", Self.rar, "-ma5"), ("rar4.rar", Self.rar6, "-ma4")] {
+            let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name)
+            // 大きな項目を読む復号器は、予算の全部を取って先読みを止める。小さな項目を読んで、先読みを始めさせる。
+            let items = (0..<2 * workers + 4).map { (name: String(format: "item%03d.bin", $0), data: Self.data(1, count: $0 < 3 ? 9_000 : size)) }
+            try Self.write(items, with: tool, ["a", "-idq", version, "-s-", "-m1", "-md4m", archive.path, "."], in: directory)
+            try await assertParkedReader(of: archive, in: directory, reads: "item002.bin", decodesInParallel: true,
+                                         holdsAtMost: 2 * workers * (4 * size + (1 << 18)))
+        }
+    }
+
+    /// DMG の reader は、復号した chunk を 64 MiB まで残し、続きの chunk を worker の数まで先に復号しておく。LZFSE の chunk は
+    /// 圧縮された入力も数えて 2 MiB までになる。ISO 9660 は復号しない。
+    @MainActor func testParkedReadersOfDiskImagesHoldOnlyTheirChunkCache() async throws {
+        let directory = try ArchiveTestDirectory(), part = Self.data(1, count: 1 << 20)
+        let items = [(name: "a.bin", data: part), (name: "middle.bin", data: (0..<80).reduce(into: Data()) { data, _ in data += part }),
+                     (name: "z.bin", data: part)]
+        let raw = directory.url.appendingPathComponent("raw.dmg"), iso = directory.url.appendingPathComponent("large.iso")
+        try Self.write(items, with: ExternalTool.hdiutil, ["makehybrid", "-quiet", "-hfs", "-o", raw.path, "."], in: directory)
+        try ArchiveTestDirectory.run(ExternalTool.hdiutil, ["makehybrid", "-quiet", "-iso", "-joliet", "-o", iso.path, "."],
+                                     in: directory.url.appendingPathComponent("files", isDirectory: true))
+        for format in ["UDZO", "ULFO"] {
+            let archive = directory.url.appendingPathComponent(format + ".dmg")
+            try directory.run(ExternalTool.hdiutil, ["convert", raw.path, "-quiet", "-format", format, "-o", archive.path])
+            try await assertParkedReader(of: archive, in: directory, reads: "middle.bin", decodesInParallel: true,
+                                         holdsAtMost: (64 << 20) + ProcessInfo.processInfo.activeProcessorCount * (2 << 20))
+        }
+        try await assertParkedReader(of: iso, in: directory, reads: "middle.bin", decodesInParallel: false)
+    }
+
     // MARK: - reader の使い回しと後始末
 
     /// 読んだ byte 数を数え、壊したことにした後は読み取りを失敗させる。reader が残っているかどうかは、弱参照で確かめる。
