@@ -81,6 +81,8 @@ Xcode 27 で Debug のアプリと app-hosted tests をビルドし、macOS 27 �
 再コンパイルせず試験する。Xcode 27 は 2 shard、macOS 26 は 3 shard に分ける。
 最後の shard は他の shard に割り当てていない class をすべて実行し、shard-coverage が
 列挙した全テストの実行をちょうど一度ずつ照合する（ZZProcessHealthTests は各 shard で一度）。
+照合の表には shard ごとのテスト時間の合計も出し、同じ環境の最長が最短の 1.5 倍を超えたら、割り当ての見直しを促す注意を付ける。
+割り当ては `Tools/ci/shards.py` にある。
 PR と push は 26 言語の描画検査を 6 言語、7z の凍結行列を代表の組だけで実行し、
 毎日の実行と手動実行では全件を実行する。
 兄弟 repo は main を取得し、転送先ではビルド時の SHA と
@@ -118,11 +120,13 @@ KaitoKit 0.17.0 以降の `maxSevenZipEntryKDFWork` の既定は `16 * (1 << 24)
 
 ### 一時コピーと原本の確認
 
-- drag out は file promise を使い、ドロップ先が受け取るときに展開する。⌘C は一時領域へ明示的に展開した実ファイルをクリップボードへ渡す。
+- drag out は file promise を使い、ドロップ先が受け取るときに展開する。一回の drag の項目は、「自動」の圧縮並列数を超えない範囲で並列に書き出す（圧縮の並列数の設定には従わない）。規則は[設計 §6.2](design.md)にある。⌘C は一時領域へ明示的に展開した実ファイルをクリップボードへ渡す。
 - 元のアーカイブの quarantine（隔離属性）を展開物へ引き継ぐ。path traversal（`..`）や展開先外への symlink を拒否する。
 - 単一ファイルの即時編集前の原本を同じボリュームの一時領域へ `clonefile` で退避し、取り消し時に戻す。
   外部変更の検出はファイルの実体（デバイス・inode）・サイズ・更新日時に基づく。同じ inode・同じサイズで上書きして更新日時も戻した変更は検出できない。
   利用者への説明は[取り消しと外部からの変更](user-guide.md#取り消しと外部からの変更)に記す。
+- 分割アーカイブの保存では、新しい巻の全文 hash を最大で三度計算して照合する。保存先が solid state の装置にある APFS のときだけ、巻を並べて計算する。
+  時間は縮むが CPU 時間は増える（[測定](verification/2026-12-30-refactoring.md#分割保存の証明)）。
 - 強制終了やクラッシュで残った作業ディレクトリ（`.KaitoFinder-add-*` / `.KaitoFinder-new-*`）は、`~/Library/Application Support/KaitoFinder/pending-work.json` の台帳に基づいて次回起動時に回収する。
 
 ## English
@@ -172,6 +176,7 @@ software update verification, signing, and notarization run on the Mac mini.
 - Compressed tar stages its inner tar when opened. Above 64 MiB, staging uses a temporary file and needs roughly the expanded tar size on the startup volume; opening stops below 1 GiB of free space (`stagingFreeSpaceReserve`).
 - KaitoKit reader defaults are 1,000,000 entries / 256 MiB of retained metadata, 128 volumes for RAR / `.001` sets, and a 1 GiB codec dictionary. KaitoFinder's extraction limits (`FinderArchiveLimits`) cap output at 1 TiB per entry, 4 TiB total, `max(1 GiB, 1024×input)` expansion, and half of physical memory for parallel decoding, while enforcing destination free-space reserves (`min(1 GiB, 5%)`) and filesystem file-size limits.
 - Entries without stored permissions use platform defaults: files 0666 and folders 0777, with umask applied.
-- Dragging out uses a file promise; ⌘C explicitly extracts temporary real files for the clipboard. Quarantine propagates to extracted files; path traversal and links outside the destination are refused.
+- Dragging out uses a file promise, and the items of one drag are written in parallel within the automatic compression thread count (not the user setting); ⌘C explicitly extracts temporary real files for the clipboard. Quarantine propagates to extracted files; path traversal and links outside the destination are refused.
 - Before single-file immediate edits, `clonefile` backs up the original on the same volume for undo. External-change detection checks device, inode, size, and modification time; an in-place overwrite retaining the same inode and size and restoring the timestamp is undetected.
+- Saving a split archive verifies full hashes of the new volumes up to three times. Volumes are hashed concurrently only on APFS backed by solid-state devices, which shortens the save but uses more CPU time.
 - Working directories `.KaitoFinder-add-*` / `.KaitoFinder-new-*` left by force quit or crash are recovered at next launch using `~/Library/Application Support/KaitoFinder/pending-work.json`.

@@ -59,9 +59,10 @@ python3 Tools/verify_ui_integration.py
 ```
 
 macOS のログイン済み GUI セッションと、通常のビルドと同じ Xcode / ローカル framework checkout が必要。
-専用の DerivedData は `build/UIIntegrationDerivedData`、実行ごとのログと `.xctestrun` は
-`build/UIIntegrationVerification/<UUID>/` に残る。既存のビルドを使う場合は
-`--derived-data build/ReviewDerivedData` などを指定できる。
+DerivedData は `build/UIIntegrationDerivedData` で、下に挙げる四つの GUI ドライバー（この `verify_ui_integration.py` と
+`verify_finder_interactions.py`・`verify_preview_sidebar.py`・`verify_save_panel_animation.py`）が共有する。ビルドの違いは
+実行ごとにランダムな bundle ID だけ。ドライバーの補助ツールが使う SDK の module は `build/ModuleCache` に残す。どのドライバーも `--derived-data build/ReviewDerivedData` などで既存のビルドを使える。
+実行ごとのログと `.xctestrun` は `build/UIIntegrationVerification/<UUID>/` のように、ドライバーごとのフォルダに残る。
 
 このコマンドはランダムな専用 bundle ID でテスト用アプリをビルドする。メニュー操作の検証後、
 同じ bundle ID を使う新しいプロセスを 4 回起動し、履歴への登録、再起動後の再オープン、消去、
@@ -138,11 +139,33 @@ Quick Look は標準 ZIP に加え、XZ・旧 Zstandard とその暗号化 fixtu
 
 テストは機能ごとのフォルダ(`KaitoFinderTests/` の `App`・`Extraction`・`Editing`・`Updaters`・`DeferredSave`・`Split`・
 `Password`・`UI`)に置く。Tools/verify_*.py はクラス名とテスト名で選ぶので、フォルダの場所には依らない。環境変数で有効に
-する計測・書き出しの harness は `Probes/`、共有の helper は `Support/` に置き、テストが読む環境変数は
-`Support/TestEnvironment.swift` に一覧する。AppDelegate が組み立てる実際のメニューの文言と結び付けは `MenuWordingTests`
-が確かめる。テストバンドルの principal class `TestProcessSetup`(`Support/TestProcessSetup.swift`)が、全テストの前にウインドウの
-自動アニメーションを止め、各テストの前に AppKit の autosave 値と一部の設定キーを消し、全テストの後に利用者の値を戻す。
-テスト側でウインドウの frame や列の保存値を退避・復元する必要はない。
+する計測・書き出しの harness は `Probes/`、共有の helper は `Support/` に置く。AppDelegate が組み立てる実際のメニューの文言と
+結び付けは `MenuWordingTests` が確かめる。
+
+テストが読む環境変数は `Support/TestEnvironment.swift` に一覧する。ただし、次の計測用の変数は一覧になく、意味は読むファイルの
+コメント（多くは probe のファイルの先頭）に書いてある。どれも `KAITOFINDER_PROBE_` で始まる。
+`PROMISE_*`・`MATERIALIZE_*`・`SPLIT_PUBLISH_*`・`CHROME_*`・`READ_*`・`EXTRACT_*`・`IMPORT_FILES`・`STAGING_FILES`・
+`TREE_ENTRIES`・`ENCRYPTED_ENTRIES`・`ITERATIONS`・`DISK`。
+
+テストバンドルの principal class `TestProcessSetup`(`Support/TestProcessSetup.swift`)が、全テストの前に次を行う。
+
+- ウインドウの自動アニメーションを止める。
+- アプリの設定（`ArchivePreferencesStore.shared`）をテストのプロセス専用の suite へ、未完了の作業と staging の台帳を専用の一時領域へ向ける。
+  設定は各テストの前に空にし、全テストの後に消す。利用者の設定キーには書き込まない。
+- AppKit が `.standard` へ書く autosave 値（一覧の列と並び順、ツールバーの配置、ウインドウの位置の 7 キー）を退避し、
+  各テストの前に消し、全テストの後に戻す。
+
+テスト側で設定・ウインドウの frame・列の保存値を退避・復元する必要はない。利用者の設定がまだ読まれる二か所は
+[設計 §11.1](design.md) にある。
+
+状態の変化は、固定時間の sleep でなく `Support/Waiting.swift` の関数で待つ。
+
+| 関数 | 使う場面 |
+|---|---|
+| `waitUntil` | 起きるはずの変化を待つ。時間切れは失敗。タイマーや event の処理も要るときは `pumpingRunLoop` を渡す |
+| `assertStays` | 起きないはずの変化を、待つ間ずっと確かめる |
+| `waitUntilStable` | ウインドウの伸縮など、値が動かなくなるまで待つ。まだ始まっていない変化は分からないので、先に `waitUntil` で待つ |
+| `requireActiveApplication` | テストホストが前面になるまで待つ。前面になれない環境では skip する |
 
 保存画面は `ArchivePasswordUITests.testPresentedSavePanelAnimatesEncryptionAndCancelsWithoutSaving` で
 実際の `NSSavePanel` を開き、表示直後のサイズ、暗号化のオン・オフ、入力検証、Tab 移動、非対応形式への切り替え、
