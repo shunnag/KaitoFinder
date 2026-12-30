@@ -10,7 +10,8 @@ import XCTest
 /// KAITOFINDER_PERFORMANCE_PROBES=1 に加えて KAITOFINDER_PROBE_MATERIALIZE_SHAPES を渡したときだけ動く。
 /// - KAITOFINDER_PROBE_MATERIALIZE_SHAPES: カンマ区切りの書庫の形。zip は項目ごとの deflate、solid7z は一つの solid folder の
 ///   7z、reset7z は同じ内容で LZMA2 が 1 MiB ごとに復号を始め直せる 7z（7zz が要る）、iso は多数の file の ISO 9660（hdiutil）、
-///   sit は無圧縮の StuffIt。sit の reader は複製できず、開くたびに一覧を読み直す
+///   sit は無圧縮の StuffIt。sit の reader は複製できず、開くたびに一覧を読み直す。tarxz と tarbz2 は複数の block に分けて圧縮した
+///   tar、rar5 は solid の RAR5（~/.local/bin/rar が要る）で、どれも KaitoKit が並列に復号する
 /// - KAITOFINDER_PROBE_MATERIALIZE_ORDERS: カンマ区切りの読む順番（既定は全部）。forward は中央から次へ、backward は前へ、
 ///   pingpong は隣の項目との往復、scattered は離れた項目への移動
 /// - KAITOFINDER_PROBE_MATERIALIZE_ENTRIES: 書庫の項目数（既定 2000）
@@ -25,7 +26,7 @@ import XCTest
 /// PROBE-MATERIALIZE-EXTRACT の行に出す。retained は文書を開いたまま、released は EntryMaterializer を閉じてから展開を始める。
 /// 残っている reader が復号のメモリの予約を持ち続けて展開を遅くすれば、二つの差に出る。
 nonisolated final class MaterializationProbeTests: XCTestCase {
-    private enum Shape: String { case zip, solid7z, reset7z, iso, sit }
+    private enum Shape: String { case zip, solid7z, reset7z, iso, sit, tarxz, tarbz2, rar5 }
     private enum Order: String, CaseIterable {
         case forward, backward, pingpong, scattered
 
@@ -120,22 +121,34 @@ nonisolated final class MaterializationProbeTests: XCTestCase {
         case .solid7z, .reset7z: "7z"
         case .iso: "iso"
         case .sit: "sit"
+        case .tarxz: "tar.xz"
+        case .tarbz2: "tar.bz2"
+        case .rar5: "rar"
         }
         let archive = directory.url.appendingPathComponent("probe").appendingPathExtension(fileExtension)
         switch shape {
-        case .zip, .solid7z:
-            let writer = try ArchiveWriter.create(url: archive, format: shape == .zip ? .zip : .sevenZip, options: .init(sevenZipSolid: .on()))
+        case .zip, .solid7z, .tarxz, .tarbz2:
+            let format: GyoshukuKit.ArchiveFormat = switch shape {
+            case .solid7z: .sevenZip
+            case .tarxz: .tarXZ
+            case .tarbz2: .tarBzip2
+            default: .zip
+            }
+            let writer = try ArchiveWriter.create(url: archive, format: format, options: .init(sevenZipSolid: .on()))
             for index in 0..<configuration.entries { try writer.add(data: data(index, count: configuration.bytes), as: name(index)) }
             try writer.finish()
-        case .reset7z, .iso:
+        case .reset7z, .iso, .rar5:
             let files = directory.url.appendingPathComponent("files", isDirectory: true)
             try FileManager.default.createDirectory(at: files, withIntermediateDirectories: false)
             for index in 0..<configuration.entries {
                 try data(index, count: configuration.bytes).write(to: files.appendingPathComponent(name(index)))
             }
-            if shape == .iso {
+            switch shape {
+            case .iso:
                 try directory.run(ExternalTool.hdiutil, ["makehybrid", "-quiet", "-iso", "-joliet", "-o", archive.path, files.path])
-            } else {
+            case .rar5:
+                try ArchiveTestDirectory.run(NSHomeDirectory() + "/.local/bin/rar", ["a", "-idq", "-ma5", "-s", archive.path, "."], in: files)
+            default:
                 try ArchiveTestDirectory.run(ExternalTool.sevenZip, ["a", "-bso0", "-ms=on", "-m0=lzma2:d=1m:c=1m", "-mmt=4", archive.path, "*"], in: files)
             }
             try FileManager.default.removeItem(at: files)
