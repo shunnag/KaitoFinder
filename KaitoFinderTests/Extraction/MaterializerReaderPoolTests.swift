@@ -485,8 +485,8 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         }
     }
 
-    /// 7z は、どの順番で読んでも読み取りのたびに一つの reader を開き、予算の全部で復号し、読み終えたら手放す。
-    @MainActor func testSevenZipReadsUseTheWholeDecodeMemoryAndHoldNoneAfterwards() async throws {
+    /// 7z は、どの順番で読んでも読み取りのたびに一つの reader を開き、作り直した reader と同じ分を予約して復号し、読み終えたら手放す。
+    @MainActor func testSevenZipReadsReserveAsMuchAsANewReaderAndHoldNoneAfterwards() async throws {
         let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("budget.7z")
         let items = (0..<8).map { (name: "item\($0).bin", data: Self.data($0, count: 1 << 20)) }
         try Self.writeRestartableArchive(items, to: archive, in: directory)
