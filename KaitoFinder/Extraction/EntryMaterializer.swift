@@ -125,7 +125,7 @@ actor EntryMaterializer {
         if progress.isCancelled || Task.isCancelled { throw CancellationError() }
         // 保存前モードでも reader を残さず、要求ごとに開く。読み出し用の投影と、退避物を消させない lease は要求ごとに
         // 取り直すもので、reader だけを次の要求へ引き継いでも、それらと同じ版である保証がない。
-        if !materializer.retainsReaders || session.usesPendingReading || payload.revision != nil {
+        if !materializer.retainsReader(for: solidGroup) || session.usesPendingReading || payload.revision != nil {
             #if DEBUG
             materializer.readerOpenCount.withLock { $0 += 1 }
             #endif
@@ -176,11 +176,20 @@ actor EntryMaterializer {
 
     // MARK: - 残しておく reader
 
-    /// 7z の reader は残さず、読み取りのたびに開く。KaitoKit の並列の復号器は、手放されるまで復号のメモリの予約（既定では、
-    /// すべての復号が分け合う予算の全部）を持ち続け、7z の reader は solid folder の途中の復号器を残すので、その間は全体の展開も
-    /// ほかの文書も並列に復号できない。KaitoKit が使う分だけを予約するようになれば残せる。
-    /// ほかの形式で残るのは、DMG の chunk と solid でない RAR の先読みだけになる（MaterializerReaderPoolTests が確かめる）。
-    private nonisolated var retainsReaders: Bool { maximumIdleReaders > 0 && session.format != .sevenZip }
+    /// `solidGroup` の項目を読む reader を残すか。残さない項目は、残してある reader に触れず、読み取りのたびに新しい reader で読む。
+    /// 7z は残さない。7z の reader は solid folder の途中の復号器を残し、KaitoKit の並列の復号器は、手放されるまで「worker の数 + 1」単位の
+    /// 予約を持ち続ける。256 MiB の block（辞書は 64 MiB）なら、worker が二つでも 963 MiB、十なら 3.5 GiB で、メモリが 8 GB の Mac の
+    /// 予算（4 GiB）では二つ目の reader が並列に復号できない。残すには、残した reader の分け前に上限が要る。
+    /// RAR は solid group の項目だけ残す。ほかの項目は独立に復号するので、使い回しても速くならず、続く項目の先読みが残る。
+    /// ほかの形式で残るのは、DMG の chunk だけになる（MaterializerReaderPoolTests が確かめる）。
+    private nonisolated func retainsReader(for solidGroup: Int?) -> Bool {
+        guard maximumIdleReaders > 0 else { return false }
+        return switch session.format {
+        case .sevenZip: false
+        case .rar: solidGroup != nil
+        default: true
+        }
+    }
 
     /// `solidGroup` の項目を読む reader を取り出す。空いているものがなければ、ほかの読み取りを待たずに nil を返す。
     private func takeReader(for solidGroup: Int?) -> RetainedReader? {
@@ -200,7 +209,7 @@ actor EntryMaterializer {
 
     /// 項目を最後まで読めた reader を、次の読み取りのために残す。
     private func keepReader(_ reader: RetainedReader) {
-        guard !closed, retainsReaders, reader.revision.generation == session.generation else { return }
+        guard !closed, retainsReader(for: reader.solidGroup.withLock { $0 }), reader.revision.generation == session.generation else { return }
         idleReaders.removeAll { $0.revision != reader.revision }
         if idleReaders.count >= maximumIdleReaders { idleReaders.removeFirst() }
         idleReaders.append(reader)
