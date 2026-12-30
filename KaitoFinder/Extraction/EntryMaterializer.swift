@@ -23,7 +23,6 @@ nonisolated enum ArchiveTemporaryCopy {
 /// 読み終えた後も残しておける reader と、それで読める世代。取り出してから戻すまで、一つの読み取りだけが持つ。
 private nonisolated final class RetainedReader: Sendable {
     let revision: ArchiveSession.ReadRevision
-    let format: ArchiveFormat
     /// 持っている読み取りは一つだけなので、lock を待つことはない。
     let archive: Mutex<ArchiveReader>
     /// 復号の途中の状態を持っている solid group。
@@ -36,7 +35,6 @@ private nonisolated final class RetainedReader: Sendable {
 
     init(_ archive: sending ArchiveReader, revision: ArchiveSession.ReadRevision) {
         self.revision = revision
-        format = archive.format
         #if DEBUG
         identity = ObjectIdentifier(archive)
         #endif
@@ -57,7 +55,7 @@ actor EntryMaterializer {
     private let maximumIdleReaders: Int
     private let readerIdleInterval: Duration
     #if DEBUG
-    /// 項目を読むために開いた reader の数。保存前モードの読み取りは数えない。
+    /// 項目を読むために開いた reader の数。
     nonisolated let readerOpenCount = Mutex(0)
     /// 読み取りが reader を使い始めた・使い終えた記録。serial は開いた順番、reader は KaitoKit の reader そのもの。
     nonisolated struct ReaderUse: Equatable, Sendable {
@@ -125,9 +123,12 @@ actor EntryMaterializer {
                                          session: ArchiveSession, progress: Progress, didWrite: (@Sendable (Int) -> Void)?) async throws
         -> (result: ExtractionResult, reader: RetainedReader?) {
         if progress.isCancelled || Task.isCancelled { throw CancellationError() }
-        if session.usesPendingReading || payload.revision != nil {
-            // 保存前モードでは reader を残さず、要求ごとに開く。読み出し用の投影と、退避物を消させない lease は要求ごとに
-            // 取り直すもので、reader だけを次の要求へ引き継いでも、それらと同じ版である保証がない。
+        // 保存前モードでも reader を残さず、要求ごとに開く。読み出し用の投影と、退避物を消させない lease は要求ごとに
+        // 取り直すもので、reader だけを次の要求へ引き継いでも、それらと同じ版である保証がない。
+        if !materializer.retainsReaders || session.usesPendingReading || payload.revision != nil {
+            #if DEBUG
+            materializer.readerOpenCount.withLock { $0 += 1 }
+            #endif
             return (try await ExtractionService.extract([payload], from: session, to: url, progress: progress, promisedItem: payload,
                                                         readOnly: true, didWrite: didWrite), nil)
         }
@@ -149,13 +150,13 @@ actor EntryMaterializer {
             reusing: retained?.revision, progress: progress)
         let reader: RetainedReader
         if let opened {
-            reader = RetainedReader(try materializer.limitingDecodeMemory(of: opened), revision: revision)
+            reader = RetainedReader(opened, revision: revision)
             #if DEBUG
             let serial = materializer.readerOpenCount.withLock { $0 += 1; return $0 }
             reader.serial.withLock { $0 = serial }
             #endif
         } else { reader = retained! }
-        try ExtractionService.requireReadable(selection.entries, format: reader.format)
+        try ExtractionService.requireReadable(selection.entries, format: reader.archive.withLock { $0.format })
         if let group = selection.entries.first.flatMap(solidGroup) { reader.solidGroup.withLock { $0 = group } }
         #if DEBUG
         // 同じ reader を二つの読み取りが持てば、lock で待つ前に重なりが記録に残る。
@@ -175,34 +176,31 @@ actor EntryMaterializer {
 
     // MARK: - 残しておく reader
 
-    /// KaitoKit の 7z の reader は、solid folder の途中で止まっている間、並列復号のメモリの予約を持ち続ける。予約の既定は、
-    /// すべての復号が分け合う予算の全部なので、残せる reader を合わせても予算の半分までになる分け前に替え、全体の展開やほかの文書に残す。
-    /// ほかの形式の reader が読み終えた後も持つのは、先読みした出力などの実際の大きさだけなので、替えない（StuffIt や ISO 9660 の DMG
-    /// では、替えるために一覧を読み直すことにもなる）。
-    private nonisolated func limitingDecodeMemory(of reader: sending ArchiveReader) throws -> sending ArchiveReader {
-        guard maximumIdleReaders > 0, reader.format == .sevenZip else { return reader }
-        return try reader.reopenForFinder(workers: 2 * maximumIdleReaders)
-    }
+    /// 7z の reader は残さず、読み取りのたびに開く。KaitoKit の並列の復号器は、手放されるまで復号のメモリの予約（既定では、
+    /// すべての復号が分け合う予算の全部）を持ち続け、7z の reader は solid folder の途中の復号器を残すので、その間は全体の展開も
+    /// ほかの文書も並列に復号できない。KaitoKit が使う分だけを予約するようになれば残せる。
+    /// ほかの形式の reader が残すものは小さい（MaterializerReaderPoolTests が形式ごとに確かめる）。
+    private nonisolated var retainsReaders: Bool { maximumIdleReaders > 0 && session.format != .sevenZip }
 
     /// `solidGroup` の項目を読む reader を取り出す。空いているものがなければ、ほかの読み取りを待たずに nil を返す。
     private func takeReader(for solidGroup: Int?) -> RetainedReader? {
         idleReaders.removeAll { $0.revision.generation != session.generation }
-        // KaitoKit の 7z と StuffIt X の reader は、読んだ solid group の復号の状態をすべて持ち続ける。一つの reader に一つの
+        // KaitoKit の StuffIt X の reader は、途中まで読んだ solid group の復号の状態をすべて持ち続ける。一つの reader に一つの
         // group だけを読ませ、残る状態を reader の数までに抑える。ほかの形式の reader が持つのは、最後に読んだ group だけ。
-        let keepsEveryGroup = session.format == .sevenZip || session.format == .stuffItX
+        let keepsEveryGroup = session.format == .stuffItX
         let groups = idleReaders.map { $0.solidGroup.withLock { $0 } }
         if let index = groups.lastIndex(of: solidGroup)
             ?? groups.lastIndex(where: { !keepsEveryGroup || solidGroup == nil || $0 == nil }) {
             return idleReaders.remove(at: index)
         }
         // 呼び出し側が新しい reader を開くので、先に一番古いものを手放し、復号の状態を余分に持たない。
-        if !idleReaders.isEmpty, idleReaders.count >= maximumIdleReaders { idleReaders.removeFirst() }
+        if idleReaders.count >= maximumIdleReaders { idleReaders.removeFirst() }
         return nil
     }
 
     /// 項目を最後まで読めた reader を、次の読み取りのために残す。
     private func keepReader(_ reader: RetainedReader) {
-        guard !closed, maximumIdleReaders > 0, reader.revision.generation == session.generation else { return }
+        guard !closed, retainsReaders, reader.revision.generation == session.generation else { return }
         idleReaders.removeAll { $0.revision != reader.revision }
         if idleReaders.count >= maximumIdleReaders { idleReaders.removeFirst() }
         idleReaders.append(reader)
