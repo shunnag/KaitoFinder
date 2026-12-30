@@ -686,17 +686,34 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         try await assertParkedReader(of: archive, in: directory, reads: "middle.bin", decodesInParallel: false)
     }
 
-    /// solid でない RAR の reader は、読んだ項目の先を復号しておく。先に復号するのは一つの reader で worker の二倍の束までで、
-    /// 束の予約は、この書庫では項目の復号した内容・圧縮された本文（二度）・辞書の、項目の大きさの四倍までになる。
-    @MainActor func testParkedReadersOfRARArchivesHoldOnlyTheEntriesDecodedAhead() async throws {
-        let workers = ProcessInfo.processInfo.activeProcessorCount, size = 1 << 20
+    /// solid でない RAR は、7z と同じように読み取りのたびに reader を開く。reader は読んだ項目の先を復号しておくが、読み終えたら
+    /// 手放すので、先に復号した項目の予約は残らない。
+    @MainActor func testNonSolidRARReadsOpenAReaderEachAndHoldNoDecodeMemoryAfterwards() async throws {
+        let part = Self.data(1, count: 1 << 20)
+        let items = (0..<2 * ProcessInfo.processInfo.activeProcessorCount + 4).map {
+            (name: String(format: "item%03d.bin", $0), data: part.prefix($0 < 3 ? 9_000 + $0 : part.count - $0))
+        }
         for (name, tool, version) in [("rar5.rar", Self.rar, "-ma5"), ("rar4.rar", Self.rar6, "-ma4")] {
             let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name)
-            // 大きな項目を読む復号器は、予算の全部を取って先読みを止める。小さな項目を読んで、先読みを始めさせる。
-            let items = (0..<2 * workers + 4).map { (name: String(format: "item%03d.bin", $0), data: Self.data(1, count: $0 < 3 ? 9_000 : size)) }
-            try Self.write(items, with: tool, ["a", "-idq", version, "-s-", "-m1", "-md4m", archive.path, "."], in: directory)
-            try await assertParkedReader(of: archive, in: directory, reads: "item002.bin", decodesInParallel: true,
-                                         holdsAtMost: 2 * workers * (4 * size + (1 << 18)))
+            try Self.write(items, with: tool, ["a", "-idq", version, "-s-", "-m1", "-md4m", archive.path] + items.map(\.name), in: directory)
+            try await waitForFreeDecodeMemory()
+            let capacity = FinderArchiveLimits.decodeMemory.capacity, available = Mutex(capacity)
+            let subject = try Subject(archive, in: directory), entries = await subject.session.entries()
+            XCTAssertEqual(entries.map(\.solidGroup), items.map { _ in -1 }, name)
+            for (read, index) in [2, 3, 1, 1, 0].enumerated() {
+                available.withLock { $0 = capacity }
+                let outcome = await subject.materialized(try await subject.payload(items[index].name), didWrite: { _ in
+                    available.withLock { $0 = min($0, Self.availableDecodeMemory) }
+                })
+                XCTAssertEqual(outcome, .bytes(items[index].data), "\(name): \(index)")
+                // 先読みを始めていなければ、読み終えた後に何も残らないことに意味がない。最初に読む小さな項目の復号は、何も予約しない。
+                XCTAssertLessThan(available.withLock { $0 }, capacity, "\(name): \(index)")
+                XCTAssertEqual(subject.openCount, read + 1, name)
+                let idle = await subject.materializer.idleReaderCount
+                XCTAssertEqual(idle, 0, name)
+            }
+            try await waitForFreeDecodeMemory()
+            await subject.close()
         }
     }
 
@@ -779,6 +796,54 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         try await verify(subject, "multi-folder.cab")
         XCTAssertEqual(subject.openCount, 1)
         await subject.close()
+    }
+
+    /// RAR は、どの世代でも、solid group の項目だけを残した reader で続けて読み、solid でなければ読み取りのたびに開く。
+    func testRARReadsReuseAReaderOnlyInsideASolidGroup() async throws {
+        let cases: [(path: String, isSolid: Bool)] = [
+            ("rar13/normal.rar", false), ("rar13/solid.rar", true), ("rar15/normal.rar", false), ("rar15/solid.rar", true),
+            ("rar20/audio.rar", false), ("rar20/solid.rar", true), ("rar4/libarchive_links.rar", false), ("rar4/r0-ppmd-solid.rar", true),
+            ("rar5/file-copy.rar", false), ("rar5/file-copy-solid.rar", true)
+        ]
+        for (path, isSolid) in cases {
+            let directory = try ArchiveTestDirectory()
+            let archive = directory.url.appendingPathComponent(URL(fileURLWithPath: path).lastPathComponent)
+            try Self.fixture(path).write(to: archive)
+            let subject = try Subject(archive, in: directory), payloads = await subject.payloads(), entries = await subject.session.entries()
+            XCTAssertEqual(Set(entries.filter { $0.kind == .file }.map { $0.solidGroup >= 0 }), [isSolid], path)
+            for payload in payloads + payloads.reversed() {
+                let outcome = await subject.materialized(payload), reference = try await subject.fresh(payload)
+                XCTAssertEqual(outcome, reference, "\(path): \(payload.path)")
+            }
+            XCTAssertEqual(subject.openCount, isSolid ? 1 : 2 * payloads.count, path)
+            let idle = await subject.materializer.idleReaderCount
+            XCTAssertEqual(idle, isSolid ? 1 : 0, path)
+            await subject.close()
+        }
+    }
+
+    /// solid group の外の項目を読む間も、残してある reader は使わず、手放しもしない。その後の group の項目は、その reader で読む。
+    func testRARReadsOutsideASolidGroupLeaveTheRetainedReader() async throws {
+        let items = (0..<5).map { (name: "item\($0).bin", data: Self.data($0 + 7, count: 100_000 + $0)) }
+        for (name, tool, version) in [("rar5.rar", Self.rar, "-ma5"), ("rar4.rar", Self.rar6, "-ma4")] {
+            let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name)
+            // 二つずつ group にするので、最後の一つはどの group にも入らない。
+            try Self.write(items, with: tool, ["a", "-idq", version, "-s2", "-ds", archive.path] + items.map(\.name), in: directory)
+            for limit in [1, 2] {
+                let subject = try Subject(archive, in: directory, maximumIdleReaders: limit), entries = await subject.session.entries()
+                XCTAssertEqual(entries.map(\.solidGroup), [0, 0, 2, 2, -1], name)
+                for (index, opens, idle) in [(4, 1, 0), (0, 2, 1), (4, 3, 1), (1, 3, 1), (4, 4, 1), (3, 4, 1), (4, 5, 1), (0, 5, 1)] {
+                    let outcome = await subject.materialized(try await subject.payload(items[index].name))
+                    XCTAssertEqual(outcome, .bytes(items[index].data), "\(name): \(index)")
+                    XCTAssertEqual(subject.openCount, opens, "\(name): \(index)")
+                    let retained = await subject.materializer.idleReaderCount
+                    XCTAssertEqual(retained, idle, "\(name): \(index)")
+                }
+                // group の項目は、すべて 2 番目に開いた reader で読んだ。
+                XCTAssertEqual(subject.serials, [2, 2, 2, 2], name)
+                await subject.close()
+            }
+        }
     }
 
     /// StuffIt X の reader は、途中まで読んだ solid group の復号の状態をすべて持ち続ける。一つの reader には一つの group だけを読ませる。
