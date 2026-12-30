@@ -165,8 +165,9 @@ fd 系（`RecoverableWorkIndex`・`ArchiveVolumeMetadataStore`）は `VolumePubl
 `KaitoFinderTests/` も同じ考えで分ける。機能ごとの `App`・`Extraction`・`Editing`・`Updaters`・`DeferredSave`・`Split`・
 `Password`・`UI` に test class を置き、file 名と class 名を一致させる。環境変数で有効にする計測と書き出しの harness は
 `Probes/`、複数の test が使う fixture・oracle・gate・待機・外部ツールの path(`ExternalTool`)・環境変数の一覧
-(`TestEnvironment`)は `Support/` に置く。待機は `Support/Waiting.swift` の `waitUntil`（起きることを待つ）・`assertStays`（起きないことを
-待ちの間ずっと確かめる）・`waitUntilStable`（値が動かなくなるまで待つ）を、固定時間の sleep や手書きのループの代わりに使う。
+(`TestEnvironment`)は `Support/` に置く。一覧にない計測用の変数もあり、[UI の回帰テスト](ui-integration-testing.md#テストで確かめる範囲)に挙げる。
+待機は `Support/Waiting.swift` の `waitUntil`（起きることを待つ）・`assertStays`（起きないことを待ちの間ずっと確かめる）・
+`waitUntilStable`（値が動かなくなるまで待つ）を、固定時間の sleep や手書きのループの代わりに使う。
 Tools/verify_*.py はクラス名とテスト名で選ぶ。
 
 ## 3. KaitoKit への変更(追加のみ、3 点)
@@ -402,7 +403,7 @@ stamp の利用可否は journal に保存せず、回復には使わない。
 全文 hash の証明（S4、S10、旧巻を削除する直前）は、保存先が hazard のない APFS で、載せている装置がすべて solid state だと
 名乗るときだけ、巻を並べて計算する（`hashesConcurrently`、`DispatchQueue.concurrentPerform`）。一つの保存で同じ巻を三度読み、
 一つずつでは SHA-256 の計算が一 core の速さで頭打ちになるためである。回転する disk では、並べた読み取りが順に読むより遅くなりうる。
-装置の種類は `VolumePublishDirectory.isSolidState` が IORegistry の親をすべてたどって調べ、disk image や USB の変換器のように
+装置の種類は `VolumePublishFS.isSolidState` が IORegistry の親をすべてたどって調べ、disk image や USB の変換器のように
 媒体の種類を答えない装置と、調べられない volume では一つずつ計算する。HFS+・FAT/exFAT・ネットワーク・file provider と、
 回復時の証明も一つずつ計算する。この判断も journal には残さない。
 並べても、証明の内容と失敗の選び方は変えない。各 worker は一巻の hash の直後にその巻の証拠の stat を採り、結果は巻の番号順に反映する。

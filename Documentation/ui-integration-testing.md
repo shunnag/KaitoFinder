@@ -139,9 +139,13 @@ Quick Look は標準 ZIP に加え、XZ・旧 Zstandard とその暗号化 fixtu
 
 テストは機能ごとのフォルダ(`KaitoFinderTests/` の `App`・`Extraction`・`Editing`・`Updaters`・`DeferredSave`・`Split`・
 `Password`・`UI`)に置く。Tools/verify_*.py はクラス名とテスト名で選ぶので、フォルダの場所には依らない。環境変数で有効に
-する計測・書き出しの harness は `Probes/`、共有の helper は `Support/` に置き、テストが読む環境変数は
-`Support/TestEnvironment.swift` に一覧する。AppDelegate が組み立てる実際のメニューの文言と結び付けは `MenuWordingTests`
-が確かめる。
+する計測・書き出しの harness は `Probes/`、共有の helper は `Support/` に置く。AppDelegate が組み立てる実際のメニューの文言と
+結び付けは `MenuWordingTests` が確かめる。
+
+テストが読む環境変数は `Support/TestEnvironment.swift` に一覧する。ただし、次の計測用の変数は一覧になく、意味は読むファイルの
+コメント（多くは probe のファイルの先頭）に書いてある。どれも `KAITOFINDER_PROBE_` で始まる。
+`PROMISE_*`・`MATERIALIZE_*`・`SPLIT_PUBLISH_*`・`CHROME_*`・`READ_*`・`EXTRACT_*`・`IMPORT_FILES`・`STAGING_FILES`・
+`TREE_ENTRIES`・`ENCRYPTED_ENTRIES`・`ITERATIONS`・`DISK`。
 
 テストバンドルの principal class `TestProcessSetup`(`Support/TestProcessSetup.swift`)が、全テストの前に次を行う。
 
