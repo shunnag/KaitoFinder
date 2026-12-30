@@ -120,7 +120,7 @@ nonisolated final class KeyDerivationScopeTests: XCTestCase {
             try bytes.subdata(in: offset..<min(offset + 512, bytes.count))
                 .write(to: parent.appendingPathComponent(String(format: "archive.7z.%03d", index + 1)))
         }
-        let session = try ArchiveSession(url: parent.appendingPathComponent("archive.7z.001"), password: "secret", allowsSplitSave: true)
+        let session = try ArchiveSession(url: parent.appendingPathComponent("archive.7z.001"), password: "secret", splitEditing: .onSave)
         XCTAssertNotNil(session.volumeLayout)
         let before = try await extract(session, in: directory)
         XCTAssertEqual(before, Self.contents)
