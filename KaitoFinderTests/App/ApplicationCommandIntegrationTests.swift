@@ -322,7 +322,7 @@ nonisolated final class ApplicationCommandIntegrationTests: XCTestCase {
         XCTAssertTrue(controller.validateToolbarItem(create))
         XCTAssertTrue(create.isEnabled)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(create.action), to: create.target, from: create))
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(controller.outlineView.numberOfRows, 3)
         controller.outlineView.cancelRenaming()
         XCTAssertTrue(window.makeFirstResponder(controller.outlineView))

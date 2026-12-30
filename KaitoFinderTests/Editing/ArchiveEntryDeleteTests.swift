@@ -27,7 +27,7 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
         XCTAssertTrue(controller.outlineView.handleEntryKey("\u{7f}", modifiers: .command))
         XCTAssertNil(controller.deletionConfirmation)
         XCTAssertNotNil(controller.editProgressSheet)
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         await task.value
         XCTAssertEqual(try names(fixture), ["b.txt"])
         XCTAssertEqual(document.generation, 1)
@@ -45,7 +45,7 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
         XCTAssertTrue(try controller.displayedNode("virtual").isVirtual)
         try controller.select(paths: ["virtual", "virtual/a.txt"])
         controller.deleteEntries(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try names(fixture), ["virtualish/keep.txt"])
         XCTAssertFalse(controller.displayedPaths.contains("virtual"))
         XCTAssertEqual(document.archiveUndoStack.slots.count, 1)
@@ -57,7 +57,7 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
         XCTAssertFalse(try controller.displayedNode("real").isVirtual)
         try controller.select(paths: ["real"])
         controller.deleteEntries(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try names(fixture), ["keep.txt"])
         XCTAssertEqual(controller.displayedPaths, ["keep.txt"])
     }
@@ -76,10 +76,10 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
         controller.deleteEntries(nil)
 
         XCTAssertNotNil(controller.deletionConfirmation)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertNil(window.attachedSheet)
         // 退行時に始まった削除も完了させ、原本の変更を検出する。
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try ScenarioFixture.digest(fixture.archive), before)
         XCTAssertEqual(document.generation, 0)
         XCTAssertTrue(stack.slots.isEmpty)
@@ -100,7 +100,7 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
 
         XCTAssertNil(controller.deletionConfirmation)
         XCTAssertNil(window.attachedSheet)
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         await task.value
         XCTAssertTrue(try ScenarioFixture.contents(fixture.archive).isEmpty)
         XCTAssertEqual(document.generation, 1)
@@ -117,19 +117,19 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
         try controller.select(paths: ["a.txt", "c.txt"])
         controller.deleteEntries(nil)
         let declined = try XCTUnwrap(controller.deletionConfirmation)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
         controller.deleteEntries(nil)
         XCTAssertTrue(controller.deletionConfirmation === declined)
         controller.window?.endSheet(declined.window, returnCode: .alertSecondButtonReturn)
         try await waitUntil { controller.deletionConfirmation == nil }
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
         controller.deleteEntries(nil)
         let accepted = try XCTUnwrap(controller.deletionConfirmation)
         controller.window?.endSheet(accepted.window, returnCode: .alertFirstButtonReturn)
         try await waitUntil { controller.deletionConfirmation == nil }
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try names(fixture), ["b.txt"])
         XCTAssertEqual(document.generation, 1)
         XCTAssertTrue(stack.slots.isEmpty)
@@ -140,7 +140,7 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
         let fixture = try ScenarioFixture.withEntries(), (_, controller) = try await interface(fixture)
         try controller.select(paths: ["b.txt"])
         controller.deleteEntries(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(controller.selectedNodes.map(\.path), ["c.txt"])
     }
 
@@ -149,7 +149,7 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
         let (_, controller) = try await interface(fixture)
         try controller.select(paths: ["folder/child.txt"])
         controller.deleteEntries(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try names(fixture), ["folder/"])
         XCTAssertEqual(controller.selectedNodes.map(\.path), ["folder"])
     }
@@ -160,7 +160,7 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
         try controller.select(paths: ["b.txt"])
         let oldNode = try controller.displayedNode("b.txt")
         controller.deleteEntries(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         let after = try Data(contentsOf: fixture.archive)
         XCTAssertFalse(controller.displayedPaths.contains("b.txt"))
         document.undo(nil)
@@ -179,7 +179,7 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture.archive), after)
         XCTAssertFalse(controller.displayedPaths.contains("b.txt"))
         XCTAssertEqual(document.generation, 3)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
     }
 
     @MainActor func testFilteredDeleteRemovesEntireRealAndVirtualSubtreesWithUndoRedo() async throws {
@@ -196,7 +196,7 @@ nonisolated final class ArchiveEntryDeleteTests: XCTestCase {
             try controller.select(paths: ["folder"])
             XCTAssertEqual(ArchiveEditSelection(try XCTUnwrap(controller.selectedNodes.first)).entries.count, explicit ? 5 : 3)
             controller.deleteEntries(nil)
-            await controller.extractionTask?.value
+            await controller.operationTask?.value
             XCTAssertEqual(try names(fixture), ["outside/show.txt"])
             XCTAssertEqual(controller.filterQuery, "show")
             XCTAssertEqual(document.archiveUndoStack.slots.count, 1)

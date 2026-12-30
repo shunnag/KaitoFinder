@@ -51,7 +51,7 @@ nonisolated final class ArchiveConflictUITests: XCTestCase {
         }
         preview.close()
         prompt.alert.buttons[0].performClick(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertNil(controller.failureAlert)
         XCTAssertNil(controller.conflictPrompt)
         XCTAssertEqual(try ScenarioFixture.contents(fixture.archive), ["original.txt": Data("new contents".utf8), "extra.txt": Data("added".utf8)])
@@ -78,7 +78,7 @@ nonisolated final class ArchiveConflictUITests: XCTestCase {
         XCTAssertEqual(second.applyToRemaining.state, .off)
         second.applyToRemaining.performClick(nil)
         second.alert.buttons[1].performClick(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertNil(controller.failureAlert)
         XCTAssertNil(controller.conflictPrompt)
         XCTAssertEqual(document.generation, 1)
@@ -92,12 +92,12 @@ nonisolated final class ArchiveConflictUITests: XCTestCase {
             controller.showWindow(nil)
             try drop([source], into: controller)
             try await scenarioWait { controller.conflictPrompt != nil }
-            let task = try XCTUnwrap(controller.extractionTask)
+            let task = try XCTUnwrap(controller.operationTask)
             if closeWindow { document.close() }
             else { controller.conflictPrompt?.alert.buttons[2].performClick(nil) }
             await task.value
             XCTAssertNil(controller.conflictPrompt)
-            XCTAssertNil(controller.extractionTask)
+            XCTAssertNil(controller.operationTask)
             XCTAssertNil(controller.failureAlert)
             XCTAssertEqual(try ScenarioFixture.digest(fixture.archive), before)
             XCTAssertFalse(document.undoManager?.canUndo == true)

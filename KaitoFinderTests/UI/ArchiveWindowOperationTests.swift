@@ -12,7 +12,7 @@ import XCTest
 @MainActor private final class OperationRecorder {
     /// controller が公開している、操作の状態を表す印。
     nonisolated enum Flag: String, Hashable, Comparable, CustomStringConvertible {
-        /// extractionTask がある。
+        /// operationTask がある。
         case task
         /// operationInFlight が真で、ほかの操作を始められない。
         case busy
@@ -120,7 +120,7 @@ import XCTest
 
     var state: Set<Flag> {
         var state: Set<Flag> = []
-        if controller.extractionTask != nil { state.insert(.task) }
+        if controller.operationTask != nil { state.insert(.task) }
         if controller.operationInFlight { state.insert(.busy) }
         if controller.editProgressSheet != nil { state.insert(.editSheet) }
         if controller.extractionSheet != nil { state.insert(.extractionSheet) }
@@ -248,7 +248,7 @@ nonisolated final class ArchiveWindowOperationTests: XCTestCase {
             recorder.removeAll()
 
             // 始めた関数が戻った時点で、進捗シートも Task も用意できている。
-            let task = try XCTUnwrap(controller.extractionTask, label), sheet = try XCTUnwrap(controller.editProgressSheet, label)
+            let task = try XCTUnwrap(controller.operationTask, label), sheet = try XCTUnwrap(controller.editProgressSheet, label)
             recorder.watch(sheet)
             XCTAssertEqual(recorder.state, Self.editing, label)
             XCTAssertTrue(ExtractionProgressSheet.hasPendingSheet(on: controller.window), label)
@@ -314,7 +314,7 @@ nonisolated final class ArchiveWindowOperationTests: XCTestCase {
                 try start(edit, in: controller, adding: added)
             }
             recorder.removeAll()
-            let task = try XCTUnwrap(controller.extractionTask, label), sheet = try XCTUnwrap(controller.editProgressSheet, label)
+            let task = try XCTUnwrap(controller.operationTask, label), sheet = try XCTUnwrap(controller.editProgressSheet, label)
             recorder.watch(sheet)
             try await scenarioWait { controller.conflictPrompt != nil }
             let prompt = try XCTUnwrap(controller.conflictPrompt)
@@ -342,7 +342,7 @@ nonisolated final class ArchiveWindowOperationTests: XCTestCase {
     /// 設定のシートが出るまで進め、そこまでの状態を確かめる。
     @MainActor private func startSettingPassword(_ controller: ArchiveWindowController, _ recorder: OperationRecorder) async throws
         -> (Task<Void, Never>, ArchivePasswordEditor) {
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         // パスワードを入力し終えるまで、進捗シートは出さない。
         XCTAssertEqual(recorder.state, [.task, .busy])
         try await scenarioWait { controller.passwordEditor?.alert.window.sheetParent != nil }
@@ -445,7 +445,7 @@ nonisolated final class ArchiveWindowOperationTests: XCTestCase {
         let items = ArchiveEntryPayload.payloads(for: [try controller.displayedNode(path)], session: session, generation: session.generation)
         controller.startExtraction(items, session: session, destination: destination, showProgress: showProgress,
                                    entryCount: 1, didWrite: didWrite)
-        return try XCTUnwrap(controller.extractionTask)
+        return try XCTUnwrap(controller.operationTask)
     }
 
     @MainActor func testExtractionClosesItsOwnSheetAndTracksOnlyItsFailureAlert() async throws {
@@ -515,7 +515,7 @@ nonisolated final class ArchiveWindowOperationTests: XCTestCase {
             case .failure: throw Self.failure
             case .cancellation: throw CancellationError()
             case .failureAfterCancellation:
-                controller.extractionTask?.cancel()
+                controller.operationTask?.cancel()
                 throw Self.failure
             }
         }
@@ -546,7 +546,7 @@ nonisolated final class ArchiveWindowOperationTests: XCTestCase {
         for choice in Choice.allCases {
             let label = "\(choice)", gate = AsyncGate()
             let (fixture, document, controller, recorder) = try await startSavingAs(store: store, gate: gate)
-            let task = try XCTUnwrap(controller.extractionTask), source = document.fileURL
+            let task = try XCTUnwrap(controller.operationTask), source = document.fileURL
             try await scenarioWait { controller.creationController != nil }
             let destination = fixture.root.appendingPathComponent("saved.zip")
             answer(try XCTUnwrap(controller.creationController), with: choice, destination: destination, controller: controller,
@@ -569,7 +569,7 @@ nonisolated final class ArchiveWindowOperationTests: XCTestCase {
         for waits in [false, true] {
             let gate = AsyncGate()
             let (fixture, document, controller, recorder) = try await startSavingAs(store: store, gate: gate)
-            let task = try XCTUnwrap(controller.extractionTask), source = document.fileURL
+            let task = try XCTUnwrap(controller.operationTask), source = document.fileURL
             if waits { try await scenarioWait { controller.creationController != nil } }
             controller.cancelExtraction()
             await gate.release()
@@ -596,7 +596,7 @@ nonisolated final class ArchiveWindowOperationTests: XCTestCase {
             try await scenarioWait { confirmation.window.sheetParent != nil }
             confirmation.buttons[0].performClick(nil)
             // 確認のボタンから同期的に始まり、進捗シートは作成側が出す。
-            let task = try XCTUnwrap(controller.extractionTask, label)
+            let task = try XCTUnwrap(controller.operationTask, label)
             XCTAssertEqual(recorder.state, converting, label)
             answer(try XCTUnwrap(controller.creationController), with: choice, destination: destination, controller: controller,
                    recorder: recorder, state: converting)

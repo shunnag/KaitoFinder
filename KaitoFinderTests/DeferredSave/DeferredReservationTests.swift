@@ -212,7 +212,7 @@ nonisolated final class DeferredReservationTests: XCTestCase {
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.string = "renamed.txt"
         XCTAssertTrue(view.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(validation.validationCount, 1)
         XCTAssertEqual(document.pendingChanges.renames.values.sorted(), ["renamed.txt"])
         let session = ArchiveRenameValidation(selection: ArchiveEditSelection(try await fixture.node("b.txt")),

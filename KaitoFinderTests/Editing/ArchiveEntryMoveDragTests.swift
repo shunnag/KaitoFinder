@@ -23,7 +23,7 @@ nonisolated final class ArchiveEntryMoveDragTests: XCTestCase {
         let (_, info) = moveDrag(controller.selectedNodes, in: controller)
         let target = try controller.displayedNode("destination")
         XCTAssertTrue(controller.outlineView(view, acceptDrop: info, item: target, childIndex: NSOutlineViewDropOnItemIndex))
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         await task.value
         XCTAssertEqual(document.generation, 1)
         XCTAssertEqual(controller.filterQuery, "show")
@@ -163,7 +163,7 @@ nonisolated final class ArchiveEntryMoveDragTests: XCTestCase {
             XCTAssertEqual(controller.outlineView(view, validateDrop: info, proposedItem: nil, proposedChildIndex: 0), [])
             XCTAssertNil(view.proposedIndex)
             XCTAssertFalse(controller.outlineView(view, acceptDrop: info, item: view.hovered, childIndex: NSOutlineViewDropOnItemIndex))
-            XCTAssertNil(controller.extractionTask)
+            XCTAssertNil(controller.operationTask)
         }
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
         let readOnly = try ScenarioFixture.withEntries(["a/x.txt"], readOnly: true), (_, readOnlyController) = try await interface(readOnly)
@@ -176,7 +176,7 @@ nonisolated final class ArchiveEntryMoveDragTests: XCTestCase {
             XCTAssertEqual(readOnlyController.outlineView(view, validateDrop: info, proposedItem: nil, proposedChildIndex: 0), [])
             XCTAssertFalse(readOnlyController.outlineView(view, acceptDrop: info, item: nil, childIndex: NSOutlineViewDropOnItemIndex))
             XCTAssertNil(readOnlyController.conversionConfirmation)
-            XCTAssertNil(readOnlyController.extractionTask)
+            XCTAssertNil(readOnlyController.operationTask)
         }
         XCTAssertEqual(try ArchiveOracle.digest(readOnly.archive), readOnlyBefore)
     }
@@ -193,7 +193,7 @@ nonisolated final class ArchiveEntryMoveDragTests: XCTestCase {
         XCTAssertTrue(controller.outlineView(controller.outlineView, acceptDrop: info, item: target, childIndex: NSOutlineViewDropOnItemIndex))
         XCTAssertEqual(info.pasteboardReads, 0)
         XCTAssertEqual(controller.editProgressSheet?.window?.title, String(localized: "項目を移動中…"))
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         controller.outlineView(controller.outlineView, draggingSession: session, endedAt: .zero, operation: .move)
         XCTAssertTrue(controller.draggedNodes.isEmpty)
         await task.value
@@ -218,7 +218,7 @@ nonisolated final class ArchiveEntryMoveDragTests: XCTestCase {
         let source = try controller.displayedNode("a"), target = try controller.displayedNode("b")
         let (_, info) = moveDrag([source], in: controller)
         XCTAssertTrue(controller.outlineView(controller.outlineView, acceptDrop: info, item: target, childIndex: NSOutlineViewDropOnItemIndex))
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try names(fixture), ["b/", "b/a/", "b/a/deep/", "b/a/deep/x.txt", "b/a/y.txt"])
         XCTAssertEqual(controller.selectedNodes.map(\.path), ["b/a"])
         XCTAssertTrue(controller.outlineView.isItemExpanded(try controller.displayedNode("b/a")))
@@ -232,7 +232,7 @@ nonisolated final class ArchiveEntryMoveDragTests: XCTestCase {
         let source = try controller.displayedNode("old/x.txt"), target = try controller.displayedNode("b")
         let (_, info) = moveDrag([source], in: controller)
         XCTAssertTrue(controller.outlineView(controller.outlineView, acceptDrop: info, item: target, childIndex: NSOutlineViewDropOnItemIndex))
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(controller.filterQuery, "")
         XCTAssertEqual(controller.selectedNodes.map(\.path), ["b/x.txt"])
         XCTAssertEqual(try names(fixture), ["b/x.txt", "b/old-reference.txt"])
@@ -248,7 +248,7 @@ nonisolated final class ArchiveEntryMoveDragTests: XCTestCase {
         let prompt = try XCTUnwrap(controller.conflictPrompt)
         XCTAssertEqual(prompt.conflict.path, "b/x.txt")
         prompt.alert.buttons[2].performClick(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
         XCTAssertEqual(document.generation, 0)
         XCTAssertTrue(document.archiveUndoStack.slots.isEmpty)
@@ -268,7 +268,7 @@ nonisolated final class ArchiveEntryMoveDragTests: XCTestCase {
             try await scenarioWait { controller.conflictPrompt != nil }
             let prompt = try XCTUnwrap(controller.conflictPrompt)
             prompt.alert.buttons[replace ? 0 : 1].performClick(nil)
-            await controller.extractionTask?.value
+            await controller.operationTask?.value
             XCTAssertNil(controller.failureAlert)
             XCTAssertEqual(try names(fixture), replace ? ["b/x.txt", "b/y.txt"] : ["a/x.txt", "b/x.txt", "b/y.txt"])
             XCTAssertEqual(Set(controller.selectedNodes.map(\.path)), replace ? ["b/x.txt", "b/y.txt"] : ["a/x.txt", "b/y.txt"])
@@ -291,7 +291,7 @@ nonisolated final class ArchiveEntryMoveDragTests: XCTestCase {
         try controller.select(paths: ["a/x.txt"])
         let (_, info) = moveDrag(controller.selectedNodes, in: controller), target = try controller.displayedNode("b")
         XCTAssertTrue(controller.outlineView(controller.outlineView, acceptDrop: info, item: target, childIndex: NSOutlineViewDropOnItemIndex))
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         defer { gate.release() }
         try await waitUntil { gate.isEntered }
         for action in [#selector(ArchiveWindowController.newFolder(_:)), #selector(ArchiveWindowController.deleteEntries(_:)),

@@ -148,7 +148,7 @@ nonisolated final class ApplicationTerminationTests: XCTestCase {
         let payloads = ArchiveEntryPayload.payloads(for: tree.children, archiveURL: fixture.archive, generation: document.generation)
         controller.startExtraction(payloads, session: session, destination: out, showProgress: false, entryCount: 1,
                                    didWrite: { _ in gate.pauseOnce() })
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         addTeardownBlock { @MainActor in
             gate.release()
             controller.cancelExtraction()

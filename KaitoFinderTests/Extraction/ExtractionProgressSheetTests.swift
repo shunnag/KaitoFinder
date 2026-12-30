@@ -16,7 +16,7 @@ nonisolated final class ExtractionProgressSheetTests: XCTestCase {
         controller.display(EntryNode.tree(from: try await document.projectedEntries()), session: session)
         controller.newFolder(nil)
         let sheet = try XCTUnwrap(controller.editProgressSheet), panel = try XCTUnwrap(sheet.window)
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         XCTAssertNil(controller.window?.attachedSheet)
         XCTAssertTrue(ExtractionProgressSheet.hasPendingSheet(on: controller.window))
         XCTAssertTrue(controller.operationInFlight)

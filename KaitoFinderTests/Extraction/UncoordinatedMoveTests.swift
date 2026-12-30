@@ -99,7 +99,7 @@ nonisolated final class UncoordinatedMoveTests: XCTestCase {
             let destination = directory.url.appendingPathComponent("out", isDirectory: true)
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
             controller.startExtraction(items, session: session, destination: destination, showProgress: false, entryCount: 2)
-            try await waitUntil("展開が完了すること") { controller.extractionTask == nil }
+            try await waitUntil("展開が完了すること") { controller.operationTask == nil }
             XCTAssertNil(controller.failureAlert)
             XCTAssertEqual(try String(contentsOf: destination.appendingPathComponent("a.txt"), encoding: .utf8), "first")
             XCTAssertEqual(try String(contentsOf: destination.appendingPathComponent("b.txt"), encoding: .utf8), "first2")

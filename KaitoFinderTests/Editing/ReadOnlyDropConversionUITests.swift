@@ -108,8 +108,8 @@ nonisolated final class ReadOnlyDropConversionUITests: XCTestCase {
         addTeardownBlock { @MainActor in
             // 取消しの完了まで捕捉を維持し、publish 直後に失敗した場合の遅い open も回収する。
             defer { closeCreatedDocuments(); errors.restore() }
-            await target.extractionTask?.value
-            await source.extractionTask?.value
+            await target.operationTask?.value
+            await source.operationTask?.value
             if FileManager.default.fileExists(atPath: destination.path), createdDocuments.isEmpty, errors.errors.isEmpty {
                 try await self.scenarioWait {
                     NSDocumentController.shared.documents.contains { $0.fileURL == destination } || !errors.errors.isEmpty
@@ -159,7 +159,7 @@ nonisolated final class ReadOnlyDropConversionUITests: XCTestCase {
             return destination
         }
         alert.window.orderOut(nil)
-        try await scenarioWait { target.extractionTask == nil }
+        try await scenarioWait { target.operationTask == nil }
         XCTAssertEqual(errors.formatChoiceCount, 1)
         XCTAssertTrue(errors.errorsBeforeFormatChoice.isEmpty, "形式選択前のエラー: \(errors.errorsBeforeFormatChoice)")
         XCTAssertNil(target.creationController)
