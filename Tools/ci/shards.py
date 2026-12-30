@@ -49,7 +49,6 @@ X27_S1 = (
     "ArchiveNewFolderEditTests",
     "ArchivePasswordEditingTests",
     "ArchivePasswordTests",
-    "ArchivePasswordUITests",
     "ArchivePreferencesTests",
     "ArchivePreferencesUITests",
     "ArchivePreviewSidebarTests",
@@ -62,6 +61,7 @@ X27_S1 = (
     "AsyncSearchFilterTests",
     "BatchImportExportProbeTests",
     "BatchImportTests",
+    "ByteProgressIntegrationTests",
     "CompressedTarDeferredSaveTests",
     "CompressedTarNonAPFSTests",
     "CompressionThreadPreferenceTests",
@@ -79,6 +79,7 @@ X27_S1 = (
     "ImmediateSplitSaveTests",
     "LHAUpdateNonAPFSTests",
     "LargeArchiveTests",
+    "MaterializerReaderPoolTests",
     "MenuWordingTests",
     "ParallelExtractionTests",
     "PendingWorkRegistryTests",
@@ -97,7 +98,6 @@ X27_S1 = (
     "SplitSaveDocumentUITests",
     "SplitSaveRecoveryUITests",
     "TarBackslashExtractionTests",
-    "VerificationRecordTests",
     "VolumeSetPublisherTests",
     "WordingAcceptanceTests",
 )
@@ -122,7 +122,6 @@ M26_S1 = (
     "ArchiveSaveAsTests",
     "ArchiveSplitVolumeTests",
     "ArchiveUndoStackTests",
-    "ArchiveWriteProgressTests",
     "AutosaveIsolationTests",
     "ByteProgressIntegrationTests",
     "CompressedTarVerificationFailureTests",
@@ -136,6 +135,7 @@ M26_S1 = (
     "ExtractionProgressSheetTests",
     "LHAUpdateEditTests",
     "LHAUpdateFallbackTests",
+    "MaterializerReaderPoolTests",
     "NameIndexEquivalenceTests",
     "ScenarioConcurrencyTests",
     "ScenarioDiskTests",
@@ -149,9 +149,9 @@ M26_S1 = (
     "SoftwareUpdateTests",
     "SplitCancellationFollowupTests",
     "SplitSaveDocumentUITests",
-    "TarUpdateProjectionTests",
     "UISnapshotTests",
     "VolumePublishMountProbeTests",
+    "VolumeSetPublisherTests",
 )
 
 M26_S2 = (
@@ -175,8 +175,8 @@ M26_S2 = (
     "ArchiveSingleCopyEditTests",
     "ArchiveViewOptionsTests",
     "ArchiveWindowCascadeTests",
+    "ArchiveWindowOperationTests",
     "AsyncSearchFilterTests",
-    "BatchImportExportProbeTests",
     "BatchImportTests",
     "CompressedTarDeferredSaveTests",
     "CompressionThreadPreferenceTests",
@@ -214,7 +214,7 @@ PLATFORM_SKIPS = {
 SHARD_TIME_RATIO = 1.5
 EVERY_SHARD = ("ZZProcessHealthTests",)  # 各 shard の最後に実行し、その process の後始末を検査する。
 
-# CI の 2026-10-14 の class 中央値で、PR の代表範囲と毎晩の全件の両方を均等にする。
+# CI での class ごとの所要時間（shard report の durations）で、PR の代表範囲と毎晩の全件の両方を均等にする。
 # 最後は補集合にし、新規・改名 class も必ず実行する。ZZProcessHealthTests は全 shard に加える。
 SHARDS = {"xcode-27": (X27_S1,), "macos-26": (M26_S1, M26_S2)}
 
