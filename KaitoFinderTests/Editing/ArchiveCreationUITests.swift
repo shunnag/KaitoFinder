@@ -564,8 +564,12 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
             throw XCTSkip("Run Tools/verify_ui_integration.py for native Save confirmation")
         }
         let request = URL(fileURLWithPath: path), completed = request.deletingPathExtension().appendingPathExtension("done")
+        let part = TestEnvironment.value(.nativeSavePart)?.split(separator: "/").compactMap { Int($0) } ?? [0, 1]
+        guard part.count == 2, part[1] > 0 else { return XCTFail("Invalid part of the format pairs: \(part)") }
+        let initials = ArchivePreferences.formats.enumerated().filter { $0.offset % part[1] == part[0] }.map(\.element)
+        XCTAssertFalse(initials.isEmpty, "This part has no formats to check")
         // 拡張子全体を置き換えたあとに実際に見える名前と確定した URL を、ネイティブの上書き確認も含めて確かめる。
-        for initial in ArchivePreferences.formats {
+        for initial in initials {
             for target in ArchivePreferences.formats where target != initial {
                 let outputExtension = ArchiveCreationPlan.filenameExtension(for: target)
                 let enteredStem = initial == .sevenZip && target == .lha ? "写真.2026🗃️" : "edited.report"
