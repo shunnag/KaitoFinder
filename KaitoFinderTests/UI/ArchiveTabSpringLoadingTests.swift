@@ -113,7 +113,7 @@ nonisolated final class ArchiveTabSpringLoadingTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         try postNativeMouseEvent(.leftMouseUp, at: point, in: windows[1])
         try await scenarioWait { !view.isDragging && documents[1].generation > 0 }
-        await controllers[1].extractionTask?.value
+        await controllers[1].operationTask?.value
         var expected = try ScenarioFixture.contents(fixtures[0].archive)
         for (index, url) in urls.enumerated() { expected[url.lastPathComponent] = Data("new \(index)".utf8) }
         XCTAssertEqual(try ScenarioFixture.contents(fixtures[1].archive), expected)
@@ -168,7 +168,7 @@ nonisolated final class ArchiveTabSpringLoadingTests: XCTestCase {
         try await scenarioWait { windows[0].tabGroup?.selectedWindow === windows[2] }
         cancel(windows[2])
         try await scenarioWait { !view.isDragging }
-        XCTAssertTrue(controllers.allSatisfy { $0.extractionTask == nil })
+        XCTAssertTrue(controllers.allSatisfy { $0.operationTask == nil })
     }
 
     @MainActor func testNativeMouseClickStillSelectsTabsAfterSplittingAndMerging() async throws {

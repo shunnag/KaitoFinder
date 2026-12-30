@@ -57,10 +57,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     var draggedNodes: [EntryNode] = []
     /// 一度に一つだけ動かす操作。
     private lazy var operation = ArchiveWindowOperation(bundle: bundle) { [weak self] in self?.reportFailure($0, $1) }
-    var extractionTask: Task<Void, Never>? { operation.task }
+    var operationTask: Task<Void, Never>? { operation.task }
     // 展開先の選択を差し替え、解決済みの対象をパネルなしで検証できるようにする。
     var extractionDestinationHandler: (([EntryNode]) -> Void)?
-    private var extractionProgress: Progress? {
+    private var operationProgress: Progress? {
         get { operation.progress }
         set { operation.progress = newValue }
     }
@@ -1114,10 +1114,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     /// 終了時に残骸を作り得る仕事だけ。パスワード入力や確認シートは含めない。
-    var hasWorkInFlight: Bool { extractionTask != nil || creationController != nil }
+    var hasWorkInFlight: Bool { operationTask != nil || creationController != nil }
 
     var operationInFlight: Bool {
-        extractionTask != nil || creationController != nil || passwordEditor != nil || deletionConfirmation != nil || conversionConfirmation != nil || passwordPrompt != nil || unlockTask != nil
+        operationTask != nil || creationController != nil || passwordEditor != nil || deletionConfirmation != nil || conversionConfirmation != nil || passwordPrompt != nil || unlockTask != nil
             || materializationSheet != nil
             || (document?.undoManager as? ArchiveUndoManager)?.isSuspended == true
     }
@@ -1637,8 +1637,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         closePreview()
         materialization?.cancel()
         creationController = creator
-        extractionProgress = progress
-        defer { creationController = nil; extractionProgress = nil }
+        operationProgress = progress
+        defer { creationController = nil; operationProgress = nil }
         if document.saveBehavior == .onSave {
             try await document.savePendingAs(using: creator, on: window, progress: progress)
             return
@@ -1729,7 +1729,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     @objc func copy(_ sender: Any?) {
         guard !operationInFlight else { return }
-        guard let session = archiveSession, extractionTask == nil, !selectedNodes.isEmpty,
+        guard let session = archiveSession, operationTask == nil, !selectedNodes.isEmpty,
               canReadEntries else { return }
         let nodes = selectedNodes
         let items = payloads(for: nodes, session: session)
@@ -1763,7 +1763,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     func startExtraction(_ items: [ArchiveEntryPayload], session: ArchiveSession,
                                  destination: URL?, showProgress: Bool, entryCount: Int,
                                  didWrite: (@Sendable (Int) -> Void)? = nil) {
-        guard let window, extractionTask == nil else { return }
+        guard let window, operationTask == nil else { return }
         let title = ArchiveProgressOperation.expandingArchive(session.sourceURL.lastPathComponent).title(bundle: bundle)
         // シートの表示後に worker を起動する。小さい copy も UI actor で stream を読まない。
         operation.run(title: showProgress ? title : nil, detail: items.count == 1 ? items[0].path : "", on: window,
@@ -1816,9 +1816,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
         closePreview()
         materialization?.close()
-        if extractionProgress?.isCancellable != false {
-            extractionProgress?.cancel()
-            extractionTask?.cancel()
+        if operationProgress?.isCancellable != false {
+            operationProgress?.cancel()
+            operationTask?.cancel()
         }
         extractionSheet?.finish()
         creationController?.savePanel?.cancel()

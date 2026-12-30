@@ -91,7 +91,7 @@ nonisolated final class DeferredSaveUITests: XCTestCase {
         XCTAssertEqual(controller.selectedNodes.map(\.path), ["F2"])
         XCTAssertEqual(controller.selectedNodes.first?.entry?.pendingID, id)
         controller.deleteEntries(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(document.pendingChanges.createdFolders.map(\.path), ["F1/"])
         XCTAssertEqual(try Data(contentsOf: fixture.archive), fixture.original)
     }
@@ -138,7 +138,7 @@ nonisolated final class DeferredSaveUITests: XCTestCase {
         _ = try await document.createFolder(in: "", baseName: "pending", progress: Progress())
         try fixture.original.write(to: fixture.archive, options: .atomic)
         controller.newFolder(nil)
-        let task = try XCTUnwrap(controller.extractionTask), sheet = try XCTUnwrap(controller.editProgressSheet)
+        let task = try XCTUnwrap(controller.operationTask), sheet = try XCTUnwrap(controller.editProgressSheet)
         XCTAssertEqual(sheet.window?.alphaValue, 0)
         try await scenarioWait { window.attachedSheet != nil && window.attachedSheet !== sheet.window }
         let alert = try XCTUnwrap(window.attachedSheet)
@@ -282,7 +282,7 @@ nonisolated final class DeferredSaveUITests: XCTestCase {
         XCTAssertNil(controller.thumbnailProvider?.thumbnail(for: entry))
         controller.deleteEntries(nil)
         XCTAssertNil(controller.deletionConfirmation)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertTrue(document.pendingChanges.isEmpty)
         XCTAssertTrue(controller.capabilityNotice.stringValue.contains(String(localized: "未保存の変更\(0)件")))
         try await fixture.save()

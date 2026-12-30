@@ -83,7 +83,7 @@ nonisolated final class ArchiveImportSafetyTests: XCTestCase {
             // hook 自体は throw せず、add 内部の Task.checkCancellation を通す。
             XCTAssertTrue(Task.isCancelled)
         }) { controller.startImport(urls: [source], incoming: nil, folder: "") }
-        let task = try XCTUnwrap(controller.extractionTask), sheet = try XCTUnwrap(controller.editProgressSheet)
+        let task = try XCTUnwrap(controller.operationTask), sheet = try XCTUnwrap(controller.editProgressSheet)
         await task.value
         XCTAssertTrue(reachedAdd.withLock { $0 })
         XCTAssertEqual(sheet.progress.completedUnitCount, 0)

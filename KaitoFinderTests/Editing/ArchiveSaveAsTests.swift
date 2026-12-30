@@ -255,7 +255,7 @@ nonisolated final class ArchiveSaveAsTests: XCTestCase {
         controller.startImport(urls: [incoming], incoming: nil, folder: "")
         XCTAssertNil(controller.conversionConfirmation)
         XCTAssertNil(controller.creationController)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         try await waitUntil("追加できない理由のシートが出ること") { controller.window?.attachedSheet != nil }
         let sheet = try XCTUnwrap(controller.window?.attachedSheet)
         controller.window?.endSheet(sheet)

@@ -72,7 +72,7 @@ nonisolated final class DeferredOpeningTests: XCTestCase {
         XCTAssertEqual(controller.outlineView.numberOfRows, 3)
         controller.newFolder(nil)
         let sheet = try XCTUnwrap(controller.editProgressSheet), panel = try XCTUnwrap(sheet.window)
-        let edit = try XCTUnwrap(controller.extractionTask)
+        let edit = try XCTUnwrap(controller.operationTask)
         XCTAssertEqual(panel.alphaValue, 0)
         XCTAssertTrue(controller.operationInFlight)
         XCTAssertTrue(document.pendingChanges.isEmpty)

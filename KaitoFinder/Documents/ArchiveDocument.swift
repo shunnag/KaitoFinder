@@ -984,12 +984,12 @@ import Synchronization
 
     /// 文書は閉じず、状態復元を含む通常の終了処理は AppKit に任せる。
     func prepareForTermination() async {
-        let extractions = windowControllers.compactMap { ($0 as? ArchiveWindowController)?.extractionTask }
+        let extractions = windowControllers.compactMap { ($0 as? ArchiveWindowController)?.operationTask }
         cancelForTermination()
         _ = await deferredSaveTask?.result
         await mutationTask?.value
         await undoTask?.value
-        // 別名で保存・変換・パスワード変更と switchingBackingFile は extractionTask 内で完了する。
+        // 別名で保存・変換・パスワード変更と switchingBackingFile は operationTask 内で完了する。
         for extraction in extractions { await extraction.value }
         disposeUndoStack()
         await undoCleanup?.value

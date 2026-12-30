@@ -93,7 +93,7 @@ nonisolated final class ArchiveFinderInteractionTests: XCTestCase {
         try await nativeInput(XCTUnwrap(controller.window), events: [], capture: "rename-selected-name")
         editor.insertText("renamed", replacementRange: editor.selectedRange())
         editor.insertNewline(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertFalse(view.isRenaming)
         XCTAssertEqual(controller.selectedNodes.map(\.name), ["renamed.txt"])
         XCTAssertEqual(try ArchiveReader.open(url: XCTUnwrap(document.fileURL)).entries.map(\.name).sorted(),

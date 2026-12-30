@@ -271,7 +271,7 @@ nonisolated final class ArchiveFolderNavigationTests: XCTestCase {
         let field = try XCTUnwrap(controller.outlineView.renameField)
         field.stringValue = "x"
         XCTAssertTrue(controller.outlineView.commitRenaming())
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(controller.currentFolderPath, "x/b")
         XCTAssertEqual(controller.backStack, ["", "x"])
         XCTAssertNotNil(controller.folderViewStates["x"])
@@ -301,7 +301,7 @@ nonisolated final class ArchiveFolderNavigationTests: XCTestCase {
         info.draggingSourceOperationMask = .move
         XCTAssertTrue(controller.outlineView(controller.outlineView, acceptDrop: info, item: hidden, childIndex: -1))
         controller.setDraggedNodesForTesting([])
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(controller.currentFolderPath, ".hidden/a/b")
         XCTAssertEqual(controller.backStack, ["", ".hidden/a"])
         controller.setFilterQuery("")
@@ -319,7 +319,7 @@ nonisolated final class ArchiveFolderNavigationTests: XCTestCase {
         try enter("a/b", in: controller)
         try select("a/b/c.txt", in: controller)
         controller.deleteEntries(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(controller.currentFolderPath, "a/b")
         XCTAssertFalse(paths(controller).contains("a/b/c.txt"))
         fixture.document.undo(nil)
@@ -369,7 +369,7 @@ nonisolated final class ArchiveFolderNavigationTests: XCTestCase {
                 throw XCTSkip("The pasteboard service is unavailable in this test host")
             }
             controller.paste(nil)
-            await controller.extractionTask?.value
+            await controller.operationTask?.value
             let names = try await fixture.document.projectedEntries().map(\.name)
             XCTAssertTrue(names.contains("a/pasted.txt"))
             if behavior == .onSave { XCTAssertEqual(try Data(contentsOf: fixture.archive), fixture.original) }
@@ -385,7 +385,7 @@ nonisolated final class ArchiveFolderNavigationTests: XCTestCase {
                 let item = controller.outlineView.blankAreaMenu.items.first { $0.action == #selector(ArchiveWindowController.newFolder(_:)) }
                 XCTAssertNotNil(item)
                 controller.newFolder(fromBlankMenu ? item : nil)
-                await controller.extractionTask?.value
+                await controller.operationTask?.value
                 let created = try XCTUnwrap(controller.selectedNodes.first)
                 XCTAssertEqual(created.parent?.path, "a")
                 XCTAssertTrue(controller.outlineView.isRenaming)
@@ -408,14 +408,14 @@ nonisolated final class ArchiveFolderNavigationTests: XCTestCase {
         controller.addFiles(nil)
         controller.goToEnclosingFolder(nil)
         try XCTUnwrap(complete)([fixture.file("captured.txt")])
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         let captured = try await fixture.document.projectedEntries()
         XCTAssertTrue(captured.contains { $0.name == "a/captured.txt" })
         try enter("a", in: controller)
         controller.setFilterQuery("c")
         controller.addFiles(nil)
         try XCTUnwrap(complete)([fixture.file("searched.txt")])
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         let searched = try await fixture.document.projectedEntries()
         XCTAssertTrue(searched.contains { $0.name == "searched.txt" })
         XCTAssertEqual(controller.currentFolderPath, "a")
@@ -438,7 +438,7 @@ nonisolated final class ArchiveFolderNavigationTests: XCTestCase {
         try await fixture.document.reloadAfterMutation()
         let before = try ScenarioFixture.digest(fixture.archive), generation = fixture.document.generation
         try XCTUnwrap(complete)([fixture.file("refused.txt")])
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertFalse(fixture.document.hasWorkInFlight)
         XCTAssertEqual(fixture.document.generation, generation)
         XCTAssertEqual(try ScenarioFixture.digest(fixture.archive), before)

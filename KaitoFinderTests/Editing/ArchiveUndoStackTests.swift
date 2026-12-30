@@ -734,7 +734,7 @@ extension ArchiveUndoStackTests {
             XCTAssertFalse(document.canUndoNextMutation, "Only confirmed clone support permits undo")
             XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
             controller.cancelExtraction()
-            await controller.extractionTask?.value
+            await controller.operationTask?.value
             XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
         }
     }

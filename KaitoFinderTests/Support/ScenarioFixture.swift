@@ -151,7 +151,7 @@ extension XCTestCase {
                                            retaining owner: Any?) {
         addTeardownBlock { @MainActor in
             // close() は操作を取り消すだけなので、その時点の Task を先に取り出して終わりまで待つ。
-            let extraction = controller?.extractionTask, unlock = controller?.unlockTask
+            let extraction = controller?.operationTask, unlock = controller?.unlockTask
             document.close()
             await extraction?.value
             await unlock?.value

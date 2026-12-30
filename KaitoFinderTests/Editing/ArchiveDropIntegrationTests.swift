@@ -28,7 +28,7 @@ nonisolated final class ArchiveDropIntegrationTests: XCTestCase {
         info.draggingSourceOperationMask = .move
         XCTAssertEqual(controller.outlineView(view, validateDrop: info, proposedItem: nil, proposedChildIndex: -1), [])
         XCTAssertFalse(controller.outlineView(view, acceptDrop: info, item: nil, childIndex: -1))
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertEqual(try Data(contentsOf: fixture.archive), fixture.original)
     }
 
@@ -57,7 +57,7 @@ nonisolated final class ArchiveDropIntegrationTests: XCTestCase {
             defer { info.draggingPasteboard.releaseGlobally() }
             XCTAssertEqual(controller.outlineView(view, validateDrop: info, proposedItem: nil, proposedChildIndex: -1), .copy)
             XCTAssertTrue(controller.outlineView(view, acceptDrop: info, item: nil, childIndex: -1))
-            await controller.extractionTask?.value
+            await controller.operationTask?.value
             let entries = try await fixture.document.projectedEntries()
             XCTAssertTrue(entries.contains { $0.name == "a/dropped.txt" })
             XCTAssertFalse(entries.contains { $0.name == "dropped.txt" })
@@ -103,7 +103,7 @@ nonisolated final class ArchiveDropIntegrationTests: XCTestCase {
         XCTAssertTrue(controller.outlineView(view, acceptDrop: info, item: folder, childIndex: -1))
         XCTAssertTrue(controller.operationInFlight)
         XCTAssertFalse(controller.outlineView(view, acceptDrop: info, item: folder, childIndex: -1))
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         await task.value
         XCTAssertFalse(controller.operationInFlight)
         XCTAssertEqual(try ScenarioFixture.contents(fixture.archive), expected)
@@ -221,7 +221,7 @@ nonisolated final class ArchiveDropIntegrationTests: XCTestCase {
                 prompt.alert.buttons[0].performClick(nil)
             }
         }
-        await destination.extractionTask?.value
+        await destination.operationTask?.value
         XCTAssertEqual(try ScenarioFixture.digest(fixture.archive), originalSource)
         XCTAssertFalse(sourceDocument.undoManager?.canUndo == true)
         if corruptSource {
@@ -272,7 +272,7 @@ nonisolated final class ArchiveDropIntegrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: first), Data("first".utf8))
         XCTAssertEqual(try Data(contentsOf: second), Data("second".utf8))
         prompt.alert.buttons[0].performClick(nil)
-        await destination.extractionTask?.value
+        await destination.operationTask?.value
         XCTAssertNil(destination.failureAlert)
         XCTAssertEqual(document.generation, 1)
         XCTAssertEqual(try ScenarioFixture.contents(target.archive), ["original.txt": Data("original".utf8), "same.txt": Data("second".utf8)])
