@@ -598,6 +598,7 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         let cases: [(name: String, format: GyoshukuKit.ArchiveFormat, options: WriterOptions, decodesInParallel: Bool)] = [
             ("memory.tar.xz", .tarXZ, .init(prefersSpeed: true), true), ("memory.tar.bz2", .tarBzip2, .init(), true),
             ("memory.tar.zst", .tarZstd, .init(), true), ("memory.tar.lz4", .tarLZ4, .init(), true),
+            ("memory.tar.lz", .tarLzip, .init(prefersSpeed: true), true),
             ("xz.zip", .zip, .init(compressionMethod: .xz, prefersSpeed: true), true), ("bzip2.zip", .zip, .init(compressionMethod: .bzip2), true),
             ("zstd.zip", .zip, .init(compressionMethod: .zstd, prefersSpeed: true), true), ("aes.zip", .zip, .init(password: "secret"), false),
             ("memory.aar", .appleArchive, .init(), false)
@@ -610,6 +611,33 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
                 try await assertParkedReader(of: archive, in: directory, password: options.password, reads: "middle.bin",
                                              decodesInParallel: decodesInParallel)
             } catch { XCTFail("\(name): \(error)") }
+        }
+    }
+
+    /// 一つの file を圧縮しただけの書庫は、項目を読むときに並列に復号する。pbzx だけは書庫を開くときに復号する。
+    @MainActor func testParkedReadersOfCompressedFilesHoldNoDecodeMemory() async throws {
+        let parts = (0..<8).map { (name: "\($0).bin", data: Self.data($0, count: 1 << 20)) }
+        // zst は独立した frame を、pbzx は XZ の chunk をつなげる。lz4 の既定は前の block に続く block なので、独立した block を選ぶ。
+        for (name, tool, suffix) in [("content.zst", ExternalTool.zstd, "zst"), ("content.pbzx", ExternalTool.xz, "xz")] {
+            let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name), isPbzx = suffix == "xz"
+            func bigEndian(_ value: Int) -> Data { withUnsafeBytes(of: UInt64(value).bigEndian) { Data($0) } }
+            try Self.write(parts, with: tool, ["-q"] + parts.map(\.name), in: directory)
+            var bytes = isPbzx ? Data("pbzx".utf8) + bigEndian(1 << 20) : Data()
+            for part in parts {
+                let compressed = try Data(contentsOf: directory.url.appendingPathComponent("files/\(part.name).\(suffix)"))
+                if isPbzx { bytes += bigEndian(part.data.count) + bigEndian(compressed.count) }
+                bytes += compressed
+            }
+            try bytes.write(to: archive)
+            try await assertParkedReader(of: archive, in: directory, decodesInParallel: true)
+        }
+        let whole = [(name: "content.bin", data: parts.reduce(into: Data()) { $0 += $1.data })]
+        for (suffix, tool, options) in [("xz", ExternalTool.xz, ["-T4", "--block-size=1MiB"]), ("bz2", ExternalTool.bzip2, []),
+                                        ("lz4", "/opt/homebrew/bin/lz4", ["-q", "-m", "-BI"])] {
+            let directory = try ArchiveTestDirectory()
+            try Self.write(whole, with: tool, options + ["content.bin"], in: directory)
+            try await assertParkedReader(of: directory.url.appendingPathComponent("files/content.bin.\(suffix)"), in: directory,
+                                         decodesInParallel: true)
         }
     }
 

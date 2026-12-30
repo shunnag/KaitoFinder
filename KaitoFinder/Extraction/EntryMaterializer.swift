@@ -179,7 +179,7 @@ actor EntryMaterializer {
     /// 7z の reader は残さず、読み取りのたびに開く。KaitoKit の並列の復号器は、手放されるまで復号のメモリの予約（既定では、
     /// すべての復号が分け合う予算の全部）を持ち続け、7z の reader は solid folder の途中の復号器を残すので、その間は全体の展開も
     /// ほかの文書も並列に復号できない。KaitoKit が使う分だけを予約するようになれば残せる。
-    /// ほかの形式の reader が残すものは小さい（MaterializerReaderPoolTests が形式ごとに確かめる）。
+    /// ほかの形式で残るのは、DMG の chunk と solid でない RAR の先読みだけになる（MaterializerReaderPoolTests が確かめる）。
     private nonisolated var retainsReaders: Bool { maximumIdleReaders > 0 && session.format != .sevenZip }
 
     /// `solidGroup` の項目を読む reader を取り出す。空いているものがなければ、ほかの読み取りを待たずに nil を返す。
