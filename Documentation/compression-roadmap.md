@@ -104,9 +104,11 @@ LH5 の bit 出力は block 間で継続させ、圧縮結果は権限0600・作
 未完成の出力には元のbytesを置き、圧縮結果が小さければ差し替えることでstored fallbackを保つ。
 取消し・途中失敗・容量不足でも原本とundoを保つ回帰テストと、lhasa/7zzによる独立検証を加えた。
 
-`Tools/benchmark_lha_memory.py --max-rss-mib 96` は製品の実writerを `swiftc -O` で測る。
 16/64/256 MiBで測定し、256 MiBのrandom入力は約14 MiBのピークRSSとなった。
 圧縮率と所要時間を含む数値は[横断検証](verification/2026-09-17-release-hardening.md)を参照。
+`Tools/benchmark_lha_memory.py --max-rss-mib 96` は、隣のGyoshukuKitをRelease構成でビルドし、公開APIの `ArchiveWriter` で
+diskのファイルを1 threadで圧縮して測る。入力の生成とhashは測定に含まない。上の数値は、実writerのソースを直接
+コンパイルしてメモリ上で入力を作っていた以前の版の値なので、今のツールの値とは比べない。
 作業中は未圧縮bytesと圧縮spoolのディスク空きが必要になる。入力を読み直さずfallbackも保つための交換条件である。
 次の形式追加でも、機能追加だけでなくメモリ・一時領域・圧縮率・取消し応答を同じように測定する。
 
