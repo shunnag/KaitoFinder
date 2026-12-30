@@ -308,8 +308,25 @@ nonisolated enum ExtractionService {
             result.written.sort { $0.entryIndex! < $1.entryIndex! }
             result.failures.sort { $0.entryIndex < $1.entryIndex }
         }
-        // 取り消し時も作成済みの directory の属性を仕上げる。
+        // 取り消し時も作成済みの directory の属性を仕上げる。格納 mode（0644 など）を付けた後は中を辿れないことがあるので、
+        // entry のある directory の前に、それより深い、entry のない directory を仕上げる。失敗は entry のある分から並べる。
+        let explicitDirectories = Set(directories.map { output.url($0.1).path })
+        var synthesizedDirectories = output.createdDirectories.filter { !explicitDirectories.contains($0.path) }
+            .sorted { $0.pathComponents.count > $1.pathComponents.count }[...]
+        var synthesizedFailures: [ExtractionResult.Failure] = []
+        func finishSynthesizedDirectories(deeperThan depth: Int) {
+            while let directory = synthesizedDirectories.first, directory.pathComponents.count > depth {
+                synthesizedDirectories.removeFirst()
+                do { try output.finishSynthesizedDirectory(directory) }
+                catch {
+                    synthesizedFailures.append(.init(entryIndex: -1, name: directory.lastPathComponent,
+                        reason: String(localized: "ディレクトリ属性: \(ArchiveErrorText.describe(error))。")))
+                }
+            }
+        }
         for (entry, components) in directories.sorted(by: { $0.1.count > $1.1.count }) {
+            // components が空の entry は promise の root 自身で、どの directory よりも浅い。
+            finishSynthesizedDirectories(deeperThan: components.isEmpty ? 0 : output.url(components).pathComponents.count)
             do {
                 if case .staged(let addition) = sources?[entry.index] { try addition.stagedStamp.verify() }
                 try output.finishDirectory(components, entry: entry, appliesQuarantine: sources != nil)
@@ -319,15 +336,8 @@ nonisolated enum ExtractionService {
                                              reason: String(localized: "ディレクトリ属性: \(ArchiveErrorText.describe(error))。")))
             }
         }
-        let explicitDirectories = Set(directories.map { output.url($0.1).path })
-        for directory in output.createdDirectories.sorted(by: { $0.pathComponents.count > $1.pathComponents.count })
-            where !explicitDirectories.contains(directory.path) {
-            do { try output.finishSynthesizedDirectory(directory) }
-            catch {
-                result.failures.append(.init(entryIndex: -1, name: directory.lastPathComponent,
-                    reason: String(localized: "ディレクトリ属性: \(ArchiveErrorText.describe(error))。")))
-            }
-        }
+        finishSynthesizedDirectories(deeperThan: 0)
+        result.failures += synthesizedFailures
         result.cancelled = result.cancelled || progress.isCancelled || Task.isCancelled
         let explicit = Set(result.written.map { $0.url.path })
         result.written += output.createdDirectories.filter { !explicit.contains($0.path) }
