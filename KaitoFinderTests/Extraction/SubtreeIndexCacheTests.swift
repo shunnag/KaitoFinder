@@ -155,7 +155,7 @@ nonisolated final class SubtreeIndexCacheTests: XCTestCase {
             try bytes.subdata(in: offset..<min(offset + 200, bytes.count))
                 .write(to: parent.appendingPathComponent(String(format: "split.zip.%03d", index + 1)))
         }
-        let split = try ArchiveSession(url: parent.appendingPathComponent("split.zip.001"), allowsSplitSave: true)
+        let split = try ArchiveSession(url: parent.appendingPathComponent("split.zip.001"), splitEditing: .onSave)
         XCTAssertNotNil(split.volumeLayout)
         try await assertMatchesUncached(split, folders: ["folder", "other", "missing"])
         let destination = fixture.root.appendingPathComponent("moved-parts", isDirectory: true)

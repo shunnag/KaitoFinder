@@ -290,7 +290,7 @@ nonisolated final class ArchiveFormatTraitsTests: XCTestCase {
             let reader = try ArchiveReader.open(url: fixture.archive, options: .kaitoFinder())
             XCTAssertEqual(reader.format, row.reader, "\(format)")
             XCTAssertNotNil(reader.volumeSet, "\(format)")
-            let capability = ArchiveCapabilities.inspect(reader: reader, url: fixture.archive, allowsSplitSave: true)
+            let capability = ArchiveCapabilities.inspect(reader: reader, url: fixture.archive, splitEditing: .onSave)
             XCTAssertEqual(capability.mode, row.split, "\(format)")
             XCTAssertEqual(capability.refusal, row.split == nil ? .format(row.reader.displayName) : nil, "\(format)")
             XCTAssertEqual(capability.splitSave, row.split != nil, "\(format)")
@@ -316,6 +316,6 @@ nonisolated final class ArchiveFormatTraitsTests: XCTestCase {
         let split = try ArchiveReader.open(url: first, options: .kaitoFinder())
         XCTAssertEqual(split.format, .tar)
         XCTAssertNotNil(split.volumeSet)
-        XCTAssertEqual(ArchiveCapabilities.inspect(reader: split, url: first, allowsSplitSave: true).refusal, .format("tar.sz"))
+        XCTAssertEqual(ArchiveCapabilities.inspect(reader: split, url: first, splitEditing: .onSave).refusal, .format("tar.sz"))
     }
 }

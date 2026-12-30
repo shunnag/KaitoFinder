@@ -712,17 +712,3 @@ extension SplitArchiveFixture {
         return url.appendingPathExtension("001")
     }
 }
-
-// SplitEditing へまとめる前の引数。呼び出し側のテスト（KeyDerivationScopeTests・SubtreeIndexCacheTests・ArchiveFormatTraitsTests）が
-// splitEditing: を使うようになったら消す。
-extension ArchiveSession {
-    init(url: URL, password: String? = nil, allowsSplitSave: Bool) throws {
-        try self.init(url: url, password: password, splitEditing: allowsSplitSave ? .onSave : .refused)
-    }
-}
-
-extension ArchiveCapabilities {
-    nonisolated static func inspect(reader: ArchiveReader, url: URL, allowsSplitSave: Bool) -> Self {
-        inspect(reader: reader, url: url, splitEditing: allowsSplitSave ? .onSave : .refused)
-    }
-}
