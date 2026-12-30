@@ -133,7 +133,7 @@ nonisolated enum ExtractionService {
     }
 
     /// 読み取り専用の書き出しでは、読めない項目を含む選択を、出力を作る前に断る。
-    private static func requireReadable(_ entries: [ArchiveEntry], format: ArchiveFormat) throws {
+    static func requireReadable(_ entries: [ArchiveEntry], format: ArchiveFormat) throws {
         for entry in entries {
             let capability = EntryReadCapability(entry: entry, isDirectory: entry.kind == .directory, format: format)
             if let reason = capability.reason { throw ExtractionFailure.refused(reason) }
