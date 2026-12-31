@@ -182,7 +182,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     private struct FilenameChange {
         let name: String
         let directory: URL?
-        let tags: [String]?
+        var tags: [String]?
         let prompt: String
         let showsHiddenFiles: Bool
         let frame: NSRect
@@ -199,6 +199,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         }
     }
     private var pendingFilenameChange: FilenameChange?
+    private var closingTagsObservation: NSKeyValueObservation?
     private weak var parentWindow: NSWindow?
     private var completionHandler: ((NSApplication.ModalResponse) -> Void)?
     private var parentCloseObserver: NSObjectProtocol?
@@ -210,9 +211,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     // 標準パネルの表示だけを差し替え、完了コールバックと非同期の受け渡しはテストでも実物を通す。
     var presentationHandlerForTesting: ((@escaping (NSApplication.ModalResponse) -> Void) -> Void)?
 
-    func stageFilenameChangeForTesting() {
-        pendingFilenameChange = FilenameChange(name: "review.tar.gz", closing: panel)
-    }
+    func stageFilenameChangeForTesting() { prepareFilenameChange("review.tar.gz") }
     #endif
 
 
@@ -421,7 +420,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         refreshSplitContentType()
         guard name != entered else { return }
         if panel.isVisible, completionHandler != nil {
-            pendingFilenameChange = FilenameChange(name: name, closing: panel)
+            prepareFilenameChange(name)
             resizeAnimation?.stop(); resizeAnimation = nil; layoutGeneration += 1
             panel.animationBehavior = .none
             panel.cancel(nil)
@@ -735,8 +734,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
             let isSplitting = splitControls?.isSplitting == true
             let renamed = controller.filenameByChangingFormat(
                 isSplitting ? Self.strippingFirstVolumeSuffix(enteredName) : enteredName, previousExtension: previousExtension)
-            pendingFilenameChange = FilenameChange(
-                name: isSplitting ? Self.appendingFirstVolumeSuffix(renamed) : renamed, closing: panel)
+            prepareFilenameChange(isSplitting ? Self.appendingFirstVolumeSuffix(renamed) : renamed)
             resizeAnimation?.stop()
             resizeAnimation = nil
             layoutGeneration += 1
@@ -800,6 +798,18 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         else { panel.begin(completionHandler: completed) }
     }
 
+    /// パネルを閉じる前に、開き直すパネルへ移す設定を読む。
+    ///
+    /// タグの入力欄に残っている編集は、パネルが閉じるときに初めて確定して `tagNames` に届くので、開き直すまで見続ける。
+    /// 続く片付けも空の値を届ける。すべて消した編集とは値だけでは見分けられず、届く回数にも頼らないので、空の値は受け取らずに元のタグを残す。
+    private func prepareFilenameChange(_ name: String) {
+        pendingFilenameChange = FilenameChange(name: name, closing: panel)
+        closingTagsObservation = panel.observe(\.tagNames, options: [.new]) { [weak self] _, change in
+            guard let tags = change.newValue ?? nil, !tags.isEmpty else { return }
+            MainActor.assumeIsolated { self?.pendingFilenameChange?.tags = tags }
+        }
+    }
+
     /// 閉じたパネルを新しいパネルに替える。アクセサリと `FilenameChange` の設定は呼び出し側が移す。
     ///
     /// 名前や場所は表示前にしか設定できない。中身を描く別プロセスが片付けを終えるまで、閉じたパネルは設定できる段階に戻らず、
@@ -822,7 +832,9 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         panel.prompt = change.prompt
         panel.showsHiddenFiles = change.showsHiddenFiles
         panel.directoryURL = change.directory
-        panel.tagNames = change.tags
+        // 閉じたパネルのタグは、新しいパネルを作っている間に届くこともある。
+        panel.tagNames = (pendingFilenameChange ?? change).tags
+        closingTagsObservation = nil
         suggestedStem = controller.filenameStem(change.name)
         refreshSplitContentType()
         if splitControls?.isSplitting != true { panel.currentContentType = controller.explicitFilenameContentType }

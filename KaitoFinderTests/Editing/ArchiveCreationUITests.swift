@@ -920,6 +920,28 @@ extension ArchiveCreationUITests {
         XCTAssertEqual(responses, [.OK])
     }
 
+    /// タグの入力欄に残っていた編集は、パネルが閉じるときに確定して届く。続けて片付けが空の値を届けるので、空の値ではタグを消さない。
+    @MainActor func testFilenameChangeKeepsTheTagsThatTheClosingPanelReports() async throws {
+        let directory = try ArchiveTestDirectory(), suite = try ArchivePreferencesTestDefaults()
+        let kept = ["Archive verification"]
+        for (reported, expected) in [([], kept), ([[]], kept), ([kept + ["typed"], []], kept + ["typed"]), ([kept + ["typed"]], kept + ["typed"]),
+                                     ([["typed"], []], ["typed"])] as [([[String]], [String])] {
+            let save = ArchiveSavePanel(sources: [directory.url.appendingPathComponent("review")], store: ArchivePreferencesStore(defaults: suite.defaults))
+            let closed = save.panel
+            closed.tagNames = kept
+            var ended: [(NSApplication.ModalResponse) -> Void] = []
+            save.presentationHandlerForTesting = { ended.append($0) }
+            save.begin { _ in }
+            save.stageFilenameChangeForTesting()
+            try XCTUnwrap(ended.first)(.cancel)
+            for tags in reported { closed.tagNames = tags }
+            try await waitUntil { ended.count == 2 }
+            XCTAssertFalse(save.panel === closed)
+            XCTAssertEqual(save.panel.tagNames, expected, "\(reported)")
+            ended[1](.cancel)
+        }
+    }
+
     @MainActor func testCancelExtractionFinishesReconfiguringSavePanelExactlyOnce() async throws {
         let fixture = try ArchiveTestDirectory(), archive = fixture.url.appendingPathComponent("source.zip")
         try ReleaseReviewFixtures.zip([("a.txt", Data("a".utf8))]).write(to: archive)
