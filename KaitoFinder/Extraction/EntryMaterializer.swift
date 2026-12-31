@@ -147,7 +147,7 @@ actor EntryMaterializer {
                                          didWrite: (@Sendable (Int) -> Void)?) async throws
         -> (result: ExtractionResult, reader: RetainedReader?) {
         let (opened, selection, quarantine, revision) = try await session.resolveForPromiseExtraction([payload],
-            reusing: retained?.revision, progress: progress)
+            reusing: retained?.revision, solidHistory: materializer.solidHistory, progress: progress)
         let reader: RetainedReader
         if let opened {
             reader = RetainedReader(opened, revision: revision)
@@ -181,6 +181,7 @@ actor EntryMaterializer {
     /// 予約を持ち続ける。256 MiB の block（辞書は 64 MiB）なら、worker が二つでも 963 MiB、十なら 3.5 GiB で、メモリが 8 GB の Mac の
     /// 予算（4 GiB）では二つ目の reader が並列に復号できない。残すには、残した reader の分け前に上限が要る。
     /// RAR は solid group の項目だけ残す。ほかの項目は独立に復号するので、使い回しても速くならず、続く項目の先読みが残る。
+    /// 残す RAR の reader は、直近に復号した出力も持つ（solidHistory）。
     /// ほかの形式で残るのは、DMG の chunk だけになる（MaterializerReaderPoolTests が確かめる）。
     private nonisolated func retainsReader(for solidGroup: Int?) -> Bool {
         guard maximumIdleReaders > 0 else { return false }
@@ -189,6 +190,14 @@ actor EntryMaterializer {
         case .rar: solidGroup != nil
         default: true
         }
+    }
+
+    /// 残す reader が、直近に復号した solid の出力を持つための予算。近くの前の項目へ戻るときに、group の先頭から復号し直さずに済む。
+    /// 使うのは RAR だけ。7z は、出力だけを残して復号器を手放すことができないので、reader ごと残さない。
+    /// KaitoKit は一つの reader に 4 MiB まで、process 全体で 16 MiB まで持つ。取れなければ、持たずに読む。約 4 MiB 以上の項目と、
+    /// 暗号化した項目がある書庫では働かない。持つ出力は CRC を確かめた項目だけなので、読める項目と失敗の理由は変わらない。
+    private nonisolated var solidHistory: ParallelDecodeMemoryBudget? {
+        session.format == .rar ? FinderArchiveLimits.previewSolidHistory : nil
     }
 
     /// `solidGroup` の項目を読む reader を取り出す。空いているものがなければ、ほかの読み取りを待たずに nil を返す。

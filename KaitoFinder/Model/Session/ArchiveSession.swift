@@ -30,6 +30,8 @@ actor ArchiveSession {
         let subtrees: ArchiveEntryPayload.SubtreeIndex
     }
     private var reader: ArchiveReader?
+    /// 今の reader を開いたときの指定。検証済みの出力から引き継いだ reader では nil。password を含むので、reader と一緒に捨てる。
+    private var readerOpeningOptions: ReaderOptions?
     private(set) var password: String?
     private let splitEditing: ArchiveCapabilities.SplitEditing
     private let volumeMetadataStore: ArchiveVolumeMetadataStore
@@ -157,6 +159,7 @@ actor ArchiveSession {
         quarantine = try ExtractionQuarantine.firstValue(from: layout?.volumes.map(\.url) ?? [url]) {} ?? metadata.quarantine
         // 同期の init は actor に隔離されず install を呼べないので、同じ値をここで据える。
         self.reader = reader
+        readerOpeningOptions = options
         formatStorage = Mutex(reader.format)
         // 開いたばかりの reader を渡し、編集可否のために書庫を開き直さない（actor 内で所有したまま読む）。
         capabilitiesStorage = Mutex(ArchiveCapabilities.inspect(reader: reader, url: url, password: password,
@@ -274,7 +277,7 @@ actor ArchiveSession {
                         // 間違った候補は保持しない。採用は検証が最後まで成功した時だけ。
                         password = candidate
                         passwordRevision &+= 1
-                        install(replacement, dictionarySizeLimit: options.limits.maxDictionarySize, layout: volumeLayout)
+                        install(replacement, openedWith: options, dictionarySizeLimit: options.limits.maxDictionarySize, layout: volumeLayout)
                         verifiedEntries = verified
                         rememberVerification()
                         refreshCapabilities()
@@ -320,6 +323,7 @@ actor ArchiveSession {
         closed = true
         password = nil
         reader = nil
+        readerOpeningOptions = nil
         computedEncryptionFacts = nil
         clearFolderIndex()
         clearVerification()
@@ -640,7 +644,7 @@ actor ArchiveSession {
         let moved = url != sourceURL
         sourceURLStorage.withLock { $0 = url }
         sourceIdentity = identity
-        install(replacement, dictionarySizeLimit: options.limits.maxDictionarySize, layout: layout)
+        install(replacement, openedWith: options, dictionarySizeLimit: options.limits.maxDictionarySize, layout: layout)
         refreshCapabilities(sourceMoved: moved)
     }
 
@@ -937,8 +941,10 @@ actor ArchiveSession {
 
     /// reader と、その reader から決まる公開の値を一緒に改める。password と sourceURL は呼び出し側が先に据える。
     /// 値ごとの Mutex は分けたままだが、actor の中では await を挟まずに揃える。編集可否は、環境も調べる呼び出し側が続けて改める。
-    private func install(_ replacement: ArchiveReader, dictionarySizeLimit: UInt64, layout: ArchiveVolumeLayout?) {
+    private func install(_ replacement: ArchiveReader, openedWith options: ReaderOptions?, dictionarySizeLimit: UInt64,
+                         layout: ArchiveVolumeLayout?) {
         reader = replacement
+        readerOpeningOptions = options
         computedEncryptionFacts = nil
         clearFolderIndex()
         dictionarySizeStorage.withLock { $0 = dictionarySizeLimit }
@@ -977,8 +983,10 @@ actor ArchiveSession {
         let adopted = adoptVerifiedReader(output, identity: original)
         // fallback の open より先に staging と eager なキャッシュを解放する。
         output = nil
+        var openingOptions: ReaderOptions?
         let (replacement, dictionaryLimit) = try adopted ?? ArchiveStageDiagnostics.measure(.reloadOpen) {
             let options = ReaderOptions.kaitoFinder(password: password)
+            openingOptions = options
             return (try ArchiveVerifiedOutput.openAfterPublication(url: sourceURL, options: options), options.limits.maxDictionarySize)
         }
         let metadata = try ArchiveVolumeMetadata.inspect(url: sourceURL, volumeSet: replacement.volumeSet, store: volumeMetadataStore)
@@ -997,7 +1005,7 @@ actor ArchiveSession {
         singleFileReference = reference
         quarantine = updatedQuarantine
         sourceIdentity = identity
-        install(replacement, dictionarySizeLimit: dictionaryLimit, layout: layout)
+        install(replacement, openedWith: openingOptions, dictionarySizeLimit: dictionaryLimit, layout: layout)
         capabilitiesStorage.withLock { $0 = updatedCapabilities }
         // プローブ不能は暗号化なしの証拠ではない。公開前に決めた出力方針を維持する。
         encryptsSevenZipHeaders = (try? Self.hasEncryptedHeaders(of: replacement, url: sourceURL, password: password, afterPublication: true)) ?? encryptsSevenZipHeaders
@@ -1123,8 +1131,9 @@ actor ArchiveSession {
         return (snapshot.reader!, snapshot.selection, snapshot.quarantine)
     }
 
+    /// `solidHistory` を渡すと、新しい reader は直近に復号した solid の出力をその予算の範囲で持つ。渡すのは EntryMaterializer だけ。
     func resolveForPromiseExtraction(_ payloads: [ArchiveEntryPayload], reusing: ReadRevision?,
-                                     progress: Progress? = nil) async throws
+                                     solidHistory: ParallelDecodeMemoryBudget? = nil, progress: Progress? = nil) async throws
         -> sending (reader: ArchiveReader?, selection: ExtractionSelection, quarantine: Data?, revision: ReadRevision) {
         guard !usesPendingReading else { throw ArchiveEntryPayload.staleSelection }
         let reader = try requireCurrentReader()
@@ -1150,12 +1159,20 @@ actor ArchiveSession {
         let reopened: ArchiveReader?
 #if DEBUG
         if reusing != revision, let source = promiseSourceForTesting {
-            reopened = try ArchiveReader.openForFinder(source: source, sourceURL: sourceURL, options: .kaitoFinder(password: password))
-        } else { reopened = reusing == revision ? nil : try requireCurrentReader().reopenForFinder() }
+            var options = ReaderOptions.kaitoFinder(password: password)
+            options.solidHistoryBudget = solidHistory
+            reopened = try ArchiveReader.openForFinder(source: source, sourceURL: sourceURL, options: options)
+        } else { reopened = reusing == revision ? nil : try reopenCurrentReader(solidHistory: solidHistory) }
 #else
-        reopened = reusing == revision ? nil : try requireCurrentReader().reopenForFinder()
+        reopened = reusing == revision ? nil : try reopenCurrentReader(solidHistory: solidHistory)
 #endif
         return (reopened, selection, quarantine, revision)
+    }
+
+    private func reopenCurrentReader(solidHistory: ParallelDecodeMemoryBudget?) throws -> sending ArchiveReader {
+        let reader = try requireCurrentReader()
+        guard let solidHistory, let readerOpeningOptions else { return try reader.reopenForFinder() }
+        return try reader.reopenForFinder(openingOptions: readerOpeningOptions, solidHistory: solidHistory)
     }
 
     func resolvePendingForExtraction(_ payloads: [ArchiveEntryPayload], progress: Progress? = nil) async throws

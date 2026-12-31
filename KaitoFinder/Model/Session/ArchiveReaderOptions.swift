@@ -7,6 +7,9 @@ nonisolated enum FinderArchiveLimits {
     static let total: UInt64 = 4 << 40
     static let expansion = ArchiveExpansionLimit(minimumAllowance: 1 << 30, maximumRatio: 1024)
     static let decodeMemory = ParallelDecodeMemoryBudget(capacity: ProcessInfo.processInfo.physicalMemory / 2)
+    /// EntryMaterializer が残す solid の RAR の reader が、直近に復号した出力を持つための予算。すべての文書が分け合う。
+    /// ほかの reader には渡さない。復号した byte をすべて写すので、一度ずつしか読まない展開では遅くなるだけになる。
+    static let previewSolidHistory = ParallelDecodeMemoryBudget(capacity: 16 << 20)
 
     static var readLimits: ReadLimits { ReadLimits(maxEntrySize: entry, maxTotalUncompressedSize: total) }
 }
@@ -77,6 +80,19 @@ nonisolated extension ArchiveReader {
             return ArchiveReaderTransfer(reader)
         }
         return result.take()
+    }
+
+    /// 直近に復号した solid の出力を `solidHistory` の範囲で持つ reader を作る。`openingOptions` は、この reader の元を開いたときの指定。
+    /// 指定が元と違えば KaitoKit は拒否する。出力を持つのは速くするためだけなので、そのときは持たない reader を返す。
+    func reopenForFinder(openingOptions: ReaderOptions, solidHistory: ParallelDecodeMemoryBudget) throws -> sending ArchiveReader {
+        var options = openingOptions
+        options.solidHistoryBudget = solidHistory
+        do {
+            let result = try ParallelDecodeMemoryBudget.$active.withValue(FinderArchiveLimits.decodeMemory) {
+                ArchiveReaderTransfer(try reopen(options: options))
+            }
+            return result.take()
+        } catch KaitoError.unsupportedMethod { return try reopenForFinder() }
     }
 }
 

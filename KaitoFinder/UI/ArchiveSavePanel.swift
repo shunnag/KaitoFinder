@@ -430,10 +430,13 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         // 表示中のパネルに形式の型を設定し直すと、拡張子まである名前にも AppKit が拡張子を足す。分割しないまま選び直したときは、何も変えない。
         // 選択肢はもう変わっているので、それまで分割中だったかどうかは、前に設定した型で見分ける。
         guard isSplitting || panel.allowedContentTypes.isEmpty else { return }
-        // 分割をやめるときは、同じ理由で、名前が変わらなくても開き直す。足りない拡張子はここで付ける。
+        // 分割をやめるときは、同じ理由で、名前が変わらなくても開き直す。形式の拡張子で終わる名前は入力したまま残し、
+        // ほかの名前は、形式を変えたときと同じ規則で拡張子を付け替えるか、足す。
         let endsSplit = !isSplitting && isPresented
         var name = isSplitting ? Self.appendingFirstVolumeSuffix(completeFilename) : Self.strippingFirstVolumeSuffix(entered)
-        if endsSplit, !name.isEmpty, controller.filenameStem(name) == name { name += "." + controller.filenameExtension }
+        if endsSplit, controller.filenameStem(name) == name {
+            name = controller.filenameByChangingFormat(name, previousExtension: controller.filenameExtension)
+        }
         refreshSplitContentType()
         guard endsSplit || name != entered else { return }
         if isPresented {
