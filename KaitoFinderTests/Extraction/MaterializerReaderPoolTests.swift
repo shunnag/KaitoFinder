@@ -986,4 +986,400 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         XCTAssertEqual(subject.openCount, 2)
         await subject.close()
     }
+
+    // MARK: - solid の RAR の直近の出力
+
+    /// Fixtures/RAR の solid の書庫。a・b・x・y は 1 MiB、間の middle は RAR5 で 18.6 MiB、RAR4 で 8 MiB。
+    private static let solidRARs = ["solid-rar5.rar.gz", "solid-rar4.rar.gz"]
+    private static func solidRARItem(_ name: String) throws -> Outcome {
+        .bytes(repeatedData(try XCTUnwrap(["a.bin": 0, "b.bin": 1, "x.bin": 3, "y.bin": 4][name]), count: 1 << 20))
+    }
+
+    /// 残した reader が、直近の出力のために予約している byte 数。
+    private static var reservedHistory: Int {
+        FinderArchiveLimits.previewSolidHistory.capacity - FinderArchiveLimits.previewSolidHistory.availableBytes
+    }
+
+    @MainActor private func waitForFreeHistory(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await waitUntil(timeout: .seconds(30), "直近の出力の予約が返ること: \(Self.reservedHistory)", file: file, line: line) {
+            Self.reservedHistory == 0
+        }
+    }
+
+    /// reader を作ったときの、直近の出力の予算。KaitoKit は公開していないので、保存値から読む。
+    private static func historyBudget(_ reader: ArchiveReader, file: StaticString = #filePath, line: UInt = #line) throws -> ParallelDecodeMemoryBudget? {
+        let options = Mirror(reflecting: reader).children.first { $0.label == "options" }?.value as? ReaderOptions
+        return try XCTUnwrap(options, "KaitoKit の reader の指定を読めない", file: file, line: line).solidHistoryBudget
+    }
+
+    /// 末尾の項目を読んだ後に、近くの前の項目へ戻るか同じ項目を読み直しても、書庫を読まず、直近に復号した出力を使う。
+    private func assertGoingBackUsesTheRecentOutput(_ name: String) async throws {
+        let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR(name, in: directory)
+        let subject = try Subject(archive, in: directory), source = try TrackedSource(archive)
+        await subject.session.setPromiseSourceForTesting(source)
+        for (read, item) in ["y.bin", "x.bin", "y.bin", "y.bin", "x.bin"].enumerated() {
+            let outcome = await subject.materialized(try await subject.payload(item))
+            XCTAssertEqual(outcome, try Self.solidRARItem(item), item)
+            guard read == 0 else { continue }
+            // この後に書庫を読めば残した reader は失敗し、別の source を使う 2 番の reader で読み直すことになる。
+            source.breakReads()
+            await subject.session.setPromiseSourceForTesting(try TrackedSource(archive))
+        }
+        XCTAssertEqual(subject.serials, [1, 1, 1, 1, 1])
+        await subject.close()
+    }
+
+    func testGoingBackInASolidRAR5GroupUsesTheRecentOutput() async throws { try await assertGoingBackUsesTheRecentOutput("solid-rar5.rar.gz") }
+    func testGoingBackInASolidRAR4GroupUsesTheRecentOutput() async throws { try await assertGoingBackUsesTheRecentOutput("solid-rar4.rar.gz") }
+
+    /// 4 MiB 以上の項目は直近の出力に残らず、その前の項目も押し出す。どちらも、書庫を読んで復号し直す。
+    func testItemsOutsideTheRecentOutputAreDecodedAgain() async throws {
+        for name in Self.solidRARs {
+            let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR(name, in: directory)
+            let subject = try Subject(archive, in: directory), middle = try await subject.payload("middle.bin")
+            let reference = try await subject.fresh(middle)
+            var source = try TrackedSource(archive)
+            await subject.session.setPromiseSourceForTesting(source)
+            func replaceSource() async throws {
+                source.breakReads()
+                source = try TrackedSource(archive)
+                await subject.session.setPromiseSourceForTesting(source)
+            }
+            // y の後に middle へ戻ると、group の先頭から復号し直す。
+            for item in ["y.bin", "middle.bin"] {
+                let outcome = await subject.materialized(try await subject.payload(item))
+                XCTAssertEqual(outcome, item == "middle.bin" ? reference : try Self.solidRARItem(item), "\(name): \(item)")
+            }
+            XCTAssertEqual(subject.serials, [1, 1], name)
+            try await replaceSource()
+            let again = await subject.materialized(middle)
+            XCTAssertEqual(again, reference, name)
+            XCTAssertEqual(subject.serials, [1, 1, 1, 2], name)
+            try await replaceSource()
+            let previous = await subject.materialized(try await subject.payload("b.bin"))
+            XCTAssertEqual(previous, try Self.solidRARItem("b.bin"), name)
+            XCTAssertEqual(subject.serials, [1, 1, 1, 2, 2, 3], name)
+            await subject.close()
+        }
+    }
+
+    /// 健全な書庫でも、どこが壊れた書庫でも、どの項目の後にどの項目を読んでも、新しい reader と同じ内容と失敗の理由になる。
+    @MainActor func testSolidRARItemsReadTheSameAsWithANewReaderAfterAnyOtherItem() async throws {
+        var outcomes: [Outcome] = []
+        for path in ["rar13/solid.rar", "rar15/solid.rar", "rar20/solid.rar", "rar4/solid_lz_rar300.rar", "rar4/r0-ppmd-solid.rar",
+                     "rar5/file-copy-solid.rar"] {
+            let original = try Self.fixture(path), directory = try ArchiveTestDirectory()
+            for step in 0..<8 {
+                var bytes = original
+                if step > 0 { bytes[original.count * step / 8] ^= 0xff }
+                let archive = directory.url.appendingPathComponent("\(step)-" + URL(fileURLWithPath: path).lastPathComponent)
+                try bytes.write(to: archive)
+                // 一覧が壊れて開けない書庫には、読む項目がない。
+                guard let subject = try? Subject(archive, in: directory) else {
+                    XCTAssertGreaterThan(step, 0, path)
+                    continue
+                }
+                let payloads = Array(await subject.payloads().prefix(6))
+                var expected: [Outcome] = []
+                for payload in payloads { expected.append(try await subject.fresh(payload)) }
+                for first in payloads.indices {
+                    for second in payloads.indices {
+                        for index in [first, second] {
+                            let outcome = await subject.materialized(payloads[index])
+                            XCTAssertEqual(outcome, expected[index], "\(path): \(step): \(payloads[index].path)")
+                        }
+                    }
+                }
+                // RAR 1.3 の reader だけは、直近の出力を持つ仕組みがない。
+                if step == 0 { XCTAssertEqual(Self.reservedHistory > 0, path != "rar13/solid.rar", path) }
+                subject.assertExclusiveUse()
+                outcomes += expected
+                await subject.close()
+                try await waitForFreeHistory()
+            }
+        }
+        // 読める項目と壊れた項目の両方を確かめている。
+        XCTAssertGreaterThanOrEqual(outcomes.count { if case .bytes = $0 { true } else { false } }, 8, "\(outcomes)")
+        XCTAssertGreaterThanOrEqual(outcomes.count { if case .failed = $0 { true } else { false } }, 8, "\(outcomes)")
+    }
+
+    /// 出力が直近の範囲に収まらない書庫も、健全でも後ろの項目が壊れていても、どの順番でも新しい reader と同じに読む。
+    func testLargeSolidRARsReadTheSameInEveryOrder() async throws {
+        for name in Self.solidRARs {
+            let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR(name, in: directory)
+            let subject = try Subject(archive, in: directory)
+            try await verify(subject, name)
+            XCTAssertEqual(subject.openCount, 1, name)
+            await subject.close()
+            // 末尾の近くは、x か y の圧縮したデータ。
+            var bytes = try Data(contentsOf: archive)
+            bytes[bytes.count - 300] ^= 0xff
+            try bytes.write(to: archive)
+            let damaged = try Subject(archive, in: directory), outcomes = try await verify(damaged, "damaged " + name)
+            XCTAssertTrue(outcomes.contains { if case .failed = $0 { true } else { false } }, "\(name): \(outcomes)")
+            await damaged.close()
+        }
+    }
+
+    /// 直近の出力は一つの reader に 4 MiB まで。reader を手放すとき（文書を閉じる、時間切れ、取り消し）に、すべて返す。
+    @MainActor func testReleasingTheReadersReturnsTheRecentOutput() async throws {
+        for name in Self.solidRARs {
+            try await waitForFreeHistory()
+            let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR(name, in: directory)
+            let subject = try Subject(archive, in: directory), materializer = subject.materializer
+            let x = try await subject.payload("x.bin"), y = try await subject.payload("y.bin")
+            XCTAssertEqual(Self.reservedHistory, 0, name)
+            let first = await subject.materialized(y)
+            XCTAssertEqual(first, try Self.solidRARItem("y.bin"), name)
+            XCTAssertEqual(Self.reservedHistory, SolidOutputHistory.maximumPerGroup, name)
+            // 一つ目を書き出している間に読み、二つの reader を残す。
+            let gate = ScenarioGate()
+            defer { gate.release() }
+            let task = Task { await subject.materialized(x, didWrite: { _ in gate.pauseOnce() }) }
+            try await waitUntil { gate.isEntered }
+            let second = await subject.materialized(y)
+            gate.release()
+            let paused = await task.value, idle = await materializer.idleReaderCount
+            XCTAssertEqual(second, first, name)
+            XCTAssertEqual(paused, try Self.solidRARItem("x.bin"), name)
+            XCTAssertEqual(idle, 2, name)
+            XCTAssertEqual(Self.reservedHistory, 2 * SolidOutputHistory.maximumPerGroup, name)
+            await subject.close()
+            try await waitForFreeHistory()
+
+            let expiring = try Subject(archive, in: directory, readerIdleInterval: .milliseconds(50)), reserved = Mutex(0)
+            let outcome = await expiring.materialized(try await expiring.payload("y.bin"), didWrite: { _ in
+                reserved.withLock { $0 = max($0, Self.reservedHistory) }
+            })
+            XCTAssertEqual(outcome, first, name)
+            XCTAssertEqual(reserved.withLock { $0 }, SolidOutputHistory.maximumPerGroup, name)
+            try await waitForFreeHistory()
+            let remaining = await expiring.materializer.idleReaderCount
+            XCTAssertEqual(remaining, 0, name)
+
+            let progress = Progress(), cancelled = try await expiring.payload("x.bin")
+            do {
+                let url = try await expiring.materializer.materialize(cancelled, progress: progress, didWrite: { _ in progress.cancel() })
+                XCTFail("取り消した読み取りが終わった: \(url)")
+            } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+            try await waitForFreeHistory()
+            await expiring.close()
+        }
+    }
+
+    /// すべての文書を合わせて 16 MiB まで。取れなかった文書も、直近の出力を持たずに同じ内容を読む。
+    @MainActor func testDocumentsShareOneBudgetForTheRecentOutput() async throws {
+        try await waitForFreeHistory()
+        let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR("solid-rar4.rar.gz", in: directory)
+        let subjects = try (0..<5).map { index in
+            let copy = directory.url.appendingPathComponent("copy\(index).rar")
+            try FileManager.default.copyItem(at: archive, to: copy)
+            return try Subject(copy, in: directory)
+        }
+        let capacity = FinderArchiveLimits.previewSolidHistory.capacity
+        XCTAssertEqual(capacity, 16 << 20)
+        for (round, item) in ["y.bin", "x.bin", "a.bin", "y.bin"].enumerated() {
+            for (index, subject) in subjects.enumerated() {
+                let outcome = await subject.materialized(try await subject.payload(item))
+                XCTAssertEqual(outcome, try Self.solidRARItem(item), "\(index): \(item)")
+                let readers = round == 0 ? index + 1 : subjects.count
+                XCTAssertEqual(Self.reservedHistory, min(capacity, readers * SolidOutputHistory.maximumPerGroup), "\(index): \(item)")
+            }
+        }
+        for subject in subjects {
+            XCTAssertEqual(subject.openCount, 1)
+            await subject.close()
+        }
+        try await waitForFreeHistory()
+    }
+
+    /// 直近の出力の予算を渡すのは、EntryMaterializer が残す reader だけ。session が渡すほかの reader は、どれも持たない。
+    func testOnlyMaterializedReadersAreGivenTheHistoryBudget() async throws {
+        for name in Self.solidRARs + ["independent-rar4.rar.gz"] {
+            let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR(name, in: directory)
+            let subject = try Subject(archive, in: directory), session = subject.session
+            let payloads = Array(await subject.payloads().prefix(2))
+            let previewed = try await session.resolveForPromiseExtraction(payloads, reusing: nil, solidHistory: FinderArchiveLimits.previewSolidHistory)
+            XCTAssertTrue(try Self.historyBudget(XCTUnwrap(previewed.reader)) === FinderArchiveLimits.previewSolidHistory, name)
+            let dragged = try await session.resolveForPromiseExtraction(payloads, reusing: nil)
+            XCTAssertNil(try Self.historyBudget(XCTUnwrap(dragged.reader)), name)
+            let extracted = try await session.resolveForExtraction(payloads)
+            XCTAssertNil(try Self.historyBudget(extracted.reader), name)
+            // 並列の展開の worker は、展開の reader から作る。
+            XCTAssertNil(try Self.historyBudget(extracted.reader.reopenForFinder(workers: 2)), name)
+            let snapshot = try await session.extractionSnapshot(), copy = try await session.extractionReader()
+            XCTAssertNil(try Self.historyBudget(snapshot.reader), name)
+            XCTAssertNil(try Self.historyBudget(copy), name)
+            await subject.close()
+        }
+    }
+
+    /// 書き出す間に予約された、直近の出力の最大値を返す。
+    private func peakHistory(during body: (@escaping @Sendable (Int) -> Void) async throws -> Void) async throws -> Int {
+        let peak = Mutex((writes: 0, reserved: 0))
+        try await body { _ in peak.withLock { $0 = ($0.writes + 1, max($0.reserved, Self.reservedHistory)) } }
+        let result = peak.withLock { $0 }
+        XCTAssertGreaterThan(result.writes, 0)
+        return max(result.reserved, Self.reservedHistory)
+    }
+
+    /// 全体の展開、drag、残さない reader での読み取りは、直近の出力を持たない。同じ書庫のプレビューは持つ。
+    @MainActor func testExtractionAndDragKeepNoRecentOutput() async throws {
+        for name in Self.solidRARs {
+            try await waitForFreeHistory()
+            let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR(name, in: directory)
+            let subject = try Subject(archive, in: directory), session = subject.session, payloads = await subject.payloads()
+            let entries = await session.entries(), last = try await subject.payload("y.bin")
+            func output(_ name: String) throws -> URL {
+                let url = directory.url.appendingPathComponent(name, isDirectory: true)
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                return url
+            }
+            let whole = try output("whole"), extraction = try await peakHistory { didWrite in
+                let result = try await ExtractionService.extract(ExtractionSelection(entries: entries), from: session, to: whole, didWrite: didWrite)
+                XCTAssertTrue(result.failures.isEmpty, "\(name): \(result.failures)")
+            }
+            XCTAssertEqual(extraction, 0, name)
+            let single = try await peakHistory { didWrite in
+                let outcome = try await subject.fresh(last, didWrite: didWrite)
+                XCTAssertEqual(outcome, try Self.solidRARItem("y.bin"), name)
+            }
+            XCTAssertEqual(single, 0, name)
+
+            // 末尾から逆に積み、worker が残した reader で前の項目へ戻る drag も含める。
+            let dragged = try output("dragged"), queue = ArchivePromiseExtractionQueue()
+            for order in [payloads, payloads.reversed()] {
+                let folder = dragged.appendingPathComponent(order.first?.path ?? "", isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                for payload in order {
+                    let reserved = try await peakHistory { didWrite in
+                        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                            queue.enqueue(.init(payload: payload, session: session, url: folder.appendingPathComponent(payload.path),
+                                                progress: Progress(), didWrite: didWrite, completion: { error in
+                                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+                            }))
+                        }
+                    }
+                    XCTAssertEqual(reserved, 0, "\(name): \(payload.path)")
+                }
+            }
+            XCTAssertEqual(queue.readerReopenCount.withLock { $0 }, 1, name)
+
+            // 残さない reader には渡さない。
+            let unretained = try Subject(archive, in: directory, maximumIdleReaders: 0), item = try await unretained.payload("y.bin")
+            let once = try await peakHistory { didWrite in
+                let outcome = await unretained.materialized(item, didWrite: didWrite)
+                XCTAssertEqual(outcome, try Self.solidRARItem("y.bin"), name)
+            }
+            XCTAssertEqual(once, 0, name)
+            await unretained.close()
+
+            let preview = try await peakHistory { didWrite in
+                let outcome = await subject.materialized(last, didWrite: didWrite)
+                XCTAssertEqual(outcome, try Self.solidRARItem("y.bin"), name)
+            }
+            XCTAssertEqual(preview, SolidOutputHistory.maximumPerGroup, name)
+            await subject.close()
+        }
+        try await waitForFreeHistory()
+    }
+
+    /// 7z と、solid group の外の RAR の項目は、プレビューでも直近の出力を持たない。
+    @MainActor func testPreviewsOutsideSolidRARGroupsKeepNoRecentOutput() async throws {
+        try await waitForFreeHistory()
+        let directory = try ArchiveTestDirectory(), sevenZip = directory.url.appendingPathComponent("solid.7z")
+        try Self.write((0..<4).map { (name: "item\($0).bin", data: Self.data($0, count: 400_000 + $0)) }, to: sevenZip, format: .sevenZip,
+                       options: .init(sevenZipSolid: .on()))
+        for archive in [sevenZip, try Self.writeRAR("independent-rar5.rar.gz", in: directory), try Self.writeRAR("independent-rar4.rar.gz", in: directory)] {
+            let subject = try Subject(archive, in: directory), payloads = Array(await subject.payloads().prefix(2)), title = archive.lastPathComponent
+            for payload in payloads.reversed() {
+                let reserved = try await peakHistory { didWrite in
+                    let outcome = await subject.materialized(payload, didWrite: didWrite), reference = try await subject.fresh(payload)
+                    XCTAssertEqual(outcome, reference, "\(title): \(payload.path)")
+                }
+                XCTAssertEqual(reserved, 0, "\(title): \(payload.path)")
+            }
+            await subject.close()
+        }
+    }
+
+    /// 暗号化した項目の出力は残さない。パスワードを開くときに渡しても、後から入力しても、新しい reader と同じに読む。
+    @MainActor func testEncryptedSolidRARKeepsNoRecentOutput() async throws {
+        let password = "key🔑", directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("encrypted.rar")
+        try Self.fixture("rar4/kaito-password-nonbmp-solid.rar").write(to: archive)
+        for asks in [false, true] {
+            try await waitForFreeHistory()
+            let subject = try Subject(archive, in: directory, password: asks ? nil : password)
+            subject.session.setPasswordPrompt(PasswordPrompts.fixed(password))
+            let entries = await subject.session.entries(), payloads = await subject.payloads()
+            XCTAssertTrue(entries.allSatisfy(\.isEncrypted))
+            XCTAssertGreaterThanOrEqual(entries.count { $0.solidGroup == 0 }, 2)
+            for payload in payloads + payloads.reversed() {
+                let reserved = try await peakHistory { didWrite in
+                    let outcome = await subject.materialized(payload, didWrite: didWrite), reference = try await subject.fresh(payload)
+                    XCTAssertEqual(outcome, reference, payload.path)
+                    guard case .bytes = outcome else { return XCTFail("\(outcome)") }
+                }
+                XCTAssertEqual(reserved, 0, payload.path)
+            }
+            XCTAssertEqual(subject.openCount, 1)
+            await subject.close()
+        }
+    }
+
+    /// session が reader を開き直した後（変更後の再読込、分割巻の移動）も、残した reader は直近の出力を持つ。
+    @MainActor func testReadersOpenedAfterTheSessionReopensKeepTheRecentOutput() async throws {
+        let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR("solid-rar4.rar.gz", in: directory)
+        let parts = directory.url.appendingPathComponent("parts", isDirectory: true)
+        try FileManager.default.createDirectory(at: parts, withIntermediateDirectories: false)
+        let bytes = try Data(contentsOf: archive), half = bytes.count / 2
+        try bytes.prefix(half).write(to: parts.appendingPathComponent("split.rar.001"))
+        try bytes.dropFirst(half).write(to: parts.appendingPathComponent("split.rar.002"))
+        func check(_ subject: Subject, _ message: String) async throws {
+            try await waitForFreeHistory()
+            for item in ["y.bin", "x.bin"] {
+                let outcome = await subject.materialized(try await subject.payload(item))
+                XCTAssertEqual(outcome, try Self.solidRARItem(item), "\(message): \(item)")
+                XCTAssertEqual(Self.reservedHistory, SolidOutputHistory.maximumPerGroup, "\(message): \(item)")
+            }
+            XCTAssertEqual(Set(subject.serials.suffix(2)).count, 1, message)
+        }
+        let reloaded = try Subject(archive, in: directory)
+        try await check(reloaded, "opened")
+        try await reloaded.session.reloadAfterMutation()
+        // 前の世代の reader は、次に読むときに手放す。
+        for item in ["y.bin", "x.bin"] {
+            let outcome = await reloaded.materialized(try await reloaded.payload(item))
+            XCTAssertEqual(outcome, try Self.solidRARItem(item), item)
+            XCTAssertEqual(Self.reservedHistory, SolidOutputHistory.maximumPerGroup, item)
+        }
+        XCTAssertEqual(reloaded.serials, [1, 1, 2, 2])
+        await reloaded.close()
+
+        let moved = directory.url.appendingPathComponent("moved", isDirectory: true)
+        let split = try Subject(parts.appendingPathComponent("split.rar.001"), in: directory)
+        XCTAssertNotNil(split.session.volumeLayout)
+        try FileManager.default.moveItem(at: parts, to: moved)
+        let followed = try await split.session.followDeferredMove(to: moved.appendingPathComponent("split.rar.001"))
+        XCTAssertTrue(followed)
+        try await check(split, "moved")
+        await split.close()
+        try await waitForFreeHistory()
+    }
+
+    /// 開いたときと違う指定では KaitoKit が拒否する。直近の出力を持たない reader で、同じ内容を読む。
+    func testReaderReopenedWithOtherOpeningOptionsReadsWithoutTheRecentOutput() throws {
+        let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR("solid-rar4.rar.gz", in: directory)
+        let options = ReaderOptions.kaitoFinder(), reader = try ArchiveReader.openForFinder(url: archive, options: options)
+        let budget = FinderArchiveLimits.previewSolidHistory, entry = try XCTUnwrap(reader.entries.first { $0.name == "y.bin" })
+        var smaller = options, encrypted = options
+        smaller.limits.maxDictionarySize /= 2
+        encrypted.password = "secret"
+        for (openingOptions, keeps) in [(options, true), (smaller, false), (encrypted, false)] {
+            let reopened = try reader.reopenForFinder(openingOptions: openingOptions, solidHistory: budget)
+            let actual = try Self.historyBudget(reopened)
+            XCTAssertTrue(keeps ? actual === budget : actual == nil)
+            XCTAssertEqual(.bytes(try reopened.read(entry)), try Self.solidRARItem("y.bin"))
+        }
+    }
 }
