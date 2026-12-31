@@ -7,7 +7,7 @@
 | 書庫 | 形 | テストに要る理由 |
 |---|---|---|
 | `solid-rar5` | 五つの項目の solid | `middle.bin` の圧縮した長さ（68,055 byte）が、KaitoKit が並列に復号する下限の 64 KiB を超える |
-| `solid-rar4` | 同じ名前の五つの項目の solid | 8 MiB の `middle.bin` が 4 MiB の辞書より大きい。KaitoKit にある solid の RAR4 は項目が 23 KB までで、書庫が小さすぎる |
+| `solid-rar4` | 同じ名前の五つの項目の solid | 8 MiB の `middle.bin` が 4 MiB の辞書より大きい。KaitoKit にある solid の RAR4 は項目が 24 KB までで、書庫が小さすぎる |
 | `independent-rar5`・`independent-rar4` | solid でない 68 の項目 | 小さな三つの項目の後に、先読みする 1 MiB ほどの項目が続く |
 | `groups-rar5`・`groups-rar4` | 二つずつの solid group と、group に入らない一つの項目 | group の内と外の項目を行き来する |
 
