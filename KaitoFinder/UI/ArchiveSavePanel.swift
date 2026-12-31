@@ -822,7 +822,8 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     private func prepareFilenameChange(_ name: String) {
         pendingFilenameChange = FilenameChange(name: name, closing: panel)
         closingTagsObservation = panel.observe(\.tagNames, options: [.new]) { [weak self] _, change in
-            guard let tags = change.newValue ?? nil, !tags.isEmpty else { return }
+            // この通知は文書化されておらず、macOS 27.3 でだけ確かめた。別のスレッドで届いたら受け取らず、閉じる前に読んだタグを使う。
+            guard Thread.isMainThread, let tags = change.newValue ?? nil, !tags.isEmpty else { return }
             MainActor.assumeIsolated { self?.pendingFilenameChange?.tags = tags }
         }
     }
