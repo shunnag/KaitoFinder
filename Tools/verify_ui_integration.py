@@ -170,11 +170,18 @@ def main():
                     "-o", str(output / "press-verification-save")], check=True)
     native_selection = ["ArchiveCreationUITests/testPresentedCompressedTarSavePanelAcceptsExactFilenameAndSwitchesFromEncryption",
                         "ArchiveCreationUITests/testPresentedSavePanelSwitchesEveryFormatWithoutDuplicatingExtensions",
-                        "ArchiveCreationUITests/testPresentedSavePanelSwitchesFormatsAfterEditingTheName",
+                        "ArchiveCreationUITests/testPresentedSplitKeepsTheWholeExtensionThatWasHidden",
+                        "ArchiveCreationUITests/testPresentedSplitSavePanelRenamesTheFirstVolumeAcrossChanges",
                         "ArchiveCreationUITests/testPresentedSavePanelPreservesSettingsAndCancellationAcrossFilenameChanges",
                         "ArchiveCreationUITests/testPresentedSavePanelPreservesTypedNamesAndConfirmsTheExactOverwrite"]
     test("native-save", native_selection,
          {}, "** TEST EXECUTE SUCCEEDED **", native_save=True)
+    # AppKit keeps every save panel that was shown until the process ends, and accessibility slows down with
+    # their number. Check the format pairs in several new processes instead of 400 panels in one.
+    parts = 5
+    for part in range(parts):
+        test(f"native-save-formats-{part + 1}", ["ArchiveCreationUITests/testPresentedSavePanelSwitchesFormatsAfterEditingTheName"],
+             {"KAITOFINDER_NATIVE_SAVE_PART": f"{part}/{parts}"}, "** TEST EXECUTE SUCCEEDED **", native_save=True)
     if arguments.native_save_only:
         print(f"Native Save verification passed. Logs: {output}", flush=True)
         return

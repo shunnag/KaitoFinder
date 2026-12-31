@@ -64,6 +64,8 @@ nonisolated enum TestEnvironment {
         case previewCaptureRequest = "KAITOFINDER_PREVIEW_CAPTURE_REQUEST"
         /// 実際の保存パネルのボタンを外部ツールに押させる要求 file（Tools/verify_ui_integration.py）。未設定なら skip する。
         case nativeSaveRequest = "KAITOFINDER_NATIVE_SAVE_REQUEST"
+        /// 手入力後の形式変更の検査を複数のプロセスに分けるときの担当。"0/5" なら 5 つに分けた最初の分（Tools/verify_ui_integration.py）。未設定なら全組み合わせ。
+        case nativeSavePart = "KAITOFINDER_NATIVE_SAVE_PART"
         /// Finder と同じ実入力を外部ツールに送らせる要求 file（Tools/verify_finder_interactions.py）。未設定なら skip する。
         case finderInputRequest = "KAITOFINDER_FINDER_INPUT_REQUEST"
         /// 最近使った項目を起動をまたいで検査するときの段階（Tools/verify_ui_integration.py）。未設定なら skip する。

@@ -25,7 +25,7 @@ AXUIElementSetMessagingTimeout(application, 1)
 _ = AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
 let deadline = Date().addingTimeInterval(5)
 var observedTitles = Set<String>()
-var observedFilenameValues: [String]?
+var failure: String?
 while Date() < deadline {
     let windows = attribute(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
     var queue = windows, visited: [AXUIElement] = [], buttons: [AXUIElement] = []
@@ -45,6 +45,9 @@ while Date() < deadline {
             queue.append(value as! AXUIElement)
         }
     }
+    // Report why the last complete pass failed. A pass that the deadline cut off proves nothing.
+    let isComplete = queue.isEmpty || visited.count >= 2_000
+    func fail(_ reason: @autoclosure () -> String) { if isComplete || failure == nil { failure = reason() } }
     // The dedicated test opens one temporary save panel at a time.
     if buttons.count == 1 {
         if let expectedName = request["expectedName"] as? String {
@@ -53,14 +56,25 @@ while Date() < deadline {
                     && (attribute($0, kAXValueAttribute) as? String) == expectedName
             }
             guard fields.count == 1 else {
-                observedFilenameValues = visited.filter { (attribute($0, kAXRoleAttribute) as? String) == kAXTextFieldRole }
+                let values = visited.filter { (attribute($0, kAXRoleAttribute) as? String) == kAXTextFieldRole }
                     .compactMap { attribute($0, kAXValueAttribute) as? String }
+                fail("The native filename field does not uniquely match \(expectedName); observed: \(values).")
                 // The re-presented out-of-process panel may briefly show its previous text.
                 if Date() < deadline {
                     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
                     continue
                 }
                 break
+            }
+            if let expectedTag = request["expectedTag"] as? String {
+                // A token's text is on the token inside the Tags field. A panel that lost its settings shows an empty field.
+                guard visited.contains(where: { element in
+                    [kAXValueAttribute, kAXTitleAttribute].contains { attribute(element, $0) as? String == expectedTag }
+                }) else {
+                    fail("The native Tags field does not show \(expectedTag).")
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                    continue
+                }
             }
             if let enteredName = request["enteredName"] as? String {
                 guard AXUIElementSetAttributeValue(fields[0], kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success,
@@ -180,11 +194,8 @@ while Date() < deadline {
         }
         exit(0)
     }
+    fail("A unique enabled Save button was not found in the verification app; button titles: \(observedTitles.sorted()).")
     RunLoop.current.run(until: Date().addingTimeInterval(0.05))
 }
-if let expectedName = request["expectedName"] as? String, let values = observedFilenameValues {
-    fputs("The native filename field does not uniquely match \(expectedName); observed: \(values).\n", stderr)
-} else {
-    fputs("A unique enabled Save button was not found in the verification app; button titles: \(observedTitles.sorted()).\n", stderr)
-}
+fputs((failure ?? "The verification app was not examined before the deadline.") + "\n", stderr)
 exit(1)
