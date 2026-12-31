@@ -197,13 +197,14 @@ solid でない暗号化 RAR はプレビューのたびに鍵を導出する。
 | 不具合 | commit | テスト |
 |---|---|---|
 | 形式や分割を変えた後のパネルで、名前の拡張子が正しくない、タグが消える、「保存」を押しても応答が返らない | `3d9f9b0` | `testFilenameChangeReopensInANewPanelWithTheSameSettings`、`testPresentedSavePanelSwitchesFormatsAfterEditingTheName` |
-| 拡張子を隠したまま分割を始めると、tar.gz の名前が `review.gz.001` になって保存を断られ、続けて形式を変えると `review.gz.7z.001` のような名前で保存する | `34b21af` | `testSplitNamesKeepTheWholeExtensionOfEveryFormat`、`testSplitSourceStartsWithTheWholeExtensionOfEveryFormat`、`testPresentedSplitKeepsTheWholeExtensionThatWasHidden` |
+| 拡張子を隠したまま分割を始めると、tar.gz の名前が `review.gz.001` になって保存を断られ、続けて形式を変えると `review.gz.7z.001` のような名前で保存する | `34b21af`、`c89f82b` | `testSplitNamesKeepTheWholeExtensionOfEveryFormat`、`testSplitSourceStartsWithTheWholeExtensionOfEveryFormat`、`testAnotherSplitSizeKeepsTheTypedNameOfASplitSource`、`testPresentedSplitKeepsTheWholeExtensionThatWasHidden` |
 | タグの入力欄に編集が残っているときに形式や分割を変えると、最後に入力したタグが失われる | `6099050` | `testFilenameChangeKeepsTheTagsThatTheClosingPanelReports` |
 
 この節の測定は 2026-12-31 に、macOS 27.3（26C62）の Mac mini 一台で、実際の保存パネルを開いて行った。
 
 - 旧版は `ArchiveSavePanel.swift` だけを `9810296` に戻したビルド、新版は `6099050` と注釈だけが違うビルド。どちらも Debug。※の行の新版は、
   後の二つの修正が入っていない `3d9f9b0`。開き直しの処理は 0.14.1 も旧版と同じだが、これはソースで比べただけで、0.14.1 そのものは測っていない。
+- `c89f82b` は `6099050` の後に名前の規則を直した版で、下の「分割書庫のパネル」の項目だけがこの版の測定を含む。ほかの数値はこの版で測り直していない。
 - **入力はツールが送った合成入力で、人の操作ではない。** 回数は決めた条件を繰り返した数で、実際の使用でどのくらい起きるかは表さない。
 - 狙った状態に達しなかった回は「無効」とし、失敗と分けて数えた。断りのない行に無効はない。
 - 「強制」は、パネルを閉じた直後にアプリの main queue を進め、すぐに開き直させる条件。旧版では、これで設定が片付けより先に書かれた。
@@ -230,6 +231,12 @@ solid でない暗号化 RAR はプレビューのたびに鍵を導出する。
 - 分割の名前: 形式・元の名前・入力した名前・隠したままの形式の変更を組み合わせた 45 通りを、分割する場合としない場合で比べた。40 通りは分割しないときの
   名前に `.001` を付けた名前で保存先が確定した。形式に合わない名前（tar.gz に `notes.gz` など）を入力した 5 通りは、どちらの場合も断られた。
   測ったのは、名前の処理は新版と同じで、タグの引き継ぎが途中の版。
+- 分割書庫のパネル（開いたときから分割中）: 名前を入力し、そのまま保存する場合と、「元と同じ」を「サイズを指定…」に変えてから保存する場合を、
+  tar.gz の 8 通りと zip の 3 通りの名前で比べた（各 1 回）。どの名前でも結果は同じ。形式の拡張子がある 5 通り（`notes.tar.gz`、
+  `notes.tar.gz.001` など）は `.001` が一つ付いた名前で保存先が確定し、ない 6 通り（`notes`、`notes.001` など）は断られた。入力の約 0.5 秒後に
+  読んだ `isExtensionHidden` は、すべて false だった。`34b21af` の規則は、この値が true のうちに選び直すと `notes.tar.gz.tar.gz.001` のような
+  名前を作る。実際のパネルでは再現していないが、値に頼らない規則に直した（`c89f82b`）。直した後も 11 通りの結果は同じで（各 1 回）、保存パネルを
+  作るテストを含む 93 件（うち 8 件は skip）と、分割の名前を実際のパネルで確かめる 2 件のテスト（各 3 回）は成功した。
 - 拡張子を隠したまま分割する 6 通りの操作は、新版で失敗 0。旧版は失敗 3、無効 3。無効の 3 回は、開いた時点の名前がすでに誤っていて、
   検査の前提を満たさなかった。
 - タグ: 入力の仕方と変更の仕方の 7 通りを 20 回ずつ行い、新版は 140 回すべてで、入力したタグが確定まで残った。旧版は 7 通りを 1 回ずつ行い、すべて失った。
