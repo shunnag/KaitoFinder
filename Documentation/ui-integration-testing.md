@@ -9,7 +9,7 @@ GyoshukuKit の 2026-10-08 probe で確認済みのため、Xcode 26 でのビ�
 `.github/workflows/ci.yml` は Xcode 27 / macOS 27 で Debug の全 testable を試験し、
 Xcode 27 で作った同じ app-hosted bundle を macOS 26 / Xcode 26.6 で再コンパイルせず実行する。
 Debug は ad-hoc 署名・hardened runtime 無効。Release の署名済み製品は別途 Mac mini で確認する。
-毎回 `sevenzip`・`xz`・`zstd` を導入し、`/opt/homebrew/bin/` の実体を確認する。
+毎回 `sevenzip`・`xz`・`zstd`・`lz4` を導入し、`/opt/homebrew/bin/` の実体を確認する。
 `TEST_RUNNER_CI=1` をテストホストへ渡し、所要時間の assertion を緩和する。
 probe・外部操作用の変数は指定しない。
 PR と push だけ `KAITOFINDER_TEST_LANGUAGES` と `KAITOFINDER_TEST_MATRIX` を指定し、

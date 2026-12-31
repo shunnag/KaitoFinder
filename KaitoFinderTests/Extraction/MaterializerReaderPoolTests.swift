@@ -633,7 +633,7 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         }
         let whole = [(name: "content.bin", data: parts.reduce(into: Data()) { $0 += $1.data })]
         for (suffix, tool, options) in [("xz", ExternalTool.xz, ["-T4", "--block-size=1MiB"]), ("bz2", ExternalTool.bzip2, []),
-                                        ("lz4", "/opt/homebrew/bin/lz4", ["-q", "-m", "-BI"])] {
+                                        ("lz4", ExternalTool.lz4, ["-q", "-m", "-BI"])] {
             let directory = try ArchiveTestDirectory()
             try Self.write(whole, with: tool, options + ["content.bin"], in: directory)
             try await assertParkedReader(of: directory.url.appendingPathComponent("files/content.bin.\(suffix)"), in: directory,

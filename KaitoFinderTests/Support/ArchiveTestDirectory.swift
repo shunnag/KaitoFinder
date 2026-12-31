@@ -52,7 +52,7 @@ nonisolated final class ArchiveTestDirectory: Sendable {
     }
 }
 
-/// fixture を作る外部ツールの path。Homebrew のツール（7zz・xz・zstd）は Apple silicon の既定の prefix
+/// fixture を作る外部ツールの path。Homebrew のツール（7zz・xz・zstd・lz4）は Apple silicon の既定の prefix
 /// （/opt/homebrew）にある前提で、それ以外は macOS 付属のもの。別の場所に入れた環境ではここだけを変える。
 /// `ArchiveTestDirectory.run` は実行できないツールを要求したテストを XCTSkip にする。
 nonisolated enum ExternalTool {
@@ -70,6 +70,7 @@ nonisolated enum ExternalTool {
     static let sevenZip = "/opt/homebrew/bin/7zz"
     static let xz = "/opt/homebrew/bin/xz"
     static let zstd = "/opt/homebrew/bin/zstd"
+    static let lz4 = "/opt/homebrew/bin/lz4"
     static let appleArchive = "/usr/bin/aa"
     static let compressionTool = "/usr/bin/compression_tool"
 
