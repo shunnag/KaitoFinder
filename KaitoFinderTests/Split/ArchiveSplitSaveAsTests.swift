@@ -264,11 +264,6 @@ nonisolated final class ArchiveSplitSaveAsTests: XCTestCase {
         let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
         let gate = URL(fileURLWithPath: "/tmp/review.zip.001")
         let layout = ArchiveVolumeLayout(scheme: .numbered(stem: "review.zip", width: 3), volumes: [.init(url: gate, length: 65536)], openedVolumeIndex: 0)
-        func choose(_ index: Int, in save: ArchiveSavePanel) throws {
-            let choices = try XCTUnwrap(save.splitControls).choices
-            choices.selectItem(at: index)
-            XCTAssertTrue(choices.sendAction(choices.action, to: choices.target))
-        }
         for format in [GyoshukuKit.ArchiveFormat.zip, .tarGzip, .tarCompress] {
             store.preferences.defaultFormat = format
             let ext = ArchiveCreationPlan.filenameExtension(for: format), whole = "notes." + ext, upper = "NOTES." + ext.uppercased()
@@ -317,6 +312,117 @@ nonisolated final class ArchiveSplitSaveAsTests: XCTestCase {
                 XCTAssertTrue(save.isReconfiguring, "\(ext) from a split source \(sourceLayout != nil)")
             }
         }
+    }
+
+    /// 表示中のパネルで分割をやめると、形式を変えたときと同じ規則で、ほかの形式のアーカイブの拡張子を一つ置き換える。
+    /// 形式の拡張子で終わる名前は、その前にほかの拡張子があっても、入力したまま残す。
+    @MainActor func testEndingTheSplitReplacesTheExtensionOfAnotherFormat() async throws {
+        let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
+        let gate = URL(fileURLWithPath: "/tmp/review.zip.001")
+        let layout = ArchiveVolumeLayout(scheme: .numbered(stem: "review.zip", width: 3), volumes: [.init(url: gate, length: 65536)], openedVolumeIndex: 0)
+        let cases: [(format: GyoshukuKit.ArchiveFormat, names: [(entered: String, ended: String)])] = [
+            (.tarGzip, [("backup.zip", "backup.tar.gz"), ("backup.zip.001", "backup.tar.gz"), ("BACKUP.ZIP", "BACKUP.tar.gz"),
+                        ("notes.tar", "notes.tar.gz"), ("notes.tar.xz.001", "notes.tar.gz"), ("notes.v1.2.7z", "notes.v1.2.tar.gz"),
+                        ("backup.tar.zip", "backup.tar.tar.gz"),
+                        ("backup.zip.tar.gz", "backup.zip.tar.gz"), ("backup.zip.tar.gz.001", "backup.zip.tar.gz"), ("backup.zip.tgz", "backup.zip.tgz"),
+                        // .gz だけの名前は、どの形式のアーカイブの拡張子でもない。
+                        ("notes.gz", "notes.gz.tar.gz"), ("notes.v1.2", "notes.v1.2.tar.gz"), (".zip", ".zip.tar.gz")]),
+            (.zip, [("notes.tar.gz", "notes.zip"), ("notes.tgz.001", "notes.zip"), ("notes.tar.gz.zip", "notes.tar.gz.zip"), ("notes.gz", "notes.gz.zip")]),
+            (.tar, [("notes.tar.gz", "notes.tar"), ("backup.zip", "backup.tar"), ("backup.zip.tar", "backup.zip.tar")])]
+        for (format, names) in cases {
+            store.preferences.defaultFormat = format
+            for (entered, name) in names {
+                for isHidden in [true, false] {
+                    let save = ArchiveSavePanel(sources: [], existingURL: gate, store: store, sourceLayout: layout)
+                    var ended: [(NSApplication.ModalResponse) -> Void] = []
+                    save.presentationHandlerForTesting = { ended.append($0) }
+                    save.begin { _ in }
+                    defer { save.cancel() }
+                    save.panel.nameFieldStringValue = entered
+                    save.panel.isExtensionHidden = isHidden
+                    let label = "\(format) from '\(entered)' hidden \(isHidden)"
+                    try choose(0, in: save)
+                    XCTAssertTrue(save.isReconfiguring, label)
+                    guard save.isReconfiguring else { continue }
+                    ended[0](.cancel)
+                    try await waitUntil { ended.count == 2 }
+                    XCTAssertEqual(save.panel.nameFieldStringValue, name, label)
+                    XCTAssertNoThrow(try save.panel(save.panel, validate: gate.deletingLastPathComponent().appendingPathComponent(name)), label)
+                    let typed = entered.hasSuffix(".001") ? String(entered.dropLast(4)) : entered
+                    for previous in typed == name ? [] : ArchivePreferences.formats where previous != format {
+                        XCTAssertEqual(save.controller.filenameByChangingFormat(typed, previousExtension: ArchiveCreationPlan.filenameExtension(for: previous)),
+                                       name, "Changing the format from \(previous) gives the same name, \(label)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// 分割を始めるときの名前は、ほかの形式の拡張子を置き換えない。続けて分割をやめると、分割中の名前から決める。
+    /// 拡張子を隠したままのパネルは、分割しないで保存する名前と同じく形式の拡張子を足すので、やめてもその名前が残る。
+    @MainActor func testEndingTheSplitFollowsTheNameShownWhileSplitting() async throws {
+        let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
+        store.preferences.defaultFormat = .tarGzip
+        for (entered, isHidden, split, name) in [("backup.zip", false, "backup.zip.001", "backup.tar.gz"),
+                                                 ("backup.zip.001", false, "backup.zip.001", "backup.tar.gz"),
+                                                 ("backup.zip", true, "backup.zip.tar.gz.001", "backup.zip.tar.gz"),
+                                                 ("backup.zip.001", true, "backup.zip.001.tar.gz.001", "backup.zip.001.tar.gz"),
+                                                 ("notes", true, "notes.tar.gz.001", "notes.tar.gz")] {
+            let save = ArchiveSavePanel(sources: [], existingURL: URL(fileURLWithPath: "/tmp/review.zip"), store: store)
+            var ended: [(NSApplication.ModalResponse) -> Void] = []
+            save.presentationHandlerForTesting = { ended.append($0) }
+            save.begin { _ in }
+            defer { save.cancel() }
+            save.panel.nameFieldStringValue = entered
+            save.panel.isExtensionHidden = isHidden
+            let label = "'\(entered)' hidden \(isHidden)"
+            func finishReopening() async throws {
+                guard save.isReconfiguring else { return }
+                let count = ended.count
+                ended[count - 1](.cancel)
+                try await waitUntil { ended.count == count + 1 }
+            }
+            try choose(try XCTUnwrap(save.splitControls).choices.numberOfItems - 1, in: save)
+            XCTAssertEqual(save.isReconfiguring, entered != split, label)
+            try await finishReopening()
+            XCTAssertEqual(save.panel.nameFieldStringValue, split, label)
+            try choose(0, in: save)
+            XCTAssertTrue(save.isReconfiguring, label)
+            try await finishReopening()
+            XCTAssertEqual(save.panel.nameFieldStringValue, name, label)
+        }
+    }
+
+    /// 開く前のパネルで分割をやめても、入力した名前からは .001 を除くだけで、拡張子は足しも置き換えもしない。
+    /// 1 ファイルの圧縮を選べるのは新規アーカイブのパネルだけで、分割の選択はない。
+    @MainActor func testEndingTheSplitBeforePresentationOnlyRemovesTheVolumeSuffix() throws {
+        let directory = try ArchiveTestDirectory(), source = directory.url.appendingPathComponent("report.pdf")
+        try Data("single file".utf8).write(to: source)
+        let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
+        store.preferences.defaultFormat = .tarGzip
+        let gate = URL(fileURLWithPath: "/tmp/review.zip.001")
+        let layout = ArchiveVolumeLayout(scheme: .numbered(stem: "review.zip", width: 3), volumes: [.init(url: gate, length: 65536)], openedVolumeIndex: 0)
+        for (entered, name) in [("backup.zip.001", "backup.zip"), ("backup.zip", "backup.zip"), ("notes.001", "notes"), ("notes.tar.gz.001", "notes.tar.gz"),
+                                ("", ""), (".001", "")] {
+            for isHidden in [true, false] {
+                let save = ArchiveSavePanel(sources: [], existingURL: gate, store: store, sourceLayout: layout)
+                save.panel.nameFieldStringValue = entered
+                save.panel.isExtensionHidden = isHidden
+                try choose(0, in: save)
+                XCTAssertFalse(save.isReconfiguring, "'\(entered)' hidden \(isHidden)")
+                XCTAssertEqual(save.panel.nameFieldStringValue, name, "'\(entered)' hidden \(isHidden)")
+                XCTAssertFalse(save.controller.offersSingleStream)
+            }
+        }
+        let creation = ArchiveSavePanel(sources: [source], store: store)
+        XCTAssertTrue(creation.controller.offersSingleStream)
+        XCTAssertNil(creation.splitControls)
+    }
+
+    @MainActor private func choose(_ index: Int, in save: ArchiveSavePanel) throws {
+        let choices = try XCTUnwrap(save.splitControls).choices
+        choices.selectItem(at: index)
+        XCTAssertTrue(choices.sendAction(choices.action, to: choices.target))
     }
 
     @MainActor func testSplitAccessoryFitsEveryLanguageWithEncryption() throws {
