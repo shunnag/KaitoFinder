@@ -201,7 +201,7 @@ nonisolated final class ArchiveSplitSaveAsTests: XCTestCase {
                 store.preferences.defaultFormat = format
             }
             for (entered, isHidden, name) in !isRepresentative ? [] : [("typed", true, "typed." + ext), ("notes.v1.2", true, "notes.v1.2." + ext), ("disk.001", true, "disk.001." + ext),
-                                              ("notes.gz", false, "notes.gz"), ("edited." + ext.uppercased(), false, "edited." + ext.uppercased())] {
+                                              ("disk." + ext + ".001", true, "disk." + ext), ("notes.gz", false, "notes.gz"), ("edited." + ext.uppercased(), false, "edited." + ext.uppercased())] {
                 let save = ArchiveSavePanel(sources: [], existingURL: directory.url.appendingPathComponent("review.zip"), store: store)
                 let choices = try XCTUnwrap(save.splitControls).choices
                 save.panel.nameFieldStringValue = entered
@@ -226,6 +226,35 @@ nonisolated final class ArchiveSplitSaveAsTests: XCTestCase {
             choices.selectItem(at: choices.numberOfItems - 1)
             XCTAssertTrue(choices.sendAction(choices.action, to: choices.target))
             XCTAssertEqual(save.panel.nameFieldStringValue, "review." + ext + ".001", "Another size keeps the name")
+        }
+    }
+
+    /// 分割中のパネルで入力した名前は、そのまま先頭巻の名前になる。`isExtensionHidden` が隠したままの値でも、サイズの選び直しで拡張子を足さない。
+    @MainActor func testAnotherSplitSizeKeepsTheTypedNameOfASplitSource() throws {
+        let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
+        for format in [GyoshukuKit.ArchiveFormat.zip, .tarGzip, .tarCompress] {
+            store.preferences.defaultFormat = format
+            let ext = ArchiveCreationPlan.filenameExtension(for: format), gate = URL(fileURLWithPath: "/tmp/review.zip.001")
+            let layout = ArchiveVolumeLayout(scheme: .numbered(stem: "review.zip", width: 3), volumes: [.init(url: gate, length: 65536)], openedVolumeIndex: 0)
+            // 拡張子のない二つは、サイズを変えずに保存したときと同じく、形式に合わない名前として断られる。
+            for (entered, name, isAccepted) in [("notes." + ext, "notes." + ext + ".001", true), ("notes." + ext + ".001", "notes." + ext + ".001", true),
+                                                ("NOTES." + ext.uppercased(), "NOTES." + ext.uppercased() + ".001", true),
+                                                ("notes", "notes.001", false), ("notes.001", "notes.001", false)] {
+                for isHidden in [true, false] {
+                    let save = ArchiveSavePanel(sources: [], existingURL: gate, store: store, sourceLayout: layout)
+                    let choices = try XCTUnwrap(save.splitControls).choices
+                    save.panel.nameFieldStringValue = entered
+                    save.panel.isExtensionHidden = isHidden
+                    XCTAssertEqual(save.panel.nameFieldStringValue, entered)
+                    XCTAssertEqual(save.panel.isExtensionHidden, isHidden)
+                    choices.selectItem(at: choices.numberOfItems - 1)
+                    XCTAssertTrue(choices.sendAction(choices.action, to: choices.target))
+                    XCTAssertEqual(save.panel.nameFieldStringValue, name, "\(entered) hidden \(isHidden)")
+                    let url = gate.deletingLastPathComponent().appendingPathComponent(save.panel.nameFieldStringValue)
+                    if isAccepted { XCTAssertNoThrow(try save.panel(save.panel, validate: url)) }
+                    else { XCTAssertThrowsError(try save.panel(save.panel, validate: url)) }
+                }
+            }
         }
     }
 

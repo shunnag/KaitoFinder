@@ -162,11 +162,13 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     /// いま保存したときに付く名前。分割の `.001` は含めない。
     ///
     /// 拡張子を隠している間の名前欄は、候補のままなら最後の拡張子だけを、入力し直した後は本体だけを返す。どちらにも形式の拡張子をすべて付ける。
+    /// 分割中のパネルは拡張子を隠さず、入力した名前をそのまま使うので、何も足さない。`isExtensionHidden` は名前より遅れて変わるため、
+    /// 分割中かどうかは表示した名前で見分ける。
     private var completeFilename: String {
         let entered = panel.nameFieldStringValue, base = Self.strippingFirstVolumeSuffix(entered)
-        // 先頭巻の名前には、隠している設定のままでも拡張子がすべて付いている。
+        // 分割していないパネルでも、拡張子と .001 まで入力した名前には足さない。
         let isFirstVolume = base != entered && controller.filenameStem(base) != base
-        guard panel.isExtensionHidden, !isFirstVolume, !entered.isEmpty else { return base }
+        guard panel.isExtensionHidden, !Self.hasFirstVolumeSuffix(configuredFilename), !isFirstVolume, !entered.isEmpty else { return base }
         return (entered == configuredFilename ? suggestedStem : entered) + "." + controller.filenameExtension
     }
     /// 拡張子を隠して開くときの名前。AppKit が隠すのは最後の拡張子だけなので、本体にはそれだけを付ける。
