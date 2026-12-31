@@ -423,7 +423,9 @@ nonisolated final class VolumeHashProofTests: XCTestCase {
         var fileSystem = statfs()
         try check(fstatfs(directory.fd, &fileSystem) == 0)
         let output = try fixture.run("/usr/sbin/diskutil", ["info", "-plist", fileSystem.mountPoint])
-        let description = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(output.utf8), format: nil) as? [String: Any])
+        // run は標準エラーも返す。CI の diskutil は、そこへ一覧と関係のない記録を書く。
+        let start = try XCTUnwrap(output.range(of: "<?xml")).lowerBound, end = try XCTUnwrap(output.range(of: "</plist>")).upperBound
+        let description = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(output[start..<end].utf8), format: nil) as? [String: Any])
         XCTAssertEqual(VolumePublishOperations().isSolidState(directory), description["SolidState"] as? Bool ?? false)
     }
 

@@ -407,6 +407,8 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
 
     /// サムネイル二つとプレビュー一つの本文を同時に読んでも、それぞれの内容になる。
     @MainActor func testTwoThumbnailsAndAPreviewReadAtTheSameTime() async throws {
+        // 三つの読み取りは協調スレッドを止めたまま待つ。コアが三つ以下だと、三つ目が始まらないことがある。
+        try XCTSkipUnless(ProcessInfo.processInfo.activeProcessorCount > 3, "同時に三つ止めるには、四つ以上のコアが要る")
         let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("concurrent.zip")
         // 形式の判定と一覧の読み取りが触れる先頭と末尾を、ほかの項目で離しておく。
         let items = [(name: "head.bin", data: Self.data(1, count: 1 << 20)), (name: "a.png", data: Self.data(2, count: 5_000)),
