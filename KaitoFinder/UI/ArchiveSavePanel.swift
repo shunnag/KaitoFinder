@@ -416,12 +416,27 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         panel.currentContentType = splitControls?.isSplitting == true ? nil : controller.allowedContentTypes.first
     }
 
+    /// 表示中か。表示中の名前は変えられないので、変えるときは開き直す。
+    private var isPresented: Bool {
+        guard completionHandler != nil else { return false }
+        #if DEBUG
+        if presentationHandlerForTesting != nil { return true }
+        #endif
+        return panel.isVisible
+    }
+
     private func changeSplitChoice() {
         let entered = panel.nameFieldStringValue, isSplitting = splitControls?.isSplitting == true
-        let name = isSplitting ? Self.appendingFirstVolumeSuffix(completeFilename) : Self.strippingFirstVolumeSuffix(entered)
+        // 表示中のパネルに形式の型を設定し直すと、拡張子まである名前にも AppKit が拡張子を足す。分割しないまま選び直したときは、何も変えない。
+        // 選択肢はもう変わっているので、それまで分割中だったかどうかは、前に設定した型で見分ける。
+        guard isSplitting || panel.allowedContentTypes.isEmpty else { return }
+        // 分割をやめるときは、同じ理由で、名前が変わらなくても開き直す。足りない拡張子はここで付ける。
+        let endsSplit = !isSplitting && isPresented
+        var name = isSplitting ? Self.appendingFirstVolumeSuffix(completeFilename) : Self.strippingFirstVolumeSuffix(entered)
+        if endsSplit, !name.isEmpty, controller.filenameStem(name) == name { name += "." + controller.filenameExtension }
         refreshSplitContentType()
-        guard name != entered else { return }
-        if panel.isVisible, completionHandler != nil {
+        guard endsSplit || name != entered else { return }
+        if isPresented {
             prepareFilenameChange(name)
             resizeAnimation?.stop(); resizeAnimation = nil; layoutGeneration += 1
             panel.animationBehavior = .none
@@ -867,6 +882,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         let completed = completionHandler
         completionHandler = nil
         pendingFilenameChange = nil
+        closingTagsObservation = nil
         parentWindow = nil
         formatPopup.isEnabled = true
         panel.animationBehavior = initialAnimationBehavior

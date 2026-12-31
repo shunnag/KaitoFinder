@@ -717,8 +717,8 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
             throw XCTSkip("Run Tools/verify_ui_integration.py for native Save confirmation")
         }
         let request = URL(fileURLWithPath: path), completed = request.deletingPathExtension().appendingPathExtension("done")
-        for (initial, target, endsSplit) in [(GyoshukuKit.ArchiveFormat.tarGzip, GyoshukuKit.ArchiveFormat.sevenZip, true),
-                                             (.zip, .tarXZ, true), (.tarBzip2, .zip, false)] {
+        for (initial, target, endsSplit, retypes) in [(GyoshukuKit.ArchiveFormat.tarGzip, GyoshukuKit.ArchiveFormat.sevenZip, true, false),
+                                                      (.zip, .tarXZ, true, false), (.tarBzip2, .zip, false, false), (.zip, .tarGzip, false, true)] {
             let directory = try ArchiveTestDirectory(), source = directory.url.appendingPathComponent("review.zip")
             try Data(count: 100_000).write(to: source)
             let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
@@ -755,6 +755,11 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
                             "selectedFormat": ArchiveSavePanelController.title(for: target)])
             try await scenarioWait {
                 save.controller.format == target && !save.isReconfiguring && save.panel.isVisible && save.panel.sheetParent === parent
+            }
+            if retypes {
+                // .001 を付けずに入力した名前は、分割をやめても変わらない。それでも開き直さないと、拡張子が重なる。
+                try await edit(["expectedName": renamed + ".001", "enteredName": renamed])
+                try await scenarioWait { save.panel.nameFieldStringValue == renamed }
             }
             if !endsSplit { try await split(0) }
             let finalName = endsSplit ? renamed + ".001" : renamed

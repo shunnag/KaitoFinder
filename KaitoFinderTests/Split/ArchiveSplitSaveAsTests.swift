@@ -258,6 +258,67 @@ nonisolated final class ArchiveSplitSaveAsTests: XCTestCase {
         }
     }
 
+    /// 表示中のパネルで分割をやめると、名前が変わらなくても、形式の拡張子まで付いた名前で開き直す。表示したまま型を戻すと、AppKit が拡張子を重ねる。
+    /// 空の名前は空のまま残す。分割しないまま選び直しても、型には触れない。
+    @MainActor func testEndingTheSplitReopensThePanelWithTheWholeName() async throws {
+        let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
+        let gate = URL(fileURLWithPath: "/tmp/review.zip.001")
+        let layout = ArchiveVolumeLayout(scheme: .numbered(stem: "review.zip", width: 3), volumes: [.init(url: gate, length: 65536)], openedVolumeIndex: 0)
+        func choose(_ index: Int, in save: ArchiveSavePanel) throws {
+            let choices = try XCTUnwrap(save.splitControls).choices
+            choices.selectItem(at: index)
+            XCTAssertTrue(choices.sendAction(choices.action, to: choices.target))
+        }
+        for format in [GyoshukuKit.ArchiveFormat.zip, .tarGzip, .tarCompress] {
+            store.preferences.defaultFormat = format
+            let ext = ArchiveCreationPlan.filenameExtension(for: format), whole = "notes." + ext, upper = "NOTES." + ext.uppercased()
+            let alias = "notes." + (ArchiveCreationPlan.acceptedExtensions(for: format).last ?? ext)
+            for (entered, name) in [("notes", whole), (whole, whole), ("notes.001", whole), (whole + ".001", whole), (upper, upper), (alias, alias),
+                                    ("", ""), (".001", "")] {
+                for isHidden in [true, false] {
+                    let save = ArchiveSavePanel(sources: [], existingURL: gate, store: store, sourceLayout: layout), closed = save.panel
+                    var ended: [(NSApplication.ModalResponse) -> Void] = []
+                    save.presentationHandlerForTesting = { ended.append($0) }
+                    save.begin { _ in }
+                    defer { save.cancel() }
+                    closed.nameFieldStringValue = entered
+                    closed.isExtensionHidden = isHidden
+                    let label = "\(ext) from '\(entered)' hidden \(isHidden)"
+                    try choose(0, in: save)
+                    XCTAssertTrue(save.isReconfiguring, label)
+                    guard save.isReconfiguring else { continue }
+                    ended[0](.cancel)
+                    try await waitUntil { ended.count == 2 }
+                    XCTAssertFalse(save.panel === closed, label)
+                    XCTAssertEqual(save.panel.nameFieldStringValue, name, label)
+                    XCTAssertFalse(save.panel.isExtensionHidden, label)
+                    if !name.isEmpty {
+                        XCTAssertNoThrow(try save.panel(save.panel, validate: gate.deletingLastPathComponent().appendingPathComponent(name)), label)
+                    }
+                    let type = save.panel.currentContentType
+                    try choose(0, in: save)
+                    XCTAssertFalse(save.isReconfiguring, "The same choice again changes nothing, \(label)")
+                    XCTAssertEqual(save.panel.currentContentType, type, "The same choice again changes nothing, \(label)")
+                }
+            }
+            // .001 まで入力した名前は、サイズを選び直しても、そこから分割を始めても、開き直さない。その後で分割をやめると開き直す。
+            for sourceLayout in [layout, nil] {
+                let save = ArchiveSavePanel(sources: [], existingURL: URL(fileURLWithPath: "/tmp/review.zip"), store: store, sourceLayout: sourceLayout)
+                save.presentationHandlerForTesting = { _ in }
+                save.begin { _ in }
+                defer { save.cancel() }
+                save.panel.nameFieldStringValue = whole + ".001"
+                save.panel.isExtensionHidden = false
+                try choose(try XCTUnwrap(save.splitControls).choices.numberOfItems - 1, in: save)
+                XCTAssertFalse(save.isReconfiguring, "\(ext) from a split source \(sourceLayout != nil)")
+                XCTAssertEqual(save.panel.nameFieldStringValue, whole + ".001")
+                save.panel.nameFieldStringValue = whole
+                try choose(0, in: save)
+                XCTAssertTrue(save.isReconfiguring, "\(ext) from a split source \(sourceLayout != nil)")
+            }
+        }
+    }
+
     @MainActor func testSplitAccessoryFitsEveryLanguageWithEncryption() throws {
         let layout = ArchiveVolumeLayout(scheme: .numbered(stem: "original.zip", width: 3),
             volumes: [.init(url: URL(fileURLWithPath: "/tmp/original.zip.001"), length: 65536)], openedVolumeIndex: 0)
