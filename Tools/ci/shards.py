@@ -49,7 +49,6 @@ X27_S1 = (
     "ArchiveNewFolderEditTests",
     "ArchivePasswordEditingTests",
     "ArchivePasswordTests",
-    "ArchivePasswordUITests",
     "ArchivePreferencesTests",
     "ArchivePreferencesUITests",
     "ArchivePreviewSidebarTests",
@@ -62,6 +61,7 @@ X27_S1 = (
     "AsyncSearchFilterTests",
     "BatchImportExportProbeTests",
     "BatchImportTests",
+    "ByteProgressIntegrationTests",
     "CompressedTarDeferredSaveTests",
     "CompressedTarNonAPFSTests",
     "CompressionThreadPreferenceTests",
@@ -79,6 +79,7 @@ X27_S1 = (
     "ImmediateSplitSaveTests",
     "LHAUpdateNonAPFSTests",
     "LargeArchiveTests",
+    "MaterializerReaderPoolTests",
     "MenuWordingTests",
     "ParallelExtractionTests",
     "PendingWorkRegistryTests",
@@ -97,7 +98,6 @@ X27_S1 = (
     "SplitSaveDocumentUITests",
     "SplitSaveRecoveryUITests",
     "TarBackslashExtractionTests",
-    "VerificationRecordTests",
     "VolumeSetPublisherTests",
     "WordingAcceptanceTests",
 )
@@ -122,7 +122,6 @@ M26_S1 = (
     "ArchiveSaveAsTests",
     "ArchiveSplitVolumeTests",
     "ArchiveUndoStackTests",
-    "ArchiveWriteProgressTests",
     "AutosaveIsolationTests",
     "ByteProgressIntegrationTests",
     "CompressedTarVerificationFailureTests",
@@ -136,6 +135,7 @@ M26_S1 = (
     "ExtractionProgressSheetTests",
     "LHAUpdateEditTests",
     "LHAUpdateFallbackTests",
+    "MaterializerReaderPoolTests",
     "NameIndexEquivalenceTests",
     "ScenarioConcurrencyTests",
     "ScenarioDiskTests",
@@ -149,9 +149,9 @@ M26_S1 = (
     "SoftwareUpdateTests",
     "SplitCancellationFollowupTests",
     "SplitSaveDocumentUITests",
-    "TarUpdateProjectionTests",
     "UISnapshotTests",
     "VolumePublishMountProbeTests",
+    "VolumeSetPublisherTests",
 )
 
 M26_S2 = (
@@ -175,8 +175,8 @@ M26_S2 = (
     "ArchiveSingleCopyEditTests",
     "ArchiveViewOptionsTests",
     "ArchiveWindowCascadeTests",
+    "ArchiveWindowOperationTests",
     "AsyncSearchFilterTests",
-    "BatchImportExportProbeTests",
     "BatchImportTests",
     "CompressedTarDeferredSaveTests",
     "CompressionThreadPreferenceTests",
@@ -210,9 +210,11 @@ PLATFORM_SKIPS = {
     "xcode-27": SKIP_CLASSES + CI_SKIP_METHODS,
     "macos-26": SKIP_CLASSES + CI_SKIP_METHODS + MACOS_26_SKIP_METHODS,
 }
+# 同じ環境の shard の合計時間で、最長が最短のこの倍率を超えたら、割り当てを見直すよう知らせる。
+SHARD_TIME_RATIO = 1.5
 EVERY_SHARD = ("ZZProcessHealthTests",)  # 各 shard の最後に実行し、その process の後始末を検査する。
 
-# CI の 2026-10-14 の class 中央値で、PR の代表範囲と毎晩の全件の両方を均等にする。
+# CI での class ごとの所要時間（shard report の durations）で、PR の代表範囲と毎晩の全件の両方を均等にする。
 # 最後は補集合にし、新規・改名 class も必ず実行する。ZZProcessHealthTests は全 shard に加える。
 SHARDS = {"xcode-27": (X27_S1,), "macos-26": (M26_S1, M26_S2)}
 
@@ -224,6 +226,7 @@ REPRESENTATIVE_ENV = {
 }
 IDENTIFIER = re.compile(r"^KaitoFinderTests/[A-Za-z_][A-Za-z0-9_]*/[A-Za-z_][A-Za-z0-9_]*(\(\))?$")
 TEST_CASE = re.compile(r"Test Case '-\[KaitoFinderTests\.(\w+) (\w+)\]' (?:passed|failed|skipped)")
+TEST_DURATION = re.compile(TEST_CASE.pattern + r" \((\d+(?:\.\d+)?) seconds\)")
 TEST_STARTED = re.compile(r"Test Case '-\[KaitoFinderTests\.(\w+) (\w+)\]' started")
 EXECUTED = re.compile(r"Executed (\d+) tests?")
 UNIFIED_LOG = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}[+-]\d{4} "
@@ -297,6 +300,15 @@ def normalize_test_log(text):
     return UNIFIED_LOG.sub("", text)
 
 
+def class_durations(*texts):
+    # 元ログと正規化後の両方に現れる結果を、二重に数えない。
+    seconds = {(cls, method): float(value) for text in texts for cls, method, value in TEST_DURATION.findall(text)}
+    totals = Counter()
+    for (cls, _), value in seconds.items():
+        totals[cls] += value
+    return {cls: round(total, 3) for cls, total in sorted(totals.items())}
+
+
 def report(platform, shard, count, scope, log, out, siblings_checkout=False, siblings_manifest=None):
     selectors(platform, shard, count)
     scope_env(scope)
@@ -325,7 +337,7 @@ def report(platform, shard, count, scope, log, out, siblings_checkout=False, sib
         metadata = json.loads(siblings_manifest.read_text())
         siblings = {name: metadata["repos"][name]["sha"] for name in SIBLINGS}
     data = dict(identity(), platform=platform, shard=shard, count=count, scope=scope,
-                siblings=siblings, executed=sorted(executed))
+                siblings=siblings, executed=sorted(executed), durations=class_durations(raw_text, text))
     write_json(out, data)
     return data
 
@@ -340,6 +352,19 @@ def selected(identifier, only, skip):
     relative = identifier.split("/", 1)[1]
     cls = test_class(identifier)
     return (not only or cls in only or relative in only) and cls not in skip and relative not in skip
+
+
+def shard_seconds(item):
+    # 所要時間は照合の対象ではない。記録のない report も受け付ける。
+    durations = item.get("durations")
+    return sum(durations.values()) if durations else None
+
+
+def imbalance(platform, seconds):
+    if None in seconds or max(seconds) <= SHARD_TIME_RATIO * min(seconds):
+        return None
+    return (f"注意: {platform} の shard の合計時間が偏っている（最長 {max(seconds):.0f} 秒、最短 {min(seconds):.0f} 秒、"
+            f"目安は {SHARD_TIME_RATIO} 倍以内）。")
 
 
 def verify(enumeration_path, reports_dir, summary=None, record_out=None):
@@ -364,8 +389,10 @@ def verify(enumeration_path, reports_dir, summary=None, record_out=None):
         if any(item[key] != enumerated[key] for key in ("sha", "tree")):
             raise ValueError("report と列挙結果の tree / sha が一致しません")
         grouped[platform][shard] = item
-    lines = ["### shard の実行範囲の照合", "", "| 環境 | shard | class 数 | テスト数 |", "| --- | --- | ---: | ---: |"]
+    lines = ["### shard の実行範囲の照合", "", "| 環境 | shard | class 数 | テスト数 | 合計時間 |",
+             "| --- | --- | ---: | ---: | ---: |"]
     counts = {}
+    warnings = []
     for platform, plan in SHARDS.items():
         count = len(plan) + 1
         if set(grouped[platform]) != set(range(1, count + 1)):
@@ -377,6 +404,9 @@ def verify(enumeration_path, reports_dir, summary=None, record_out=None):
         expected = {identifier for identifier in tests if selected(identifier, [], PLATFORM_SKIPS[platform])}
         observed = Counter()
         counts[platform] = {}
+        seconds = [shard_seconds(grouped[platform][shard]) for shard in range(1, count + 1)]
+        if warning := imbalance(platform, seconds):
+            warnings.append(warning)
         for shard in range(1, count + 1):
             item = grouped[platform][shard]
             executed = item["executed"]
@@ -390,12 +420,15 @@ def verify(enumeration_path, reports_dir, summary=None, record_out=None):
                                  f"不足={sorted(wanted - actual)} 余分={sorted(actual - wanted)}")
             observed.update(executed)
             counts[platform][str(shard)] = len(executed)
-            lines.append(f"| {platform} | {shard}/{count} | {len({test_class(i) for i in actual})} | {len(executed)} |")
+            duration = "—" if seconds[shard - 1] is None else f"{seconds[shard - 1]:.0f} 秒"
+            lines.append(f"| {platform} | {shard}/{count} | {len({test_class(i) for i in actual})} | {len(executed)} | {duration} |")
         required = Counter({identifier: count if test_class(identifier) in EVERY_SHARD else 1
                             for identifier in expected})
         every_count = sum(test_class(identifier) in EVERY_SHARD for identifier in expected)
         if observed != required or sum(observed.values()) != len(expected) + (count - 1) * every_count:
             raise ValueError(f"全 shard の実行件数が一致しません: {platform}")
+    if warnings:
+        lines.extend(["", *warnings])
     siblings = enumerated.get("siblings")
     same_siblings = (isinstance(siblings, dict) and set(siblings) == set(SIBLINGS)
                      and all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)

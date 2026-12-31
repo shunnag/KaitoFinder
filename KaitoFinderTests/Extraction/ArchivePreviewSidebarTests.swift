@@ -49,14 +49,7 @@ nonisolated final class ArchivePreviewSidebarTests: XCTestCase {
         window.makeKeyAndOrderFront(nil)
         window.makeMain()
         NSApp.activate()
-        // 協調的な前面化では host が前面になれない環境がある（ssh からの起動など）。前例と同じく前面になれなければ skip する。
-        let activationDeadline = ContinuousClock.now + .seconds(5)
-        while !NSApp.isActive, ContinuousClock.now < activationDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        guard NSApp.isActive else {
-            throw XCTSkip("テスト host が前面になれない環境では、メニューの送り先となる key window を検証できない")
-        }
+        try await requireActiveApplication("テスト host が前面になれない環境では、メニューの送り先となる key window を検証できない")
         try await waitUntil { window.isKeyWindow }
         window.makeFirstResponder(controller.outlineView)
         let delegate = AppDelegate(), menu = delegate.makeMenu()
@@ -277,9 +270,10 @@ nonisolated final class ArchivePreviewSidebarTests: XCTestCase {
         let split = try XCTUnwrap(controller.previewSidebar.parent as? NSSplitViewController)
         split.splitView.setPosition(split.splitView.bounds.width - 420, ofDividerAt: 0)
         try await scenarioWait { controller.previewSidebar.view.bounds.width > 410 }
-        try await Task.sleep(for: .milliseconds(500))
         let divider = try XCTUnwrap(split.splitView.accessibilityChildren()?.compactMap { $0 as? any NSAccessibilityProtocol }
             .first { $0.accessibilityRole() == .splitter })
+        // ドラッグの始点にするので、ウインドウではなく境界そのものの位置が落ち着くのを待つ。
+        try await waitUntilStable(for: .milliseconds(500)) { divider.accessibilityFrame() }
         let dividerFrame = divider.accessibilityFrame()
         let start = NSPoint(x: dividerFrame.midX, y: dividerFrame.midY)
         let end = NSPoint(x: start.x - 100, y: start.y)

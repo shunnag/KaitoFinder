@@ -229,7 +229,9 @@ nonisolated final class ArchiveErrorTextTests: XCTestCase {
 
     func testUserFacingCallSitesDoNotDescribeErrorEnumsDirectly() throws {
         let sources = [
-            "UI/ArchiveCreationController.swift", "UI/ArchiveWindowController.swift", "Model/Session/ArchiveCapabilities.swift",
+            "UI/ArchiveCreationController.swift", "UI/ArchiveWindowController.swift", "UI/ArchiveWindowController+OpenWith.swift",
+            "UI/ArchiveWindowController+DragAndDrop.swift", "UI/ArchiveWindowLayout.swift", "UI/ArchiveWindowOperation.swift",
+            "UI/ArchiveListFilterCoordinator.swift", "Model/Session/ArchiveCapabilities.swift",
             "UI/ArchiveMaterializationController.swift", "Editing/ArchiveIncomingFiles.swift", "Editing/ArchiveIncomingPasteboard.swift",
             "Extraction/ExtractionService.swift", "Extraction/ArchiveBatchExtraction.swift", "Editing/ArchiveImportPlan.swift",
             "Editing/ArchiveImportTransaction.swift", "Editing/ArchiveEditTransaction.swift", "Editing/ArchiveEditPlan.swift",

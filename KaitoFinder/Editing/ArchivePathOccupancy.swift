@@ -2,6 +2,8 @@ import Foundation
 
 /// 比較用のパスを数える。元レコードの同名・正準等価も、片方の削除で空きにしない。
 /// 成分ごとの木にし、深いパスでもすべての接頭辞文字列を複製しない。
+/// 衝突の規則は GyoshukuKit の Sources/GyoshukuKit/Editing/EditPathReservations.swift と対になっていて、editor を開く前に
+/// 同じ答えを出すために持つ。片方を変えるときはもう片方も合わせ、PathOccupancyParityTests で確かめる。
 nonisolated struct ArchivePathOccupancy: Sendable {
     private struct Node: Sendable {
         var children: [String: Int] = [:]

@@ -55,6 +55,7 @@ nonisolated final class VolumeSetPublication: Sendable {
     private let stagingLock: VolumePublishLock
     private let isNetworkVolume: Bool
     private let stampsProveContent: Bool
+    private let hashesConcurrently: Bool
     private let index: RecoverableWorkIndex
     private let renamer: VolumeExclusiveRename
     private let initialRecord: VolumePublishJournalRecord
@@ -66,11 +67,13 @@ nonisolated final class VolumeSetPublication: Sendable {
     private let metadataStore: ArchiveVolumeMetadataStore
 
     var stagingURL: URL { staging.url }
-    var workURL: URL { staging.url.appendingPathComponent("work", isDirectory: true).appendingPathComponent(initialRecord.workName) }
+    var workURL: URL {
+        staging.url.appendingPathComponent(VolumePublishArea.work.rawValue, isDirectory: true).appendingPathComponent(initialRecord.workName)
+    }
 
     private init(target: VolumeSetTarget, parent: VolumePublishDirectory, staging: VolumePublishDirectory,
                  journal: VolumePublishJournal, setLock: VolumePublishLock, stagingLock: VolumePublishLock,
-                 isNetworkVolume: Bool, stampsProveContent: Bool, index: RecoverableWorkIndex,
+                 isNetworkVolume: Bool, stampsProveContent: Bool, hashesConcurrently: Bool, index: RecoverableWorkIndex,
                  renamer: VolumeExclusiveRename, record: VolumePublishJournalRecord, options: ReaderOptions,
                  coordinationTimeout: TimeInterval, criticalSection: VolumePublishCriticalSection, operations: VolumePublishOperations,
                  metadataStore: ArchiveVolumeMetadataStore,
@@ -78,7 +81,7 @@ nonisolated final class VolumeSetPublication: Sendable {
         self.target = target; self.parent = parent; self.staging = staging; self.journal = journal
         self.setLock = setLock; self.index = index; self.renamer = renamer; initialRecord = record
         self.stagingLock = stagingLock; self.isNetworkVolume = isNetworkVolume
-        self.stampsProveContent = stampsProveContent
+        self.stampsProveContent = stampsProveContent; self.hashesConcurrently = hashesConcurrently
         self.options = options; self.coordinationTimeout = coordinationTimeout
         self.criticalSection = criticalSection; self.hook = hook; self.operations = operations; self.metadataStore = metadataStore
     }
@@ -98,6 +101,8 @@ nonisolated final class VolumeSetPublication: Sendable {
         let volume = try operations.volumeInfo(parent)
         // ns mtime を信頼できる APFS だけ。永続化せず、回復は従来の全文 hash を使う。
         let stampsProveContent = operations.allowsStampRecheck && volume.fileSystem == "apfs" && volume.hazard == nil
+        // 並べて hash するのは solid state と分かっている APFS だけ。これも永続化せず、回復は一つずつ hash する。
+        let hashesConcurrently = volume.fileSystem == "apfs" && volume.hazard == nil && operations.isSolidState(parent)
         let volumeRoot = try VolumePublishFS.volumeRoot(parent)
         try checkWorkLength(estimatedOutputLength, fileSystem: volume.fileSystem)
         if let hazard = volume.hazard, !target.allowHazardousVolume { throw VolumePublishError.hazardousVolume(hazard) }
@@ -120,8 +125,9 @@ nonisolated final class VolumeSetPublication: Sendable {
             // 読めず、どの公開のものとも判断できない兄弟は、この stem の未解決の公開の証拠にしない。
             guard previous.map({ $0.stem == stem }) ?? (indexedGate == plan.gateName) else { continue }
             let result = VolumePublishRecovery(index: index, operations: operations, metadataStore: metadataStore).recover(staging: url,
-                alreadyLockedGate: plan.gateName, options: options, presenter: target.filePresenter,
-                volume: volume, volumeRoot: volumeRoot, parent: parent)
+                alreadyLockedGate: plan.gateName, options: options, presenter: target.filePresenter) {
+                    VolumePublishRecovery.Discovery(parent: parent, volume: volume, root: volumeRoot)
+                }
             if case .recovered = result { continue }
             if case .owned = result { throw VolumePublishError.ownerAlive }
             // 片付けの後に読み直す。まだ読めて有効な done の journal だけが、この退避物を不問にする。
@@ -165,9 +171,9 @@ nonisolated final class VolumeSetPublication: Sendable {
             let journal = try VolumePublishJournal(staging: staging, create: true)
             try fault(.journalCreated)
             let renamer = try VolumeExclusiveRename(parent: parent, staging: staging, volume: volume)
-            _ = try staging.directory("work", create: true)
-            _ = try staging.directory("new", create: true)
-            _ = try staging.directory("old", create: true)
+            _ = try staging.directory(.work, create: true)
+            _ = try staging.directory(.new, create: true)
+            _ = try staging.directory(.old, create: true)
             let owner = journal.usesOwnerFallback ? try VolumePublishProcessIdentity.capture() : nil
             if journal.usesOwnerFallback, owner == nil { throw VolumePublishError.journalUnreadable }
             var record = VolumePublishJournalRecord(phase: .prepared, schemeTag: "numbered", stagingName: stagingName, stem: stem, width: width,
@@ -180,7 +186,7 @@ nonisolated final class VolumeSetPublication: Sendable {
             try staging.sync(); try parent.sync()
             try checkCancellation()
             return VolumeSetPublication(target: target, parent: parent, staging: staging, journal: journal, setLock: setLock,
-                stagingLock: stagingLock, isNetworkVolume: !volume.isLocal, stampsProveContent: stampsProveContent,
+                stagingLock: stagingLock, isNetworkVolume: !volume.isLocal, stampsProveContent: stampsProveContent, hashesConcurrently: hashesConcurrently,
                 index: index, renamer: renamer, record: record,
                 options: options, coordinationTimeout: coordinationTimeout,
                 criticalSection: criticalSection, operations: operations, metadataStore: metadataStore, hook: fault)
@@ -203,9 +209,7 @@ nonisolated final class VolumeSetPublication: Sendable {
             guard volumeSet == nil else { throw VolumePublishError.setChanged }
             return
         }
-        if let volumeSet {
-            guard ArchiveSetIdentity(volumeSet: volumeSet) == expected else { throw VolumePublishError.setChanged }
-        } else if expected.volumes.count != 1 { throw VolumePublishError.setChanged }
+        try ArchiveVolumeInput.verifyAssembledSet(volumeSet, matches: expected)
         try Self.verifyExpected(target, parent: parent)
         for old in initialRecord.oldVolumes {
             guard try old.matches(in: parent, useHash: initialRecord.hashesOldVolumes, checkCancellation: { try ArchiveImportPlan.checkCancellation(progress) }) else { throw VolumePublishError.setChanged }
@@ -245,18 +249,18 @@ nonisolated final class VolumeSetPublication: Sendable {
         defer { journal.release(); stagingLock.release(); setLock.release(); state.withLock { $0.finished = true } }
         var transaction = VolumePublishTransaction(parent: parent, staging: staging, journal: journal,
             renamer: renamer, index: index, record: initialRecord, operations: operations,
-            stagingLock: stagingLock, isNetworkVolume: isNetworkVolume, stampsProveContent: stampsProveContent,
+            stagingLock: stagingLock, isNetworkVolume: isNetworkVolume, stampsProveContent: stampsProveContent, hashesConcurrently: hashesConcurrently,
             metadataStore: metadataStore)
         var critical = false
         do {
             try checkCancellation(progress)
-            let work = try staging.directory("work")
+            let work = try staging.directory(.work)
             guard let info = try work.info(initialRecord.workName), info.isRegularFile, info.st_size > 0 else { throw VolumePublishError.invalidPlan }
-            try Self.checkWorkLength(UInt64(info.st_size), fileSystem: operations.volumeInfo(parent).fileSystem)
+            let volume = try operations.volumeInfo(parent)
+            try Self.checkWorkLength(UInt64(info.st_size), fileSystem: volume.fileSystem)
             let plan = try VolumePlan(totalLength: UInt64(info.st_size), schedule: target.schedule, scheme: target.scheme, layout: target.layout)
             try Self.checkOccupancy(plan: plan, oldCount: initialRecord.oldVolumes.count, parent: parent)
-            try Self.checkSpace(requiredOutput: 0, additionalWorkBytes: 0, largest: plan.largestVolume,
-                                available: operations.volumeInfo(parent).available)
+            try Self.checkSpace(requiredOutput: 0, additionalWorkBytes: 0, largest: plan.largestVolume, available: volume.available)
             let draft: ArchiveVolumeMetadata.PublicationDraft?
             if target.writesVolumeMetadata {
                 if let layout = target.layout, try VolumePublishFS.usesAppleDouble(parent) {
@@ -267,20 +271,20 @@ nonisolated final class VolumeSetPublication: Sendable {
                     oldLayout: target.layout, store: metadataStore, additionalQuarantine: target.additionalQuarantine)
             } else { draft = nil }
             transaction.record.newVolumes = try ArchiveStageDiagnostics.measure(.splitCopy) {
-                try VolumeSplitter.split(workURL: workURL, into: staging.directory("new"),
+                try VolumeSplitter.split(workURL: workURL, into: staging.directory(.new),
                     plan: plan, oldLayout: target.layout,
                     avoidsAppleDouble: target.writesVolumeMetadata && (try VolumePublishFS.usesAppleDouble(parent)),
                     additionalQuarantine: target.additionalQuarantine, checkCancellation: { try self.checkCancellation(progress) })
             }
             transaction.record.totalLength = plan.totalLength
             transaction.record.metadata = try draft?.finish(volumes: transaction.record.newVolumes)
-            if let metadata = transaction.record.metadata { try ArchiveVolumeMetadata.writeNative(metadata, in: staging.directory("new")) }
-            try transaction.validateNew(in: staging.directory("new"), options: options, validation: validation)
+            if let metadata = transaction.record.metadata { try ArchiveVolumeMetadata.writeNative(metadata, in: staging.directory(.new)) }
+            try transaction.validateNew(in: staging.directory(.new), options: options, validation: validation)
             try transaction.phase(.prepared)
             try Self.verifyExpected(target, parent: parent)
             let gateURL = parent.url.appendingPathComponent(plan.gateName)
             try operations.willCoordinate(gateURL)
-            let coordinator = VolumePublishCoordination(gate: gateURL, presenter: target.filePresenter, request: operations.coordinate)
+            let coordinator = VolumePublishCoordination(presenter: target.filePresenter, request: operations.coordinate)
             #if DEBUG
             let observer = ArchiveStageDiagnostics.observer.get()
             #endif
@@ -312,14 +316,16 @@ nonisolated final class VolumeSetPublication: Sendable {
 
     /// S5 以降の臨界区間。旧巻の退避、新巻の配置、S10 の検証、durable done、旧巻の後片付けを順に行う。
     /// S11 の hook までの失敗は rollback して rolledBack を投げる（保留すべき検証失敗と SimulatedCrash はそのまま投げる）。
-    /// done を書いた後に残るのは後片付けだけで、その失敗は committed の cleanupFailed に載せる。
+    /// done を書いた後に残るのは後片付けだけで、その失敗は cleanupFailure に載せる。
     private func commitPrepared(_ prepared: VolumePublishTransaction, plan: VolumePlan,
                                 validation: (@Sendable (ArchiveReader) throws -> Void)?) throws -> PublishedVolumeSet {
         var transaction = prepared
         do {
             try hook(.s5)
-            try transaction.retireOld(hook: hook)
-            let inodes = try transaction.placeNew(hook: hook)
+            let inodes = try ArchiveStageDiagnostics.measure(.splitRetirePlace) {
+                try transaction.retireOld(hook: hook)
+                return try transaction.placeNew(hook: hook)
+            }
             do { try transaction.validateNew(in: parent, inodes: inodes, options: options, validation: validation) }
             catch let error as VolumePublishError {
                 if case .contentMismatch = error { throw error }
@@ -341,7 +347,7 @@ nonisolated final class VolumeSetPublication: Sendable {
             var disposal: VolumeDisposal = .none
             var cleanupFailure = transaction.persistMetadataWarning(restored: true)
             do {
-                disposal = try transaction.dispose("abandoned")
+                disposal = try transaction.dispose(.abandoned)
                 if case .kept = disposal { cleanupFailure = "Generated data retained" }
                 else { try transaction.removeEmptyStaging() }
             } catch { cleanupFailure = String(describing: error) }
@@ -364,7 +370,7 @@ nonisolated final class VolumeSetPublication: Sendable {
         var cleanupFailure = metadataWarning
         do {
             try hook(.committed)
-            disposal = try transaction.dispose("old")
+            disposal = try transaction.dispose(.old)
             try hook(.oldDisposed)
             if case .kept = disposal {
                 try transaction.markOldKept()
@@ -373,9 +379,9 @@ nonisolated final class VolumeSetPublication: Sendable {
             else { try transaction.removeEmptyStaging(hook: hook) }
         } catch is SimulatedCrash { throw SimulatedCrash() }
         catch { cleanupFailure = String(describing: error) }
-        return PublishedVolumeSet(gateURL: layout.gateURL, layout: layout, identity: identity,
+        return PublishedVolumeSet(layout: layout, identity: identity,
             oldVolumesDisposal: disposal, usedExclusiveRenameFallback: renamer.usesFallback,
-            outcome: .committed(cleanupFailed: cleanupFailure), metadataWarning: metadataWarning)
+            cleanupFailure: cleanupFailure, metadataWarning: metadataWarning)
     }
 
     private static func requiresHold(_ error: VolumePublishError) -> Bool {

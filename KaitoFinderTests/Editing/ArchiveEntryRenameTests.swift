@@ -24,7 +24,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         try controller.select(paths: ["b.txt"])
         let (field, editor) = try editor(controller, text: "renamed.txt")
         commit(controller, field: field, editor: editor)
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         await task.value
         XCTAssertFalse(controller.outlineView.isRenaming)
         XCTAssertNil(field.currentEditor())
@@ -43,7 +43,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
             doCommandBy: #selector(NSResponder.cancelOperation(_:))))
         XCTAssertFalse(controller.outlineView.isRenaming)
         XCTAssertNil(field.currentEditor())
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertEqual(field.stringValue, "b.txt")
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
         XCTAssertEqual(document.generation, 0)
@@ -56,7 +56,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         let (field, _) = try editor(controller, text: "focus.txt")
         // Window の responder 移動を使い、終了通知だけを偽造しない。
         XCTAssertTrue(try XCTUnwrap(controller.window).makeFirstResponder(controller.outlineView))
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertNil(field.currentEditor())
         XCTAssertFalse(controller.outlineView.isRenaming)
         XCTAssertEqual(try names(fixture), ["a.txt", "focus.txt", "c.txt"])
@@ -78,14 +78,14 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         XCTAssertEqual(editor.string, "renamed.txt")
         var renameTask: Task<Void, Never>?
         window.didMakeFirstResponder = {
-            if !controller.outlineView.isRenaming { renameTask = controller.extractionTask }
+            if !controller.outlineView.isRenaming { renameTask = controller.operationTask }
         }
         if password { controller.setArchivePassword(nil) }
         else { controller.saveArchiveAs(nil) }
         window.didMakeFirstResponder = nil
 
         let committedTask = try XCTUnwrap(renameTask)
-        let retainedTask = try XCTUnwrap(controller.extractionTask)
+        let retainedTask = try XCTUnwrap(controller.operationTask)
         XCTAssertEqual(retainedTask, committedTask, "確定した改名 Task を後続の操作で上書きしない")
         // 退行時も、上書きした Task が実際のパネルを開く前に同期的に取り消す。
         if retainedTask != committedTask { retainedTask.cancel() }
@@ -102,7 +102,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         XCTAssertTrue(window.requestedSheets.first === controller.editProgressSheet?.window)
         XCTAssertEqual(document.generation, 0)
         XCTAssertEqual(try ScenarioFixture.contents(fixture.archive), ["original.txt": Data("original".utf8)])
-        XCTAssertEqual(controller.extractionTask, committedTask)
+        XCTAssertEqual(controller.operationTask, committedTask)
         XCTAssertNil(controller.creationController)
         XCTAssertNil(controller.passwordEditor)
         gate.release()
@@ -110,7 +110,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         if retainedTask != committedTask { await retainedTask.value }
         XCTAssertEqual(try ScenarioFixture.contents(fixture.archive), ["renamed.txt": Data("original".utf8)])
         XCTAssertEqual(document.generation, 1)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertNil(controller.creationController)
         XCTAssertNil(controller.passwordEditor)
         XCTAssertEqual(window.requestedSheets.count, 1)
@@ -133,7 +133,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         if focusLoss {
             // AppKit は終了可否の delegate を通さず移動できる。終了処理後に同じ editor を戻す。
             XCTAssertTrue(try XCTUnwrap(controller.window).makeFirstResponder(controller.outlineView))
-            XCTAssertNil(controller.extractionTask)
+            XCTAssertNil(controller.operationTask)
             XCTAssertNil(controller.window?.attachedSheet)
             try await waitUntil { field.currentEditor() === editor && controller.window?.firstResponder === editor }
         } else { commit(controller, field: field, editor: editor) }
@@ -143,7 +143,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         XCTAssertTrue(controller.window?.firstResponder === editor)
         XCTAssertEqual(editor.string, name)
         XCTAssertFalse(try XCTUnwrap(field.toolTip).isEmpty)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertNil(controller.window?.attachedSheet)
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
         XCTAssertEqual(document.generation, 0)
@@ -170,7 +170,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
         editor.string = "sorted.txt"
         view.sortDescriptors = [NSSortDescriptor(key: "name", ascending: false)]
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertFalse(view.isRenaming)
         XCTAssertEqual(try names(fixture), ["a.txt", "sorted.txt", "c.txt"])
         XCTAssertEqual(controller.selectedNodes.map(\.path), ["sorted.txt"])
@@ -204,7 +204,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         XCTAssertTrue(field.currentEditor() === editor)
         editor.string = "corrected.txt"
         commit(controller, field: field, editor: editor)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try names(fixture), ["a.txt", "corrected.txt", "c.txt"])
     }
 
@@ -219,7 +219,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
         editor.string = "renamed"
         commit(controller, field: field, editor: editor)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try names(fixture), ["renamed/a.txt", "renamed/deep/b.txt", "occupied/keep.txt"])
         XCTAssertEqual(controller.selectedNodes.map(\.path), ["renamed"])
         XCTAssertTrue(controller.displayedPaths.contains("renamed/deep/b.txt"))
@@ -237,7 +237,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
             try controller.select(paths: ["folder"])
             let (field, editor) = try editor(controller, text: "renamed")
             commit(controller, field: field, editor: editor)
-            await controller.extractionTask?.value
+            await controller.operationTask?.value
             let expected = initial.map { $0.hasPrefix("folder/") ? "renamed/" + $0.dropFirst("folder/".count) : $0 }
             XCTAssertEqual(try names(fixture), Set(expected))
             XCTAssertEqual(controller.displayedPaths, ["renamed", "renamed/show.txt", "outside", "outside/show.txt"])
@@ -265,7 +265,7 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         controller.setFilterQuery("show")
         let (field, editor) = try editor(controller, text: "renamed")
         commit(controller, field: field, editor: editor)
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         await task.value
         XCTAssertEqual(document.generation, 1)
         XCTAssertEqual(controller.filterQuery, "show")
@@ -288,10 +288,10 @@ nonisolated final class ArchiveEntryRenameTests: XCTestCase {
         XCTAssertTrue(controller.outlineView.isRenaming)
         XCTAssertEqual(editor.string, "a.txt")
         XCTAssertNotNil(field.toolTip)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         editor.string = "corrected.txt"
         commit(controller, field: field, editor: editor)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertTrue(try names(fixture).contains("corrected.txt"))
     }
 }

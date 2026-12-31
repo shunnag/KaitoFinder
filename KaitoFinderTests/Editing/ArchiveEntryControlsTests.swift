@@ -46,7 +46,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         }
         controller.deleteEntries(nil)
         controller.renameEntry(nil)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertFalse(controller.outlineView.isRenaming)
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
     }
@@ -126,7 +126,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         let before = try ArchiveOracle.digest(fixture.archive)
         try controller.select(paths: ["b.txt"])
         controller.deleteEntries(nil)
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         defer { gate.release() }
         try await waitUntil { gate.isEntered }
         for action in [#selector(ArchiveWindowController.deleteEntries(_:)), #selector(ArchiveWindowController.renameEntry(_:))] {
@@ -170,7 +170,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         let started = ContinuousClock.now
         controller.deleteEntries(nil)
         let sheet = try XCTUnwrap(controller.editProgressSheet), panel = try XCTUnwrap(sheet.window)
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         XCTAssertNil(controller.window?.attachedSheet)
         XCTAssertTrue(controller.operationInFlight)
         XCTAssertEqual(panel.alphaValue, 0)
@@ -187,13 +187,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
     @MainActor private func makeKeyWindow(_ window: NSWindow) async throws {
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-        let activationDeadline = ContinuousClock.now + .seconds(5)
-        while !NSApp.isActive, ContinuousClock.now < activationDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        guard NSApp.isActive else {
-            throw XCTSkip("テスト host が前面になれない環境では key window と入力遮断を検証できない")
-        }
+        try await requireActiveApplication("テスト host が前面になれない環境では key window と入力遮断を検証できない")
         try await waitUntil { window.isKeyWindow }
     }
 
@@ -215,7 +209,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
                                                                object: window, queue: nil) { _ in resignations.withLock { $0 += 1 } }
         defer { NotificationCenter.default.removeObserver(observer) }
         controller.deleteEntries(nil)
-        let task = try XCTUnwrap(controller.extractionTask), sheet = try XCTUnwrap(controller.editProgressSheet)
+        let task = try XCTUnwrap(controller.operationTask), sheet = try XCTUnwrap(controller.editProgressSheet)
         XCTAssertTrue(window.isKeyWindow)
         XCTAssertTrue(window.firstResponder === view)
         XCTAssertNil(window.attachedSheet)
@@ -328,7 +322,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         try key("\r", code: 36)
         try key("\u{7f}", code: 51, modifiers: .command)
         XCTAssertFalse(view.isRenaming)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertFalse(controller.validateMenuItem(NSMenuItem(title: "", action: #selector(controller.deleteEntries(_:)), keyEquivalent: "")))
 
         let sheet = ExtractionProgressSheet(progress: Progress(), revealDelay: .seconds(60))
@@ -362,7 +356,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         let task = Task { try await document.remove([target], progress: progress, willPublish: { gate.pause() }) }
         defer { gate.release() }
         try await waitUntil { gate.isEntered }
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         for action in [#selector(ArchiveWindowController.deleteEntries(_:)), #selector(ArchiveWindowController.renameEntry(_:))] {
             XCTAssertFalse(controller.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: "")))
         }
@@ -377,7 +371,9 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         let catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf:
             root.appendingPathComponent("KaitoFinder/Resources/Localizable.xcstrings"))) as? [String: Any])
         let strings = try XCTUnwrap(catalog["strings"] as? [String: Any])
-        let sources = ["UI/ArchiveOutlineView.swift", "UI/ArchiveWindowController.swift", "UI/ArchiveToolbarItem.swift",
+        let sources = ["UI/ArchiveOutlineView.swift", "UI/ArchiveWindowController.swift", "UI/ArchiveWindowController+OpenWith.swift",
+                       "UI/ArchiveWindowController+DragAndDrop.swift", "UI/ArchiveWindowLayout.swift", "UI/ArchiveWindowOperation.swift",
+                       "UI/ArchiveListFilterCoordinator.swift", "UI/ArchiveToolbarItem.swift",
                        "UI/ArchiveEntryFormatter.swift", "UI/ArchiveLockedPlaceholderView.swift", "UI/ArchiveListLoadingIndicator.swift",
                        "App/AppDelegate.swift", "Documents/ArchiveUndoManager.swift", "UI/ExtractionProgressSheet.swift",
                        "Extraction/EntryMaterializer.swift", "Extraction/ArchiveFilePromise.swift", "Extraction/FilePromiseRegistry.swift",
@@ -460,7 +456,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
             let fixture = try ScenarioFixture.withEntries(initial), (document, controller) = try await interface(fixture)
             try controller.select(paths: selection)
             controller.newFolder(nil)
-            await controller.extractionTask?.value
+            await controller.operationTask?.value
             let leaf = String(localized: "名称未設定フォルダ")
             let path = parent.isEmpty ? leaf : parent + "/" + leaf
             XCTAssertEqual(try names(fixture), Set(initial + [path + "/"]), "\(selection)")
@@ -482,7 +478,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         XCTAssertEqual(controller.displayedPaths, ["parent", "parent/match.txt"])
         try controller.select(paths: ["parent/match.txt"])
         controller.newFolder(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertTrue(try names(fixture).contains("parent/" + leaf + " 3/"))
         XCTAssertEqual(controller.selectedNodes.map(\.path), ["parent/" + leaf + " 3"])
         XCTAssertTrue(controller.outlineView.isRenaming)
@@ -512,7 +508,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         XCTAssertEqual(item.toolTip, document.session?.capabilities.readOnlyReason)
         XCTAssertFalse(try XCTUnwrap(item.toolTip).isEmpty)
         readOnly.newFolder(nil)
-        XCTAssertNil(readOnly.extractionTask)
+        XCTAssertNil(readOnly.operationTask)
         XCTAssertEqual(try ArchiveOracle.digest(fixture.archive), before)
     }
 
@@ -529,7 +525,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         let item = try XCTUnwrap(menu.items.first { $0.action == #selector(ArchiveWindowController.newFolder(_:)) })
         XCTAssertEqual(controller.outlineView.clickedRow, -1)
         controller.newFolder(item)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(document.pendingChanges.createdFolders.count, 1)
         XCTAssertEqual(ArchivePath.components(document.pendingChanges.createdFolders[0].path).count, 1)
         controller.outlineView.cancelRenaming()
@@ -538,7 +534,7 @@ nonisolated final class ArchiveEntryControlsTests: XCTestCase {
         })
         controller.outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         controller.newFolder(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertTrue(document.pendingChanges.createdFolders.last?.path.hasPrefix("folder/") == true)
     }
 

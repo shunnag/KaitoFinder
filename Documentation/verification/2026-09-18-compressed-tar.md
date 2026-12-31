@@ -39,9 +39,8 @@ macOS 27.2 / Apple Silicon / Xcode 27.0。macOS 26 と Intel は今回実行し�
 
 ## メモリ測定
 
-`python3 Tools/benchmark_tar_memory.py` は製品の TarWriter と圧縮器を `swiftc -O` でビルドし、
-各測定を別プロセスで実行する。入力は逐次生成し、Python と7zzで出力を検証する。
-16 / 64 / 256 MiB の反復データと固定シードの擬似乱数で測定した。
+16 / 64 / 256 MiB の反復データと固定シードの擬似乱数で、各測定を別プロセスで実行した。
+次の表は、製品の TarWriter と圧縮器のソースを `swiftc -O` で直接ビルドしていた当時のツールの値で、
 ドライバーの入力生成・SHA計算も所要時間に含む。
 
 | 形式・入力 | 入力 MiB | ピーク RSS MiB | 書庫 byte | 秒 |
@@ -55,7 +54,12 @@ macOS 27.2 / Apple Silicon / Xcode 27.0。macOS 26 と Intel は今回実行し�
 | bzip2・擬似乱数 | 64 | 14.53 | 59,505,842 | 3.65 |
 | bzip2・擬似乱数 | 256 | 14.53 | 238,021,492 | 14.56 |
 
-ソースのSHA-256は測定ログに記録する。`--max-rss-mib 128` で上限を検査できる。
+ソースのSHA-256は測定ログに記録する。
+
+同じ測定を行う `python3 Tools/benchmark_tar_memory.py` は2026年12月に書き直した。隣の GyoshukuKit を Release 構成でビルドし、
+公開 API の `ArchiveWriter` で、disk に書いた入力を 1 thread で圧縮する（ドライバーは `Tools/benchmark_lha_memory.py` と共通）。
+入力の生成と SHA の計算は測定に含まず、出力は Python と 7zz で照合する。`--sizes` で入力の MiB、`--writer` で GyoshukuKit の場所、
+`--max-rss-mib` で上限を指定する。測り方と圧縮器が当時と違うので、上の表の値とは比べない。以前の例にあった上限 128 MiB が今も妥当かは確かめていない。
 
 ## 保存パネルで検出した問題と後続検証
 

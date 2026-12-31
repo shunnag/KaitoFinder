@@ -183,8 +183,8 @@ nonisolated final class VolumePublishStagingLockTests: XCTestCase {
             let fixture = try VolumePublishFixture()
             var transaction = try fixture.stagedTransaction(operations: .refusingTrash())
             try transaction.retireOld(hook: { _ in }); _ = try transaction.placeNew(hook: { _ in })
-            if rollback { try transaction.rollback(); _ = try transaction.dispose("abandoned") }
-            else { try transaction.validateHashes(in: transaction.parent); try transaction.phase(.done); _ = try transaction.dispose("old") }
+            if rollback { try transaction.rollback(); _ = try transaction.dispose(.abandoned) }
+            else { try transaction.validateHashes(in: transaction.parent); try transaction.phase(.done); _ = try transaction.dispose(.old) }
             try transaction.removeEmptyStaging()
             XCTAssertFalse(FileManager.default.fileExists(atPath: lockURL(transaction.staging.url, index: fixture.index).path))
             try fixture.assertRemoved(transaction.staging.url)

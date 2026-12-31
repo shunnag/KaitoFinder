@@ -46,6 +46,15 @@ final class ExtractionProgressSheet: NSWindowController {
     private var isPresenting = false
     private weak var parentWindow: NSWindow?
     private var inputMonitor: Any?
+    /// 最後に表示へ反映した内容。割合は件数と別に進む（一つの大きな項目の途中など）ため、件数だけでは比べない。
+    nonisolated private struct Rendering: Equatable {
+        let isIndeterminate: Bool
+        let fraction: Double
+        let completed: Int64
+        let total: Int64
+        let detail: String
+    }
+    private var rendered: Rendering?
     // 呼び出し側が処理中の項目を特定できる場合だけ表示する。
     var detail: String { didSet { refresh() } }
 
@@ -138,7 +147,6 @@ final class ExtractionProgressSheet: NSWindowController {
             return blocked ? nil : event
         }
         scheduleReveal(standalone: false)
-        startUpdating()
     }
 
     static let blockedInputEvents: NSEvent.EventTypeMask = [
@@ -173,7 +181,6 @@ final class ExtractionProgressSheet: NSWindowController {
         window.level = .floating
         window.center()
         scheduleReveal(standalone: true)
-        startUpdating()
     }
 
     private func scheduleReveal(standalone: Bool) {
@@ -193,11 +200,16 @@ final class ExtractionProgressSheet: NSWindowController {
         guard isPresenting, let window else { return }
         guard standalone || parentWindow != nil else { finish(); return }
         stopBlockingInput()
+        // 待っている間は定期的な更新をしない。出す位置が大きさで決まるため、先に内容を合わせる。
+        refresh()
         (window as? Panel)?.isRevealed = true
         window.setAccessibilityElement(true)
         window.alphaValue = 1
         if standalone { showWindow(nil) }
         else { parentWindow?.beginSheet(window); window.makeKey() }
+        // 画面に出る前の描画に頼らず、大きさとアニメーションも含めて一度すべてを描き直す。
+        refresh(force: true)
+        startUpdating()
     }
 
     private func startUpdating() {
@@ -229,19 +241,30 @@ final class ExtractionProgressSheet: NSWindowController {
         }
     }
 
-    func refresh() {
-        let indeterminate = progress.totalUnitCount <= 0 || progress.isIndeterminate
-        indicator.isIndeterminate = indeterminate
-        if indeterminate { indicator.startAnimation(nil) }
+    /// 前回の表示から変わったところだけを描き直す。force は変化がなくてもすべてを描き直す。
+    /// 棒の状態とアニメーションは、画面に出る前の開始に頼らないよう、変化がなくても毎回伝える。
+    func refresh(force: Bool = false) {
+        let next = Rendering(
+            isIndeterminate: progress.totalUnitCount <= 0 || progress.isIndeterminate,
+            fraction: progress.fractionCompleted,
+            completed: (progress.userInfo[.fileCompletedCountKey] as? NSNumber)?.int64Value ?? progress.completedUnitCount,
+            total: (progress.userInfo[.fileTotalCountKey] as? NSNumber)?.int64Value ?? progress.totalUnitCount,
+            detail: detail)
+        indicator.isIndeterminate = next.isIndeterminate
+        if next.isIndeterminate { indicator.startAnimation(nil) }
         else { indicator.stopAnimation(nil) }
-        indicator.doubleValue = progress.fractionCompleted
-        let completed = (progress.userInfo[.fileCompletedCountKey] as? NSNumber)?.int64Value ?? progress.completedUnitCount
-        let total = (progress.userInfo[.fileTotalCountKey] as? NSNumber)?.int64Value ?? progress.totalUnitCount
-        let count = String(localized: "\(completed) / \(total)項目", bundle: bundle)
-        statusLabel.stringValue = count
-        statusLabel.isHidden = indeterminate
-        detailLabel.stringValue = detail
-        detailLabel.isHidden = detail.isEmpty
+        let previous = force ? nil : rendered
+        guard next != previous else { return }
+        rendered = next
+        indicator.doubleValue = next.fraction
+        if previous?.completed != next.completed || previous?.total != next.total {
+            statusLabel.stringValue = String(localized: "\(next.completed) / \(next.total)項目", bundle: bundle)
+        }
+        // 高さが変わるのは、項目名か行の有無が変わったときだけ。
+        guard previous?.isIndeterminate != next.isIndeterminate || previous?.detail != next.detail else { return }
+        statusLabel.isHidden = next.isIndeterminate
+        detailLabel.stringValue = next.detail
+        detailLabel.isHidden = next.detail.isEmpty
         guard let window, let content = window.contentView else { return }
         let width = max(420, content.bounds.width)
         content.layoutSubtreeIfNeeded()

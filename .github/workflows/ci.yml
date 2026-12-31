@@ -111,7 +111,7 @@ jobs:
         run: |
           source Tools/ci/common.sh
           clone_siblings
-          brew install sevenzip xz zstd
+          brew install sevenzip xz zstd lz4
           require_fixture_tools
       - name: Build session checker and verify GUI session
         run: |
@@ -239,7 +239,7 @@ jobs:
           test "$(sw_vers -productVersion | cut -d. -f1)" = 26
           test "$(uname -m)" = arm64
           grep -Eq '^Xcode 26[.]6([.]|$)' <<< "$kf_xcode_version"
-          brew install sevenzip xz zstd
+          brew install sevenzip xz zstd lz4
           require_fixture_tools
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

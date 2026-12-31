@@ -92,9 +92,8 @@ nonisolated final class SplitSaveDocumentUITests: XCTestCase {
             defer { completed = true }
             do { _ = try await document.createFolder(in: "", progress: Progress()); return nil } catch { return error }
         }
-        for _ in 0..<250 {
-            if completed || controller.window?.attachedSheet != nil { break }
-            try await Task.sleep(for: .milliseconds(20))
+        try await waitUntil(timeout: .seconds(5), "変更が拒否されるか、誤ったシートが出ること") {
+            completed || controller.window?.attachedSheet != nil
         }
         let erroneousSheet = controller.window?.attachedSheet
         XCTAssertNil(erroneousSheet)
@@ -279,7 +278,7 @@ nonisolated final class SplitSaveDocumentUITests: XCTestCase {
                 addTeardownBlock { _ = chmod(member.path, 0o600) }
                 try await fixture.reopen()
             }
-            let deferred = try ArchiveSession(url: fixture.gate, allowsSplitSave: true)
+            let deferred = try ArchiveSession(url: fixture.gate, splitEditing: .onSave)
             XCTAssertFalse(deferred.capabilities.canEdit)
             XCTAssertEqual(fixture.document.session?.capabilities.refusal, deferred.capabilities.refusal)
             XCTAssertNotEqual(deferred.capabilities.refusal, .unevenSplitArchive)

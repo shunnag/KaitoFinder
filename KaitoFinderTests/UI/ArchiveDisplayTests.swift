@@ -361,7 +361,7 @@ nonisolated final class ArchiveDisplayTests: XCTestCase {
         controller.extractAll(nil)
         XCTAssertEqual(selections.last, ["a/b/c.txt", "note.txt"])
         XCTAssertNil(controller.window?.attachedSheet)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
     }
 
     @MainActor func testToolbarWithoutSessionKeepsOnlySearchEnabled() throws {

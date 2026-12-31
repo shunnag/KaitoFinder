@@ -374,7 +374,7 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
         let prompt = try respond(controller, password: nil)
         await controller.unlockTask?.value
         XCTAssertNil(controller.unlockTask)
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertNil(controller.passwordPrompt)
         XCTAssertNil(controller.window?.attachedSheet)
         XCTAssertTrue(prompt.field.stringValue.isEmpty)
@@ -443,8 +443,8 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
         let sheet = try XCTUnwrap(controller.extractionSheet)
         XCTAssertNil(sheet.window?.sheetParent, "進捗シートは入力中に退避する")
         _ = try respond(controller, password: nil)
-        await controller.extractionTask?.value
-        XCTAssertNil(controller.extractionTask)
+        await controller.operationTask?.value
+        XCTAssertNil(controller.operationTask)
         XCTAssertNil(controller.extractionSheet)
         XCTAssertNil(controller.passwordPrompt)
         XCTAssertNil(controller.window?.attachedSheet)
@@ -462,8 +462,8 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
         _ = try respond(controller, password: "incorrect")
         try await waitUntil { controller.passwordPrompt?.challenge == .incorrect }
         _ = try respond(controller, password: fixture.password)
-        await controller.extractionTask?.value
-        XCTAssertNil(controller.extractionTask)
+        await controller.operationTask?.value
+        XCTAssertNil(controller.operationTask)
         XCTAssertNil(controller.passwordPrompt)
         XCTAssertNil(controller.window?.attachedSheet)
         XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("secret.bin")), fixture.original)
@@ -474,10 +474,10 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
         let session = try XCTUnwrap(document.session), destination = try fixture.destination()
         controller.startExtraction(await payloads(session), session: session, destination: destination, showProgress: true, entryCount: 1)
         try await waitUntil { controller.passwordPrompt != nil }
-        let task = controller.extractionTask
+        let task = controller.operationTask
         try XCTUnwrap(controller.extractionSheet).progress.cancel()
         await task?.value
-        XCTAssertNil(controller.extractionTask)
+        XCTAssertNil(controller.operationTask)
         XCTAssertNil(controller.passwordPrompt)
         XCTAssertNil(controller.window?.attachedSheet)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
@@ -491,8 +491,8 @@ nonisolated final class ArchivePasswordTests: XCTestCase {
         controller.copy(nil)
         try await waitUntil { controller.passwordPrompt != nil }
         _ = try respond(controller, password: nil)
-        await controller.extractionTask?.value
-        XCTAssertNil(controller.extractionTask)
+        await controller.operationTask?.value
+        XCTAssertNil(controller.operationTask)
         XCTAssertNil(controller.window?.attachedSheet)
         XCTAssertEqual(NSPasteboard.general.changeCount, changeCount)
     }

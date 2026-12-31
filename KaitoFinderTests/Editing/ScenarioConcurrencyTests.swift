@@ -28,7 +28,7 @@ nonisolated final class ScenarioConcurrencyTests: XCTestCase {
         let payloads = ArchiveEntryPayload.payloads(for: nodes, archiveURL: fixture.archive, generation: document.generation)
         controller.startExtraction(payloads, session: session, destination: out, showProgress: false, entryCount: 1,
                                    didWrite: { _ in gate.pauseOnce() })
-        let task = try XCTUnwrap(controller.extractionTask)
+        let task = try XCTUnwrap(controller.operationTask)
         try await scenarioWait { gate.isEntered }
         XCTAssertTrue(controller.operationInFlight)
         let selectors = [#selector(controller.paste(_:)), #selector(controller.newFolder(_:)), #selector(controller.deleteEntries(_:))]
@@ -53,7 +53,7 @@ nonisolated final class ScenarioConcurrencyTests: XCTestCase {
         for action in selectors { XCTAssertTrue(controller.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: ""))) }
         // メニューが再び有効になった後、同じ文書で三種類の編集が公開できることも確認する。
         controller.paste(nil)
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertEqual(try ScenarioFixture.contents(fixture.archive)["pasted.txt"], Data("added".utf8))
         _ = try await document.createFolder(in: "", baseName: "after", progress: Progress())
         _ = try await document.remove(nodes, progress: Progress())
@@ -95,7 +95,7 @@ nonisolated final class ScenarioConcurrencyTests: XCTestCase {
             controller.startExtraction(payloads, session: session, destination: out, showProgress: false, entryCount: 1,
                                        didWrite: { _ in gate.pauseOnce() })
         }
-        let tasks = [try XCTUnwrap(firstController.extractionTask), try XCTUnwrap(secondController.extractionTask)]
+        let tasks = [try XCTUnwrap(firstController.operationTask), try XCTUnwrap(secondController.operationTask)]
         try await scenarioWait { firstGate.isEntered && secondGate.isEntered }
         XCTAssertTrue(firstController.operationInFlight && secondController.operationInFlight)
         firstGate.release()

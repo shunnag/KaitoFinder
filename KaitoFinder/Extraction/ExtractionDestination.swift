@@ -8,7 +8,7 @@ import KaitoKit
 nonisolated final class ExtractionDestination {
     private let root: URL
     private let descriptor: Int32
-    private var quarantine: Data?
+    private let quarantine: Data?
     private let permissionMask: mode_t
     private let budget: ExtractionOutputBudget
     private let readOnly: Bool
@@ -110,15 +110,12 @@ nonisolated final class ExtractionDestination {
         root.appendingPathComponent(components.joined(separator: "/"))
     }
 
-    // 混在する投影では、基底は書庫の印、退避物は自身の印を使う。
-    func useQuarantine(_ value: Data?) { quarantine = value }
-
     func validate(_ components: [String]) throws {
-        let candidate = url(components)
+        let candidate = url(components), path = candidate.path
         // containment検査のENOENT以外の失敗を「外側のパス」と誤報しない。
         // どの親も作る前に、終端NULを含むPATH_MAXと各成分のNAME_MAXを確認する。
         guard components.allSatisfy({ $0.utf8.count <= Int(NAME_MAX) }),
-              candidate.path.utf8.count < Int(PATH_MAX) else {
+              path.utf8.count < Int(PATH_MAX) else {
             throw ExtractionFailure.system(ENAMETOOLONG)
         }
         guard !components.isEmpty,
@@ -140,7 +137,7 @@ nonisolated final class ExtractionDestination {
             cachedValidatedParent = parent
         }
         var info = stat()
-        let exists = lstat(candidate.path, &info) == 0
+        let exists = lstat(path, &info) == 0
         // 既存 symlink の葉と、ENOENT 以外の検査失敗は従来と同じ理由で拒否する。
         guard exists ? ExtractionPath.isInside(candidate, root: root) : errno == ENOENT else {
             throw ExtractionFailure.refused(String(localized: "出力先の外へ解決されるパスです。"))
@@ -253,7 +250,7 @@ nonisolated final class ExtractionDestination {
         }
     }
 
-    /// O_EXCL で 0600 に作り、quarantine → 本文（fill）→ 属性 → 読み取り専用化 → identity 記録の順を守る。
+    /// O_EXCL で 0600 に作り、quarantine → 本文（fill）→ 一時コピーの印 → 属性 → 読み取り専用化 → identity 記録の順を守る。
     /// 途中で失敗した出力は defer で unlink し、未検証の payload を公開しない。
     /// `beforeRecordingIdentity` は属性を付けた後、取消し検査と identity 記録の前に呼ぶ（退避物の再照合の位置）。
     private func createExclusiveFile(_ components: [String], entry: ArchiveEntry, createParents: Bool = true,
@@ -275,12 +272,11 @@ nonisolated final class ExtractionDestination {
         try ExtractionQuarantine.apply(quarantine, toDescriptor: file)
         var allowance = try budget.begin(on: file, declared: entry.uncompressedSize ?? 0, isStaged: isStaged)
         try fill(file, &allowance)
+        // 所有者の書き込みを含まない mode（0444 など）にした後は xattr を書けない。印は属性の前、0600 のうちに付ける。
+        if readOnly { try ArchiveTemporaryCopy.mark(descriptor: file) }
         try attributes(entry, descriptor: file)
         // プレビューと外部オープンは所有者の読み取りだけを許す。公開前、同じ fd で適用する。
-        if readOnly {
-            try ArchiveTemporaryCopy.mark(descriptor: file)
-            if fchmod(file, 0o400) != 0 { throw ExtractionFailure.system(errno) }
-        }
+        if readOnly, fchmod(file, 0o400) != 0 { throw ExtractionFailure.system(errno) }
         try beforeRecordingIdentity()
         try checkCancellation()
         var info = stat()

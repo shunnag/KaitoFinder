@@ -103,8 +103,7 @@ extension ArchiveDocument {
             let layout: ArchiveVolumeLayout?
             do {
                 let session = try await openArchive(url, password: nil, writerOptions: { options.writerOptions($0) },
-                    importOptions: { options.importOptions() }, allowsSplitSave: preferences.saveBehavior == .onSave,
-                    allowsImmediateSplitSave: preferences.saveBehavior == .immediate, volumeMetadataStore: metadataStore)
+                    importOptions: { options.importOptions() }, splitEditing: .init(preferences.saveBehavior), volumeMetadataStore: metadataStore)
                 contents = .open(session)
                 identity = await session.sourceIdentity
                 layout = session.volumeLayout
@@ -141,18 +140,18 @@ extension ArchiveDocument {
         _ url: URL, password: String?,
         writerOptions: @escaping @Sendable (GyoshukuKit.ArchiveFormat) -> WriterOptions,
         importOptions: @escaping @Sendable () -> ArchiveImportPlan.Options,
-        checksCancellation: Bool = true, allowsSplitSave: Bool, allowsImmediateSplitSave: Bool, volumeMetadataStore: ArchiveVolumeMetadataStore
+        checksCancellation: Bool = true, splitEditing: ArchiveCapabilities.SplitEditing, volumeMetadataStore: ArchiveVolumeMetadataStore
     ) async throws -> ArchiveSession {
         if checksCancellation { try Task.checkCancellation() }
         else {
             // 公開後の再オープンは遅れて届いた取消しに左右されない。KaitoKit は圧縮 tar の一時展開で
             // Task の取消しを検査するため、取消し状態を継承しない detached Task で開く。
             return try await Task.detached(priority: Task.currentPriority) {
-                try ArchiveSession(url: url, password: password, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, volumeMetadataStore: volumeMetadataStore,
+                try ArchiveSession(url: url, password: password, splitEditing: splitEditing, volumeMetadataStore: volumeMetadataStore,
                                    writerOptions: writerOptions, importOptions: importOptions)
             }.value
         }
-        return try ArchiveSession(url: url, password: password, allowsSplitSave: allowsSplitSave, allowsImmediateSplitSave: allowsImmediateSplitSave, volumeMetadataStore: volumeMetadataStore,
+        return try ArchiveSession(url: url, password: password, splitEditing: splitEditing, volumeMetadataStore: volumeMetadataStore,
                                    writerOptions: writerOptions, importOptions: importOptions)
     }
 }

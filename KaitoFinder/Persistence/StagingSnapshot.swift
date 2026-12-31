@@ -10,7 +10,7 @@ nonisolated extension StagingRegistry {
         try ArchiveImportPlan.checkCancellation(progress)
         var info = stat()
         guard lstat(source.path, &info) == 0 else { throw ExtractionFailure.system(errno) }
-        var complete = false
+        var complete = false, cloned = false
         defer { if !complete { try? removeSnapshot(target) } }
         if isDirectory {
             // 子は planner の列挙単位で確保する。ACL・flags は即時追加と同様に格納しない。
@@ -20,7 +20,7 @@ nonisolated extension StagingRegistry {
             guard symlink(destination, target.path) == 0 else { throw ExtractionFailure.system(errno) }
         } else {
             // schg を複製すると一般ユーザでは解除できない。flag 付き入力は本文だけを運ぶ。
-            let cloned = allowsClone && info.st_flags == 0 && clonefile(source.path, target.path, UInt32(CLONE_NOFOLLOW)) == 0
+            cloned = allowsClone && info.st_flags == 0 && clonefile(source.path, target.path, UInt32(CLONE_NOFOLLOW)) == 0
             if !cloned {
                 let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
                 guard input >= 0 else { throw ExtractionFailure.system(errno) }
@@ -50,7 +50,8 @@ nonisolated extension StagingRegistry {
             }
         }
         try clearRemovalRestrictions(target)
-        try copyExtendedAttributes(from: source, to: target, progress: progress)
+        // clonefile は xattr も同じ内容で複製する。setuid・setgid は落とすので、mode は clone にも付け直す。
+        if !cloned { try copyExtendedAttributes(from: source, to: target, progress: progress) }
         // 所有者は sourceStamp に記録する。実ファイルの所有者や ACL を持ち出さない。
         guard lchmod(target.path, info.st_mode & 0o7777) == 0 else { throw ExtractionFailure.system(errno) }
         var times = [info.st_atimespec, info.st_mtimespec]

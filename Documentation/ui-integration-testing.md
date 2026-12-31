@@ -9,7 +9,8 @@ GyoshukuKit の 2026-10-08 probe で確認済みのため、Xcode 26 でのビ�
 `.github/workflows/ci.yml` は Xcode 27 / macOS 27 で Debug の全 testable を試験し、
 Xcode 27 で作った同じ app-hosted bundle を macOS 26 / Xcode 26.6 で再コンパイルせず実行する。
 Debug は ad-hoc 署名・hardened runtime 無効。Release の署名済み製品は別途 Mac mini で確認する。
-毎回 `sevenzip`・`xz`・`zstd` を導入し、`/opt/homebrew/bin/` の実体を確認する。
+毎回 `sevenzip`・`xz`・`zstd`・`lz4` を導入し、`/opt/homebrew/bin/` の実体を確認する。
+`rar` は導入しない。RAR の書庫は、KaitoKit の `Tests/Fixtures` と `KaitoFinderTests/Fixtures/RAR` に置いたものを読む。
 `TEST_RUNNER_CI=1` をテストホストへ渡し、所要時間の assertion を緩和する。
 probe・外部操作用の変数は指定しない。
 PR と push だけ `KAITOFINDER_TEST_LANGUAGES` と `KAITOFINDER_TEST_MATRIX` を指定し、
@@ -59,9 +60,10 @@ python3 Tools/verify_ui_integration.py
 ```
 
 macOS のログイン済み GUI セッションと、通常のビルドと同じ Xcode / ローカル framework checkout が必要。
-専用の DerivedData は `build/UIIntegrationDerivedData`、実行ごとのログと `.xctestrun` は
-`build/UIIntegrationVerification/<UUID>/` に残る。既存のビルドを使う場合は
-`--derived-data build/ReviewDerivedData` などを指定できる。
+DerivedData は `build/UIIntegrationDerivedData` で、下に挙げる四つの GUI ドライバー（この `verify_ui_integration.py` と
+`verify_finder_interactions.py`・`verify_preview_sidebar.py`・`verify_save_panel_animation.py`）が共有する。ビルドの違いは
+実行ごとにランダムな bundle ID だけ。ドライバーの補助ツールが使う SDK の module は `build/ModuleCache` に残す。どのドライバーも `--derived-data build/ReviewDerivedData` などで既存のビルドを使える。
+実行ごとのログと `.xctestrun` は `build/UIIntegrationVerification/<UUID>/` のように、ドライバーごとのフォルダに残る。
 
 このコマンドはランダムな専用 bundle ID でテスト用アプリをビルドする。メニュー操作の検証後、
 同じ bundle ID を使う新しいプロセスを 4 回起動し、履歴への登録、再起動後の再オープン、消去、
@@ -69,22 +71,38 @@ macOS のログイン済み GUI セッションと、通常のビルドと同じ
 対象のテストが実行されなかった場合、skip された場合、失敗した場合はコマンドも失敗する。
 
 `native-save` では `press_verification_save.swift` が実際の名前欄を読み書きし、標準「保存」ボタンを押す。
-全7形式の切り替え、新規作成と形式変換、元の名前にも書庫拡張子がある入力、
-複合拡張子・短縮形・大文字の手入力、手入力後の形式変更を検証する。
+全15形式の切り替え、新規作成と形式変換、元の名前にも書庫拡張子がある入力、
+複合拡張子・短縮形・大文字の手入力、手入力後の形式変更、分割の切り替えを検証する。
 確定したURLを照合し、上書きでは目的の名前を含む標準確認が現れたことを確かめてから「置き換え」を押す。
 上書きボタンの自動操作は日本語・英語のOS表示に対応する。アプリ内の26言語の描画検証とは別に扱う。
 名前欄のgetterや非表示パネルだけでは、XPC側が表示・確定する名前を保証できない。
 形式変更では`.tar.gz`などを一まとまりの拡張子として置き換える。手入力後も標準の
 `.tar.gz` / `.tar.bz2` / `.tar.xz`を使い、名前の本体にあるドットと元ファイルの拡張子を保つ。
-表示中の名前は直接変更できないため、明示された名前の形式変更時は同じ標準パネルを再構成する。
+表示中の名前は直接変更できないため、明示された名前の形式を変えるときと分割を切り替えるときは、いったん閉じて新しい`NSSavePanel`で開き直す。
+同じパネルを設定し直して使い回してはならない。中身を描く別プロセスは閉じた後も片付けを続け、その前に書いた名前とタグが失われたり、
+「保存」を押しても応答が返らなかったりする。片付けの終わりを知る公開APIはない
+（[測定](verification/2026-12-30-refactoring.md#保存パネルの開き直し)）。
+場所・タグ・ボタン名・不可視項目の表示は閉じる前に読んで引き継ぎ、入力欄に残っていたタグは、閉じるときに届く値を使う。
 明示された名前には末尾の圧縮型を使って二重補完を防ぎ、`isExtensionHidden`の変更通知で
 拡張子なしの再入力を検知して完全な拡張子の補完へ戻す。名前のgetterや確定URLの後処理では代替しない。
-全7形式の組み合わせ、切り替え後の再編集、繰り返す切り替え、正確な名前での上書きを検査する。
-保存先・タグ・暗号化入力・一覧の開閉状態の保持、通常パネルとシート、再構成中のTask取消し・親終了も確認する。
-寸法は標準パネルが要求する最小サイズを尊重し、画面内で上端（シートでは中央）を維持する。
+全15形式の組み合わせ210組、切り替え後の再編集、繰り返す切り替え、正確な名前での上書きを検査する。
+各組では、タグの欄にタグが見えていることを確かめてから「保存」を押し、確定したURLの名前とフォルダを照合する。
+表示中のパネルが返す場所は、確定するまでの間に一時的に変わることがあるので、URLを解決せずパスの文字列で比べる。
+拡張子なしの名前を入力し直す2組では、名前・拡張子の非表示・形式がパネルに揃うのを待ってから「保存」を押す。
+名前が届くのと同時に押すと、システムが名前を断ることがある。
+組み合わせの210組は`native-save-formats-1`〜`native-save-formats-5`の五つのプロセスに分け、それぞれが元の形式を三つ（42組）ずつ受け持つ。
+AppKitは表示した保存パネルをプロセスの終了まで残し、数が増えるほどAccessibilityの応答が遅くなる。開き直すたびに新しいパネルを
+使うと210組で400枚を超えるので、一つのプロセスにまとめない。担当は`KAITOFINDER_NATIVE_SAVE_PART`（`0/5`など）で渡し、
+指定がなければ一つのプロセスで全組を検査する。
+分割は開いている書庫の保存でだけ選べるので、書庫のウインドウに付けたシートで検査する。分割と形式を続けて変えたときに
+見える名前・タグと確定したURLの`.001`・フォルダが合うこと、拡張子を隠したまま分割を始めても形式の拡張子がすべて付くことを確かめる。
+保存先・タグ・暗号化入力・一覧の開閉状態の保持、通常パネルとシート、開き直す途中のTask取消し・親終了も確認する。
+開き直したパネルは、画面内で上端（シートでは中央）を維持する。形式を変えて元に戻したときは、幅と高さも元と同じであることを求める。
+標準パネルの最小の高さが増えた分を許すと、開き直すたびに名前欄の上へ増える空白を見逃す。
 操作対象は今回生成した専用 bundle ID と一致する PID に限定し、アクセシビリティの既存の許可だけを使う。
 許可を要求するダイアログは出さず、利用できなければ成功扱いにしない。
-通常の全件テストでは外部操作を要する5件を skip し、このドライバーで検証する。
+通常の全件テストでは外部操作を要する7件を skip し、このドライバーで検証する。
+パネルの設定の引き継ぎと分割の名前は、パネルを表示しないテストでも検査するので、通常の全件テストでも確かめられる。
 保存ボタンの確認だけを行う場合は `--native-save-only` を指定する。
 保存パネルの `ok(_:)` はこの環境の XPC パネルでは未実装の例外になるため、テストから直接呼ばない。
 
@@ -111,6 +129,9 @@ Quick Look は標準 ZIP に加え、XZ・旧 Zstandard とその暗号化 fixtu
 `ArchiveDropIntegrationTests` はテストアプリ内へマウスイベントを送り、実際のドラッグ開始、
 コピー受け入れ判定、`NSFilePromiseReceiver` の背景 callback、文書の追加と undo までを通す。
 タブ間のケースは実際のタブ上へマウスを移して静止させ、コードからタブを選択せずに切り替えを待つ。
+通常の全件テストはディスクイメージに書くので、「リムーバブルボリューム上のファイルへのアクセス権」の確認が画面に残ることがある。
+GUI の検証は、その確認を人が閉じてから始める。
+実行前に、実際のポインタを画面の隅へ移しておく。テストのウインドウのタブの上に残っていると、離脱と取消しのケースが失敗する。
 `ArchiveTabSpringLoadingTests` は Finder と同じ file URL の実ドラッグで、同名の三つのタブ間の切り替え、
 短い通過、離脱、Escape での取消し、待機中のタブ終了、分離・結合後の通常クリックを検査する。
 他のアプリへ入力は送らず、画面収録権限やアクセシビリティ権限には依存しない。
@@ -138,11 +159,33 @@ Quick Look は標準 ZIP に加え、XZ・旧 Zstandard とその暗号化 fixtu
 
 テストは機能ごとのフォルダ(`KaitoFinderTests/` の `App`・`Extraction`・`Editing`・`Updaters`・`DeferredSave`・`Split`・
 `Password`・`UI`)に置く。Tools/verify_*.py はクラス名とテスト名で選ぶので、フォルダの場所には依らない。環境変数で有効に
-する計測・書き出しの harness は `Probes/`、共有の helper は `Support/` に置き、テストが読む環境変数は
-`Support/TestEnvironment.swift` に一覧する。AppDelegate が組み立てる実際のメニューの文言と結び付けは `MenuWordingTests`
-が確かめる。テストバンドルの principal class `TestProcessSetup`(`Support/TestProcessSetup.swift`)が、全テストの前にウインドウの
-自動アニメーションを止め、各テストの前に AppKit の autosave 値と一部の設定キーを消し、全テストの後に利用者の値を戻す。
-テスト側でウインドウの frame や列の保存値を退避・復元する必要はない。
+する計測・書き出しの harness は `Probes/`、共有の helper は `Support/` に置く。AppDelegate が組み立てる実際のメニューの文言と
+結び付けは `MenuWordingTests` が確かめる。
+
+テストが読む環境変数は `Support/TestEnvironment.swift` に一覧する。ただし、次の計測用の変数は一覧になく、意味は読むファイルの
+コメント（多くは probe のファイルの先頭）に書いてある。どれも `KAITOFINDER_PROBE_` で始まる。
+`PROMISE_*`・`MATERIALIZE_*`・`SPLIT_PUBLISH_*`・`CHROME_*`・`READ_*`・`EXTRACT_*`・`IMPORT_FILES`・`STAGING_FILES`・
+`TREE_ENTRIES`・`ENCRYPTED_ENTRIES`・`ITERATIONS`・`DISK`。
+
+テストバンドルの principal class `TestProcessSetup`(`Support/TestProcessSetup.swift`)が、全テストの前に次を行う。
+
+- ウインドウの自動アニメーションを止める。
+- アプリの設定（`ArchivePreferencesStore.shared`）をテストのプロセス専用の suite へ、未完了の作業と staging の台帳を専用の一時領域へ向ける。
+  設定は各テストの前に空にし、全テストの後に消す。利用者の設定キーには書き込まない。
+- AppKit が `.standard` へ書く autosave 値（一覧の列と並び順、ツールバーの配置、ウインドウの位置の 7 キー）を退避し、
+  各テストの前に消し、全テストの後に戻す。
+
+テスト側で設定・ウインドウの frame・列の保存値を退避・復元する必要はない。利用者の設定がまだ読まれる二か所は
+[設計 §11.1](design.md) にある。
+
+状態の変化は、固定時間の sleep でなく `Support/Waiting.swift` の関数で待つ。
+
+| 関数 | 使う場面 |
+|---|---|
+| `waitUntil` | 起きるはずの変化を待つ。時間切れは失敗。タイマーや event の処理も要るときは `pumpingRunLoop` を渡す |
+| `assertStays` | 起きないはずの変化を、待つ間ずっと確かめる |
+| `waitUntilStable` | ウインドウの伸縮など、値が動かなくなるまで待つ。まだ始まっていない変化は分からないので、先に `waitUntil` で待つ |
+| `requireActiveApplication` | テストホストが前面になるまで待つ。前面になれない環境では skip する |
 
 保存画面は `ArchivePasswordUITests.testPresentedSavePanelAnimatesEncryptionAndCancelsWithoutSaving` で
 実際の `NSSavePanel` を開き、表示直後のサイズ、暗号化のオン・オフ、入力検証、Tab 移動、非対応形式への切り替え、

@@ -1,12 +1,14 @@
 import AppKit
 
-/// 一覧の読み込み中に回すスピナー。開始から revealDelay 待っても終わらないときだけ表示する。
+/// 一覧の読み込み中に回すスピナー。開始から `revealDelay` 待っても終わらないときだけ表示する。
 /// 非同期の検索中も同じインジケータを使い、読み上げラベルだけを切り替える。
 final class ArchiveListLoadingIndicator {
     let view = NSProgressIndicator()
     private let bundle: Bundle
     /// 進行中の読み込みの token。nil なら読み込み中ではない。
     private(set) var token: UUID?
+    /// `begin()` から表示までの待ち時間。テストだけが既定以外の値を入れる。
+    var revealDelay = ArchiveProgressTiming.revealDelay
     private var revealTask: Task<Void, Never>?
     private(set) var isVisible = false
     private(set) var isFilterPending = false
@@ -29,7 +31,7 @@ final class ArchiveListLoadingIndicator {
         cancel()
         let token = UUID()
         self.token = token
-        let revealAt = ContinuousClock.now + ArchiveProgressTiming.revealDelay
+        let revealAt = ContinuousClock.now + revealDelay
         revealTask = Task { [weak self] in
             do { try await Task.sleep(until: revealAt, clock: .continuous) }
             catch { return }

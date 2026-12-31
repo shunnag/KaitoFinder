@@ -68,14 +68,16 @@ nonisolated final class VolumePublishCoordination: @unchecked Sendable {
     private let queue = OperationQueue()
     private let request: Request?
 
-    init(gate: URL, presenter: (any NSFilePresenter)?, request: Request? = nil) {
+    init(presenter: (any NSFilePresenter)?, request: Request? = nil) {
         coordinator = NSFileCoordinator(filePresenter: presenter)
         self.request = request
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInitiated
     }
 
-    func withAccess<T>(gate: URL, additional: [URL] = [], timeout: TimeInterval, body: () throws -> T) throws -> T {
+    /// `stage` は取得を待った時間だけを測る。`body` は含めない。
+    func withAccess<T>(gate: URL, additional: [URL] = [], timeout: TimeInterval,
+                       stage: ArchiveStageDiagnostics.Stage = .splitCoordinationWait, body: () throws -> T) throws -> T {
         // Foundation は writing option を一つだけ許す。入口全体の置き換えとして取得する。
         let intents = Set([gate] + additional).map { NSFileAccessIntent.writingIntent(with: $0, options: .forReplacing) }
         let accessor: @Sendable ((any Error)?) -> Void = { [self] error in
@@ -83,9 +85,12 @@ nonisolated final class VolumePublishCoordination: @unchecked Sendable {
             acquired.signal()
             if !expired, error == nil { release.wait() }
         }
-        if let request { request(coordinator, intents, queue, accessor) }
-        else { coordinator.coordinate(with: intents, queue: queue, byAccessor: accessor) }
-        guard acquired.wait(timeout: .now() + timeout) == .success else {
+        let waited = ArchiveStageDiagnostics.measure(stage) {
+            if let request { request(coordinator, intents, queue, accessor) }
+            else { coordinator.coordinate(with: intents, queue: queue, byAccessor: accessor) }
+            return acquired.wait(timeout: .now() + timeout)
+        }
+        guard waited == .success else {
             state.withLock { $0.expired = true }
             release.signal()
             coordinator.cancel()

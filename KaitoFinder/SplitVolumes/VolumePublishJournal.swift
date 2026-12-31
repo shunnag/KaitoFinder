@@ -97,7 +97,7 @@ nonisolated struct VolumePublishJournalRecord: Codable, Sendable {
     var previousMetadata: ArchiveVolumeMetadata.Publication? = nil
 
     var scheme: ArchiveVolumeSet.Scheme { .numbered(stem: stem, width: width) }
-    var nextName: String { scheme.fileName(forVolumeAt: newVolumes.count, count: newVolumes.count + 1) }
+    var nextName: String { scheme.nextFileName(after: newVolumes.count) }
 
     func validate(stagingName: String) throws {
         if let metadata {
@@ -111,8 +111,8 @@ nonisolated struct VolumePublishJournalRecord: Codable, Sendable {
             }
         }
         guard schemeTag == "numbered", self.stagingName == stagingName, stagingName.hasPrefix(VolumePublishFS.stagingPrefix),
-              VolumePublishFS.isName(stagingName), VolumePublishFS.isName(stem), VolumePublishFS.isName(workName),
-              width >= 3, width <= 255, stem.utf8.count + 1 + width <= 255, oldVolumes.count <= ReadLimits().maxVolumeCount,
+              VolumePublishFS.isName(stagingName), VolumePublishFS.isName(workName),
+              ArchiveVolumeSet.Scheme.isValidNumberedScheme(stem: stem, width: width), oldVolumes.count <= ReadLimits().maxVolumeCount,
               newVolumes.count <= ReadLimits().maxVolumeCount,
               newGate == scheme.fileName(forVolumeAt: 0, count: 1),
               oldGate == (oldVolumes.isEmpty ? nil : newGate) else { throw VolumePublishError.journalUnreadable }

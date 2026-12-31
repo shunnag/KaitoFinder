@@ -1,5 +1,6 @@
 import Foundation
 import KaitoKit
+import Synchronization
 
 /// index は同一世代内の位置だけを表す。仮想フォルダには index がない。
 nonisolated struct ArchiveEntryPayload: Sendable, Hashable {
@@ -29,11 +30,21 @@ nonisolated struct ArchiveEntryPayload: Sendable, Hashable {
     @MainActor init(node: EntryNode, session: ArchiveSession, generation: UInt64) {
         if session.usesPendingReading {
             let snapshot = session.pendingReadSnapshot
-            let anchor = node.entry ?? ExtractionSelection(nodes: [node]).entries.first
+            let anchor = node.entry ?? Self.firstEntry(under: node)
             self.init(archiveURL: session.sourceURL, generation: generation, entryIndex: node.entry?.index,
                       path: node.entry?.name ?? node.path, isDirectory: node.isDirectory,
                       revision: snapshot?.revision, origin: anchor.flatMap { snapshot?.origin(for: $0) }, sessionID: session.id)
         } else { self.init(node: node, archiveURL: session.sourceURL, generation: generation, sessionID: session.id) }
+    }
+
+    /// 仮想フォルダを代表する、部分木で index が最小の entry。選択全体を集めて並べ替えずに探す。
+    @MainActor private static func firstEntry(under folder: EntryNode) -> ArchiveEntry? {
+        var pending = [folder], first: ArchiveEntry?
+        while let node = pending.popLast() {
+            for entry in node.representedEntries where entry.index <= first?.index ?? .max { first = entry }
+            pending.append(contentsOf: node.children)
+        }
+        return first
     }
 
     @MainActor static func payloads(for nodes: [EntryNode], session: ArchiveSession, generation: UInt64) -> [Self] {
@@ -94,8 +105,15 @@ nonisolated struct ArchiveEntryPayload: Sendable, Hashable {
 
         private let entries: [ArchiveEntry]
         private var nodes = [Node()]
+        #if DEBUG
+        /// 索引を作った回数。テストが操作の前後の差分で、使い回しを確かめる。
+        static let buildCountForTesting = Mutex<Int>(0)
+        #endif
 
         init(entries: [ArchiveEntry], syntax: ExtractionPath.NameSyntax, components: ((ArchiveEntry) -> [String])? = nil) {
+            #if DEBUG
+            Self.buildCountForTesting.withLock { $0 += 1 }
+            #endif
             self.entries = entries
             for (offset, entry) in entries.enumerated() {
                 // 不正な子パスも選択に含め、展開層で失敗として報告する。黙って除外しない。

@@ -3,8 +3,9 @@ import AppKit
 /// 高さ固定の入力欄。ほかの項目と同じグリッド列と自然な行の高さを使う。
 @MainActor final class ArchiveSaveSplitControls: NSObject {
     let choices = NSPopUpButton(frame: .zero, pullsDown: false)
-    let number = NSTextField(string: "10")
-    let units = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let sizeField = ArchiveVolumeSizeField()
+    var number: NSTextField { sizeField.number }
+    var units: NSPopUpButton { sizeField.units }
     let view: NSStackView
     let originalSize: UInt64?
     let originalSchedule: VolumePlan.Schedule?
@@ -16,9 +17,7 @@ import AppKit
         originalSize = layout?.uniformSize
         originalSchedule = layout?.immediateSchedule
         self.bundle = bundle
-        let sizeRow = NSStackView(views: [number, units])
-        sizeRow.spacing = 8
-        view = ArchiveAccessoryLayout.stack([choices, sizeRow])
+        view = ArchiveAccessoryLayout.stack([choices, sizeField.view])
         super.init()
         choices.addItem(withTitle: String(localized: "しない", bundle: bundle))
         if let originalSchedule {
@@ -36,16 +35,12 @@ import AppKit
         choices.setAccessibilityLabel(ArchiveSavePanel.accessibilityLabel(for: String(localized: "分割:", bundle: bundle)))
         number.setAccessibilityIdentifier("ArchiveSaveSplitSize")
         units.setAccessibilityIdentifier("ArchiveSaveSplitUnits")
-        number.widthAnchor.constraint(equalToConstant: 120).isActive = true
-        units.addItems(withTitles: ["KB", "MB", "GB"])
-        units.selectItem(at: 1)
         choices.target = self; choices.action = #selector(changeChoice(_:))
         changeChoice(nil)
     }
 
     @objc func changeChoice(_ sender: Any?) {
-        number.isEnabled = choices.indexOfSelectedItem == choices.numberOfItems - 1
-        units.isEnabled = number.isEnabled
+        sizeField.isEnabled = choices.indexOfSelectedItem == choices.numberOfItems - 1
         didChange?()
     }
 
@@ -53,7 +48,7 @@ import AppKit
     func schedule() throws -> VolumePlan.Schedule? {
         if choices.indexOfSelectedItem == 0 { return nil }
         if choices.indexOfSelectedItem == 1, let originalSchedule { return originalSchedule }
-        do { return .uniform(size: try ArchiveSplitSaveSheet.volumeSize(number: number.stringValue, unit: units.indexOfSelectedItem)) }
+        do { return .uniform(size: try sizeField.value()) }
         catch { throw ArchiveUserError.creation(String(localized: "64 KB以上のサイズを指定してください。", bundle: bundle)) }
     }
 }

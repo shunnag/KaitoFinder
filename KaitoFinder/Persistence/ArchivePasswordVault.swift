@@ -106,10 +106,7 @@ actor ArchivePasswordVault {
 
     private var vaultURL: URL { directory.appendingPathComponent("vault.enc") }
 
-    private var isUninjectedTestRun: Bool {
-        let environment = ProcessInfo.processInfo.environment
-        return usesKeychain && (environment["XCTestConfigurationFilePath"] != nil || environment["XCTestBundlePath"] != nil)
-    }
+    private var isUninjectedTestRun: Bool { usesKeychain && AppEnvironment.isTestHost }
 
     private func load() -> State {
         // 注入を忘れたテストも、実データや Keychain に触れる前に止める。

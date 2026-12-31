@@ -145,11 +145,10 @@ nonisolated final class ArchiveDocumentOpeningTests: XCTestCase {
             XCTAssertEqual(error.userInfo[NSFilePathErrorKey] as? String, missing.path)
             XCTAssertEqual(error.userInfo[NSURLErrorKey] as? URL, missing)
         }
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !NSDocumentController.shared.documents.contains(where: {
-            $0.fileURL == archive && $0.windowControllers.first?.window != nil
-        }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitUntil(timeout: .seconds(5), "渡した書庫の文書とウインドウが開くこと") {
+            NSDocumentController.shared.documents.contains {
+                $0.fileURL == archive && $0.windowControllers.first?.window != nil
+            }
         }
         let document = try XCTUnwrap(NSDocumentController.shared.documents.first { $0.fileURL == archive } as? ArchiveDocument)
         XCTAssertNotNil(document.session)
@@ -183,11 +182,10 @@ nonisolated final class ArchiveDocumentOpeningTests: XCTestCase {
         XCTAssertFalse(delegate.applicationShouldHandleReopen(.shared, hasVisibleWindows: false))
         XCTAssertFalse(delegate.welcomeWindowController?.window?.isVisible == true)
 
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !NSDocumentController.shared.documents.contains(where: {
-            $0.fileURL == archive && $0.windowControllers.first?.window != nil
-        }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitUntil(timeout: .seconds(5), "渡した書庫の文書とウインドウが開くこと") {
+            NSDocumentController.shared.documents.contains {
+                $0.fileURL == archive && $0.windowControllers.first?.window != nil
+            }
         }
         let document = try XCTUnwrap(NSDocumentController.shared.documents.first { $0.fileURL == archive } as? ArchiveDocument)
         XCTAssertNotNil(document.session)
@@ -252,13 +250,7 @@ nonisolated final class ArchiveDocumentOpeningTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(controller.outlineView)
-        let activationDeadline = ContinuousClock.now + .seconds(5)
-        while !NSApp.isActive, ContinuousClock.now < activationDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        guard NSApp.isActive else {
-            throw XCTSkip("テスト host が前面になれない環境では QuickLookUI の非同期読み込みを起こせない")
-        }
+        try await requireActiveApplication("テスト host が前面になれない環境では QuickLookUI の非同期読み込みを起こせない")
         let mainMenu = try XCTUnwrap(NSApp.mainMenu)
         try performMenuItem(menuItem(#selector(NSText.selectAll(_:)), in: mainMenu))
         XCTAssertEqual(controller.outlineView.selectedRow, 0)
@@ -277,11 +269,7 @@ nonisolated final class ArchiveDocumentOpeningTests: XCTestCase {
         let previewURL = try XCTUnwrap(controller.previewPanel(panel, previewItemAt: 0)?.previewItemURL)
         XCTAssertEqual(try Data(contentsOf: previewURL), expected)
         try performMenuItem(previewCommand)
-        let hideDeadline = Date().addingTimeInterval(2)
-        while panel.isVisible, Date() < hideDeadline {
-            runMainRunLoop(until: min(hideDeadline, Date().addingTimeInterval(0.01)))
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil(pumpingRunLoop: .default, timeout: .seconds(2), "プレビューのパネルが閉じること") { !panel.isVisible }
         XCTAssertFalse(panel.isVisible)
     }
 
@@ -325,9 +313,8 @@ nonisolated final class ArchiveDocumentOpeningTests: XCTestCase {
                 return (outlineView.item(atRow: row) as? EntryNode)?.path
             }.sorted()
         }
-        let deadline = ContinuousClock.now + .seconds(5)
-        while topLevelPaths() != expectedTopLevelPaths, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitUntil(timeout: .seconds(5), "最上位の項目が揃うこと: \(topLevelPaths()), 期待 \(expectedTopLevelPaths)") {
+            topLevelPaths() == expectedTopLevelPaths
         }
         XCTAssertEqual(topLevelPaths(), expectedTopLevelPaths)
         return controller

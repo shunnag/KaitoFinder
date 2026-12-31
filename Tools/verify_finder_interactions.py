@@ -3,42 +3,30 @@
 import argparse
 import json
 import pathlib
-import plistlib
 import subprocess
 import uuid
 
-from verify_ui_integration import configure_test_run, require_unlocked_session, run
+from verify_ui_integration import (add_derived_data_argument, answer_requests, build_for_testing,
+                                   require_unlocked_session, run, write_test_run)
 
 
 def main():
+    root = pathlib.Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
+    add_derived_data_argument(parser, root)
     parser.add_argument('--focused', action='store_true', help='Run only the Finder interaction tests')
     args = parser.parse_args()
-    root = pathlib.Path(__file__).resolve().parents[1]
     output = root / 'build/FinderInteractionVerification' / str(uuid.uuid4())
     output.mkdir(parents=True)
     identifier = 'com.shunnag.KaitoFinder.FinderInteractionVerification.' + output.name
-    derived = root / 'build/FinderInteractionDerivedData'
-    require_unlocked_session(root, output)
+    require_unlocked_session(root)
     helper = output / 'drive-finder-interactions'
     subprocess.run(['swiftc', '-parse-as-library', str(root / 'Tools/drive_finder_interactions.swift'), '-o', str(helper)], check=True)
-    run(['xcodebuild', '-project', str(root / 'KaitoFinder.xcodeproj'), '-scheme', 'KaitoFinder',
-         '-destination', 'platform=macOS,arch=arm64', '-derivedDataPath', str(derived),
-         'PRODUCT_BUNDLE_IDENTIFIER=' + identifier, 'build-for-testing'], output / 'build.log', '** TEST BUILD SUCCEEDED **')
-    products = derived / 'Build/Products'
-    source = next(products.glob('KaitoFinder_*.xctestrun'))
+    template, products = build_for_testing(root, args.derived_data.resolve(), identifier, output)
     request = output / 'input-request.json'
-    configuration = configure_test_run(plistlib.loads(source.read_bytes()), products, {
-        'KAITOFINDER_FINDER_INPUT_REQUEST': str(request), 'KAITOFINDER_SNAPSHOT_DIR': str(output / 'snapshots')})
     path = output / 'finder.xctestrun'
-    path.write_bytes(plistlib.dumps(configuration))
-
-    def input_requested():
-        if request.exists():
-            subprocess.run([str(helper), str(request)], check=True)
-            request.unlink()
-            request.with_suffix('.done').touch()
-
+    write_test_run(path, template, products, {
+        'KAITOFINDER_FINDER_INPUT_REQUEST': str(request), 'KAITOFINDER_SNAPSHOT_DIR': str(output / 'snapshots')})
     suites = ['ArchiveFinderInteractionTests']
     if not args.focused:
         suites += ['ArchiveEntryControlsTests', 'ArchiveEntryDeleteTests', 'ArchiveEntryRenameTests',
@@ -49,9 +37,10 @@ def main():
                '-parallel-testing-enabled', 'NO', '-resultBundlePath', str(output / 'finder.xcresult')]
     command += ['-only-testing:KaitoFinderTests/' + suite for suite in suites]
     try:
-        run(command, output / 'finder.log', '** TEST EXECUTE SUCCEEDED **', set(suites), input_requested)
+        run(command, output / 'finder.log', '** TEST EXECUTE SUCCEEDED **', set(suites),
+            answer_requests(request, [str(helper)]))
     finally:
-        require_unlocked_session(root, output)
+        require_unlocked_session(root)
     (output / 'result.json').write_text(json.dumps({'bundle': identifier, 'suites': suites}, indent=2) + '\n')
     print('Finder interaction verification passed:', output, flush=True)
 

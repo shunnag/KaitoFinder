@@ -1,6 +1,8 @@
 import CryptoKit
 import Darwin
 import Foundation
+import IOKit
+import IOKit.storage
 import Synchronization
 
 /// 変更は保持した directory fd に対して行う。パスの各成分でも symlink を辿らない。
@@ -134,31 +136,58 @@ nonisolated enum VolumePublishFS {
     }
 
     static func write(_ fd: Int32, data: Data, offset: UInt64) throws {
-        try data.withUnsafeBytes { buffer in
-            var written = 0
-            while written < buffer.count {
-                let count = pwrite(fd, buffer.baseAddress!.advanced(by: written), buffer.count - written,
-                                   off_t(offset) + off_t(written))
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw VolumePublishError.system(count < 0 ? errno : EIO) }
-                written += count
-            }
+        try data.withUnsafeBytes { try write(fd, bytes: $0, offset: offset) }
+    }
+
+    /// `bytes` をすべて書く。
+    static func write(_ fd: Int32, bytes: UnsafeRawBufferPointer, offset: UInt64) throws {
+        var written = 0
+        while written < bytes.count {
+            let count = pwrite(fd, bytes.baseAddress!.advanced(by: written), bytes.count - written,
+                               off_t(offset) + off_t(written))
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw VolumePublishError.system(count < 0 ? errno : EIO) }
+            written += count
         }
     }
 
     static func read(_ fd: Int32, length: Int, offset: UInt64) throws -> Data {
         var data = Data(count: length)
-        try data.withUnsafeMutableBytes { buffer in
-            var readCount = 0
-            while readCount < length {
-                let count = pread(fd, buffer.baseAddress!.advanced(by: readCount), length - readCount,
-                                  off_t(offset) + off_t(readCount))
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw VolumePublishError.system(count < 0 ? errno : EIO) }
-                readCount += count
-            }
-        }
+        try data.withUnsafeMutableBytes { try read(fd, into: $0, offset: offset) }
         return data
+    }
+
+    /// `buffer` をすべて満たす。途中でファイルが終わったら EIO。
+    static func read(_ fd: Int32, into buffer: UnsafeMutableRawBufferPointer, offset: UInt64) throws {
+        var readCount = 0
+        while readCount < buffer.count {
+            let count = pread(fd, buffer.baseAddress!.advanced(by: readCount), buffer.count - readCount,
+                              off_t(offset) + off_t(readCount))
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw VolumePublishError.system(count < 0 ? errno : EIO) }
+            readCount += count
+        }
+    }
+
+    /// `forEachChunk` で使い回す、ページ境界に揃えた hashChunkSize の領域。呼び出し側が解放する。
+    static func allocateChunkBuffer() -> UnsafeMutableRawBufferPointer {
+        .allocate(byteCount: Int(hashChunkSize), alignment: Int(getpagesize()))
+    }
+
+    /// `offset` から `length` byte を `buffer` の長さずつ読み、読んだ塊とその先頭までの長さを順に渡す。
+    /// 塊ごとに、取消しを確かめ、`buffer` へすべて読んでから `body` を呼ぶ。渡した塊は `body` の間だけ有効。
+    static func forEachChunk(_ fd: Int32, offset: UInt64, length: UInt64, buffer: UnsafeMutableRawBufferPointer,
+                             checkCancellation: () throws -> Void,
+                             _ body: (_ chunk: UnsafeRawBufferPointer, _ position: UInt64) throws -> Void) throws {
+        precondition(!buffer.isEmpty)
+        var position: UInt64 = 0
+        while position < length {
+            try checkCancellation()
+            let chunk = UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(Int(min(UInt64(buffer.count), length - position))))
+            try read(fd, into: chunk, offset: offset + position)
+            try body(UnsafeRawBufferPointer(chunk), position)
+            position += UInt64(chunk.count)
+        }
     }
 
     /// 64 桁の小文字 16 進。journal・xattr・台帳に書く digest の書式はすべてこれ。
@@ -174,12 +203,11 @@ nonisolated enum VolumePublishFS {
         defer { close(fd) }
         var before = stat(), after = stat()
         guard fstat(fd, &before) == 0, before.st_size >= 0 else { throw VolumePublishError.system(errno) }
-        var hash = SHA256(), offset: UInt64 = 0
-        while offset < UInt64(before.st_size) {
-            try checkCancellation()
-            let data = try read(fd, length: Int(min(hashChunkSize, UInt64(before.st_size) - offset)), offset: offset)
-            hash.update(data: data)
-            offset += UInt64(data.count)
+        let buffer = allocateChunkBuffer()
+        defer { buffer.deallocate() }
+        var hash = SHA256()
+        try forEachChunk(fd, offset: 0, length: UInt64(before.st_size), buffer: buffer, checkCancellation: checkCancellation) { chunk, _ in
+            hash.update(bufferPointer: chunk)
         }
         guard fstat(fd, &after) == 0, sameFile(before, after),
               let path = try directory.info(name), sameFile(after, path) else { throw VolumePublishError.setChanged }
@@ -203,9 +231,7 @@ nonisolated enum VolumePublishFS {
     static func volumeInfo(_ parent: VolumePublishDirectory) throws -> VolumeInfo {
         var value = statfs()
         guard fstatfs(parent.fd, &value) == 0 else { throw VolumePublishError.system(errno) }
-        let kind = withUnsafePointer(to: &value.f_fstypename) {
-            $0.withMemoryRebound(to: CChar.self, capacity: 16) { String(cString: $0).lowercased() }
-        }
+        let kind = value.fileSystemName
         try parent.verifyPath()
         let resources = try parent.url.resourceValues(forKeys: [.volumeUUIDStringKey, .volumeIsLocalKey, .isUbiquitousItemKey])
         var directoryInfo = stat()
@@ -225,13 +251,36 @@ nonisolated enum VolumePublishFS {
                           available: overflow ? .max : bytes, hazard: hazard)
     }
 
+    /// volume を載せた装置がすべて solid state だと名乗るときだけ真。回転する disk では、並べた読み取りが順に読むより遅くなりうる。
+    /// disk image や USB の変換器のように媒体の種類を答えない装置と、調べられない volume は偽。
+    /// 一つの volume が複数の装置に載ることもある（Fusion Drive など）ので、最初の装置だけで決めず親をすべて調べる。
+    static func isSolidState(_ directory: VolumePublishDirectory) -> Bool {
+        var info = stat(), name = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fstat(directory.fd, &info) == 0, devname_r(info.st_dev, S_IFBLK, &name, Int32(name.count)) != nil else { return false }
+        let volume = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, name))
+        guard volume != IO_OBJECT_NULL else { return false }
+        defer { IOObjectRelease(volume) }
+        var ancestors = io_iterator_t(IO_OBJECT_NULL)
+        guard IORegistryEntryCreateIterator(volume, kIOServicePlane, IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents),
+                                            &ancestors) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(ancestors) }
+        var found = false
+        while case let entry = IOIteratorNext(ancestors), entry != IO_OBJECT_NULL {
+            defer { IOObjectRelease(entry) }
+            guard let device = IORegistryEntryCreateCFProperty(entry, kIOPropertyDeviceCharacteristicsKey as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [String: Any] else { continue }
+            guard device[kIOPropertyMediumTypeKey] as? String == kIOPropertyMediumTypeSolidStateKey else { return false }
+            found = true
+        }
+        // 調べる間に装置の構成が変わると、iterator は途中で終わる。
+        return found && IOIteratorIsValid(ancestors) != 0
+    }
+
     /// volume の capability を使う。既知の AppleDouble のファイルシステムは、capability を読めないときの代わりにだけ使う。
     static func usesAppleDouble(_ directory: VolumePublishDirectory) throws -> Bool {
         var fileSystem = statfs()
         guard fstatfs(directory.fd, &fileSystem) == 0 else { throw VolumePublishError.system(errno) }
-        let kind = withUnsafePointer(to: &fileSystem.f_fstypename) {
-            $0.withMemoryRebound(to: CChar.self, capacity: 16) { String(cString: $0).lowercased() }
-        }
+        let kind = fileSystem.fileSystemName
         if ["apfs", "hfs"].contains(kind) { return false }
         var attributes = attrlist()
         attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
@@ -282,17 +331,10 @@ nonisolated enum VolumePublishFS {
             var mounts: UnsafeMutablePointer<statfs>?
             let count = getmntinfo(&mounts, MNT_NOWAIT)
             guard count > 0, let mounts else { throw VolumePublishError.system(errno) }
-            return (0..<Int(count)).compactMap { index in
-                let kind = withUnsafePointer(to: &mounts[index].f_fstypename) {
-                    $0.withMemoryRebound(to: CChar.self, capacity: 16) { String(cString: $0) }
-                }
-                guard shouldProbeMount(flags: mounts[index].f_flags, extendedFlags: mounts[index].f_flags_ext,
-                                       kind: kind, includeNonLocal: includeNonLocal, fileSystems: fileSystems) else { return nil }
-                return withUnsafePointer(to: &mounts[index].f_mntonname) {
-                    $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) {
-                        URL(fileURLWithPath: String(cString: $0), isDirectory: true)
-                    }
-                }
+            return UnsafeMutableBufferPointer(start: mounts, count: Int(count)).compactMap { mount in
+                guard shouldProbeMount(flags: mount.f_flags, extendedFlags: mount.f_flags_ext, kind: mount.fileSystemName,
+                                       includeNonLocal: includeNonLocal, fileSystems: fileSystems) else { return nil }
+                return URL(fileURLWithPath: mount.mountPoint, isDirectory: true)
             }
         }
         return probeMounts(roots) { root in
@@ -327,9 +369,7 @@ nonisolated enum VolumePublishFS {
     static func volumeRoot(_ directory: VolumePublishDirectory) throws -> URL {
         var value = statfs()
         guard fstatfs(directory.fd, &value) == 0 else { throw VolumePublishError.system(errno) }
-        let path = withUnsafePointer(to: &value.f_mntonname) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
-        }
+        let path = value.mountPoint
         // APFS firmlink で見えているパスには、その名前空間の volume URL を使う。
         let root = URL(fileURLWithPath: path, isDirectory: true)
         if directory.url.path == path || directory.url.path.hasPrefix(path + "/") || path == "/" { return root }

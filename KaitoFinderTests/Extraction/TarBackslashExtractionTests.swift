@@ -182,7 +182,8 @@ nonisolated final class TarBackslashExtractionTests: XCTestCase {
         let reader = try ArchiveReader.open(url: fixture.archive), serial = try fixture.output(), parallel = try fixture.output()
         XCTAssertEqual(ExtractionExecution.parallel(workers: 2).workerCount(entries: reader.entries, hasSources: false), 2)
         for (output, execution) in [(serial, ExtractionExecution.serial), (parallel, .parallel(workers: 2))] {
-            let result = try ExtractionService.extractResolved(reader.entries, reader: reader, to: output, quarantine: nil, progress: Progress(), execution: execution)
+            let result = try ExtractionService.extractResolved(reader.entries, reader: reader, to: output, progress: Progress(),
+                request: .init(quarantine: nil, execution: execution), environment: .testing)
             try ArchiveCopyOut.check(result)
         }
         XCTAssertEqual(try tree(serial), try tree(parallel))
@@ -268,7 +269,8 @@ nonisolated final class TarBackslashExtractionTests: XCTestCase {
         // bsdtar の既定は C: を外すため、この安全な fixture だけは名前をそのまま使う。
         try fixture.directory.run(ExternalTool.bsdtar, ["-Pxf", fixture.archive.path, "-C", expected.path])
         let reader = try ArchiveReader.open(url: fixture.archive)
-        try ArchiveCopyOut.check(ExtractionService.extractResolved(reader.entries, reader: reader, to: actual, quarantine: nil, progress: Progress()))
+        try ArchiveCopyOut.check(ExtractionService.extractResolved(reader.entries, reader: reader, to: actual, progress: Progress(),
+            request: .init(quarantine: nil), environment: .testing))
         try assertEditableOutput(actual)
         XCTAssertEqual(try tree(actual), try tree(expected))
     }

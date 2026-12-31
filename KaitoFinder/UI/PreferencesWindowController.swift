@@ -6,41 +6,12 @@ private func joinedSentences(_ first: String, _ second: String) -> String {
     return first + separator + second
 }
 
-/// 画面を出さずに、各コントロールの選択と即時保存を検証できる。
-final class PreferencesViewModel {
-    enum CompressionTab: String, CaseIterable {
-        case zip, sevenZip, tar, lha
-
-        var title: String {
-            switch self {
-            case .zip: "ZIP"
-            case .sevenZip: "7z"
-            case .tar: "tar"
-            case .lha: "LHA"
-            }
-        }
-    }
-
-    static let zipMethods: [ArchivePreferences.ZipMethod] = [.deflate, .stored, .bzip2, .lzma, .xz, .zstd, .ppmd]
-    static let extractionDestinations: [ArchivePreferences.ExtractionDestination] = [.sameFolder, .ask]
-    static let folderPolicies: [ArchivePreferences.FolderPolicy] = [.always, .whenMultipleTopLevelItems, .never]
-    static let saveBehaviors = ArchivePreferences.SaveBehavior.allCases
-    static let additionPositions = ArchivePreferences.AdditionPosition.allCases
-    static let tarCarriedOwnerPolicies = ArchivePreferences.CarriedOwnerIDPolicy.allCases
-    static let openingBehaviors = ArchivePreferences.OpeningBehavior.allCases
-    static let folderOpenings = ArchivePreferences.FolderOpening.allCases
-    static let powerPolicies = ArchivePreferences.PowerPolicy.allCases
-    private let store: ArchivePreferencesStore
+/// 一度だけ読み出した設定から、各コントロールの表示を決める。
+struct PreferencesDisplay {
+    let preferences: ArchivePreferences
     let hardware: ArchiveHardware
-    private let bundle: Bundle
+    let bundle: Bundle
 
-    init(store: ArchivePreferencesStore = .shared, hardware: ArchiveHardware = .current, bundle: Bundle = .main) {
-        self.store = store
-        self.hardware = hardware
-        self.bundle = bundle
-    }
-
-    var preferences: ArchivePreferences { store.preferences }
     var compressionThreadChoices: [Int] {
         Array(0...min(ArchivePreferences.compressionThreadRange.upperBound,
                       max(1, hardware.processors, preferences.compressionThreads)))
@@ -69,19 +40,8 @@ final class PreferencesViewModel {
         return warns ? joinedSentences(estimate, String(localized: "物理メモリに対して大きいため、ほかの処理が遅くなることがあります。", bundle: bundle)) : estimate
     }
 
-    func selectCompressionThreads(at index: Int) {
-        let choices = compressionThreadChoices
-        guard choices.indices.contains(index) else { return }
-        store.preferences.compressionThreads = choices[index]
-    }
-
-    var powerPolicyIndex: Int { Self.powerPolicies.firstIndex(of: preferences.powerPolicy)! }
-    var powerPolicyTitles: [String] { Self.powerPolicies.map { $0.title(bundle: bundle) } }
-
-    func selectPowerPolicy(at index: Int) {
-        guard Self.powerPolicies.indices.contains(index) else { return }
-        store.preferences.powerPolicy = Self.powerPolicies[index]
-    }
+    var powerPolicyIndex: Int { PreferencesViewModel.powerPolicies.firstIndex(of: preferences.powerPolicy)! }
+    var powerPolicyTitles: [String] { PreferencesViewModel.powerPolicies.map { $0.title(bundle: bundle) } }
 
     var dictionaryLimitChoices: [Int] { hardware.dictionaryLimitChoices }
     var dictionaryLimitTitles: [String] { dictionaryLimitChoices.map { "\($0) GiB" } }
@@ -94,63 +54,166 @@ final class PreferencesViewModel {
             String(localized: "次に開くアーカイブから有効になります。", bundle: bundle))
     }
 
+    var defaultFormatIndex: Int { ArchivePreferences.formats.firstIndex(of: preferences.defaultFormat)! }
+    var saveBehaviorIndex: Int { PreferencesViewModel.saveBehaviors.firstIndex(of: preferences.saveBehavior)! }
+    var openingBehaviorIndex: Int { PreferencesViewModel.openingBehaviors.firstIndex(of: preferences.openingBehavior)! }
+    var folderOpeningIndex: Int { PreferencesViewModel.folderOpenings.firstIndex(of: preferences.folderOpening)! }
+    var additionPositionIndex: Int { PreferencesViewModel.additionPositions.firstIndex(of: preferences.additionPosition)! }
+    var tarCarriedOwnerIDsIndex: Int { PreferencesViewModel.tarCarriedOwnerPolicies.firstIndex(of: preferences.tarCarriedOwnerIDs)! }
+    var zipMethodIndex: Int { PreferencesViewModel.zipMethods.firstIndex(of: preferences.zipMethod)! }
+    var extractionDestinationIndex: Int { PreferencesViewModel.extractionDestinations.firstIndex(of: preferences.extractionDestination)! }
+    var afterExpansionIndex: Int { PreferencesViewModel.afterExpansions.firstIndex(of: preferences.afterExpansion)! }
+    var folderPolicyIndex: Int { PreferencesViewModel.folderPolicies.firstIndex(of: preferences.folderPolicy)! }
+    // 無圧縮を選んでいる間は、選べないスライダーに既定の方式のレベルを示す。
+    var zipLevels: ClosedRange<Int> { compressionChoice(for: .zip).capability.codec.levels }
+    var zipLevel: Int { compressionChoice(for: .zip).capability.savedLevel(in: preferences) }
+    var zipLevelLabel: String { String(zipLevel) }
+    var showsZipCompatibilityNote: Bool {
+        let choice = compressionChoice(for: .zip)
+        return choice.capability.limitsZIPReaders && choice.level != .none
+    }
+    var tarGzipLevelLabel: String { String(preferences.tarGzipLevel) }
+    var tarBzip2LevelLabel: String { String(preferences.tarBzip2Level) }
+
+    var initialCompressionTabIndex: Int {
+        let tab = PreferencesViewModel.CompressionTab(for: preferences.defaultFormat)
+        return PreferencesViewModel.CompressionTab.allCases.firstIndex(of: tab)!
+    }
+
+    func compressionDefaultsAreCurrent(for tab: PreferencesViewModel.CompressionTab) -> Bool {
+        var value = preferences
+        PreferencesViewModel.applyCompressionDefaults(to: &value, for: tab)
+        return value == preferences
+    }
+
+    /// 選んでいる方式とレベル。レベルを選べる形式にだけ使う。
+    func compressionChoice(for format: GyoshukuKit.ArchiveFormat) -> (capability: CompressionCapability, level: CompressionCapability.Level) {
+        let saved = CompressionCapability.saved(for: format, in: preferences)
+        return (saved.capability!, saved.level)
+    }
+
+    func methodIndex(for format: GyoshukuKit.ArchiveFormat) -> Int {
+        let method = compressionChoice(for: format).capability.method
+        return CompressionCapability.methods(for: format).firstIndex { $0 == method } ?? 0
+    }
+
+    func levelIndex(for format: GyoshukuKit.ArchiveFormat) -> Int {
+        let choice = compressionChoice(for: format)
+        return choice.capability.levels.firstIndex(of: choice.level) ?? 0
+    }
+
+    func levelTitles(for format: GyoshukuKit.ArchiveFormat) -> [String] {
+        let capability = compressionChoice(for: format).capability
+        return capability.levels.map { $0.title(bundle: bundle, startsAtZero: capability.startsAtZero, zstd: capability.usesZstd) }
+    }
+}
+
+/// 画面を出さずに、各コントロールの選択と即時保存を検証できる。
+@dynamicMemberLookup final class PreferencesViewModel {
+    /// 圧縮ペインの内部タブ。並びと識別子は、この case の順と rawValue で決まる。
+    enum CompressionTab: String, CaseIterable {
+        case zip, sevenZip, tar, lha
+
+        /// `format` の設定があるタブ。専用のタブがない形式は tar にまとめる。
+        init(for format: GyoshukuKit.ArchiveFormat) {
+            switch format {
+            case .zip: self = .zip
+            case .sevenZip: self = .sevenZip
+            case .lha: self = .lha
+            default: self = .tar
+            }
+        }
+
+        /// 形式名は、すべての言語で同じ表記を使う。
+        var title: String {
+            switch self {
+            case .zip: "ZIP"
+            case .sevenZip: "7z"
+            case .tar: "tar"
+            case .lha: "LHA"
+            }
+        }
+    }
+
+    // ポップアップの項目の並び。項目名・選択中の番号・番号からの保存は、どれもここから決める。
+    static let zipMethods = CompressionCapability.zipMethods
+    static let extractionDestinations = ArchivePreferences.ExtractionDestination.allCases
+    static let folderPolicies = ArchivePreferences.FolderPolicy.allCases
+    static let afterExpansions = ArchivePreferences.AfterExpansion.allCases
+    static let saveBehaviors = ArchivePreferences.SaveBehavior.allCases
+    static let additionPositions = ArchivePreferences.AdditionPosition.allCases
+    static let tarCarriedOwnerPolicies = ArchivePreferences.CarriedOwnerIDPolicy.allCases
+    static let openingBehaviors = ArchivePreferences.OpeningBehavior.allCases
+    static let folderOpenings = ArchivePreferences.FolderOpening.allCases
+    static let powerPolicies = ArchivePreferences.PowerPolicy.allCases
+    let store: ArchivePreferencesStore
+    let hardware: ArchiveHardware
+    private let bundle: Bundle
+
+    init(store: ArchivePreferencesStore = .shared, hardware: ArchiveHardware = .current, bundle: Bundle = .main) {
+        self.store = store
+        self.hardware = hardware
+        self.bundle = bundle
+    }
+
+    var preferences: ArchivePreferences { store.preferences }
+    /// 読むたびに設定を読み出す。続けて使う値は、一つの display から取る。
+    var display: PreferencesDisplay { .init(preferences: preferences, hardware: hardware, bundle: bundle) }
+    subscript<Value>(dynamicMember path: KeyPath<PreferencesDisplay, Value>) -> Value { display[keyPath: path] }
+
+    func selectCompressionThreads(at index: Int) {
+        let choices = display.compressionThreadChoices
+        guard choices.indices.contains(index) else { return }
+        store.preferences.compressionThreads = choices[index]
+    }
+
+    func selectPowerPolicy(at index: Int) { select(at: index, of: Self.powerPolicies, for: \.powerPolicy) }
+
+    /// `index` は `choices` を並べたポップアップの番号。範囲外なら何も保存しない。
+    private func select<Value>(at index: Int, of choices: [Value], for path: WritableKeyPath<ArchivePreferences, Value>) {
+        guard choices.indices.contains(index) else { return }
+        store.preferences[keyPath: path] = choices[index]
+    }
+
     func selectDictionaryLimit(at index: Int) {
-        guard dictionaryLimitChoices.indices.contains(index) else { return }
-        store.preferences.dictionaryLimitGiB = dictionaryLimitChoices[index]
+        guard hardware.dictionaryLimitChoices.indices.contains(index) else { return }
+        store.preferences.dictionaryLimitGiB = hardware.dictionaryLimitChoices[index]
     }
 
     func changePrefersSpeed(to enabled: Bool) { store.preferences.prefersSpeed = enabled }
 
-    var defaultFormatIndex: Int { ArchivePreferences.formats.firstIndex(of: preferences.defaultFormat)! }
-    var saveBehaviorIndex: Int { Self.saveBehaviors.firstIndex(of: preferences.saveBehavior)! }
-    var openingBehaviorIndex: Int { Self.openingBehaviors.firstIndex(of: preferences.openingBehavior)! }
-    var folderOpeningIndex: Int { Self.folderOpenings.firstIndex(of: preferences.folderOpening)! }
-    var additionPositionIndex: Int { Self.additionPositions.firstIndex(of: preferences.additionPosition)! }
-    var tarCarriedOwnerIDsIndex: Int { Self.tarCarriedOwnerPolicies.firstIndex(of: preferences.tarCarriedOwnerIDs)! }
-    var zipMethodIndex: Int { Self.zipMethods.firstIndex(of: preferences.zipMethod)! }
-    var extractionDestinationIndex: Int { Self.extractionDestinations.firstIndex(of: preferences.extractionDestination)! }
-    var afterExpansionIndex: Int { preferences.trashesArchiveAfterExtraction ? 1 : 0 }
-    var folderPolicyIndex: Int { Self.folderPolicies.firstIndex(of: preferences.folderPolicy)! }
-    var zipUsesLZMA: Bool { preferences.zipMethod == .lzma || preferences.zipMethod == .xz }
-    var zipLevel: Int {
-        switch preferences.zipMethod {
-        case .lzma, .xz: preferences.zipLZMALevel
-        case .zstd: preferences.zipZstdLevel
-        case .ppmd: preferences.zipPPMdLevel
-        default: preferences.zipLevel
-        }
-    }
-    var zipLevelLabel: String { String(zipLevel) }
+    /// 方式とレベルをポップアップで選び、一組で保存する形式。ZIP・gzip・bzip2 はスライダーでレベルだけを保存する。
     static let additionalFormats: [GyoshukuKit.ArchiveFormat] = [.tarXZ, .tarZstd, .tarLzip, .tarLZMA, .sevenZip, .lha]
 
-    func compressionController(for format: GyoshukuKit.ArchiveFormat) -> ArchiveSavePanelController {
-        let controller = ArchiveSavePanelController(store: store)
-        controller.selectFormat(at: ArchivePreferences.formats.firstIndex(of: format)!, persistsDefault: false)
-        return controller
-    }
-
-    var initialCompressionTabIndex: Int {
-        switch preferences.defaultFormat {
-        case .zip: 0
-        case .sevenZip: 1
-        case .lha: 3
-        default: 2
-        }
-    }
-    // 一つの形式だけをコピーし、通知も一度の保存にまとめる。
-    func resetCompressionDefaults(for tab: CompressionTab) {
-        var value = preferences
-        applyCompressionDefaults(to: &value, for: tab)
+    func selectMethod(at index: Int, for format: GyoshukuKit.ArchiveFormat) {
+        guard Self.additionalFormats.contains(format), CompressionCapability.methods(for: format).indices.contains(index) else { return }
+        var value = store.preferences
+        let saved = CompressionCapability.saved(for: format, in: value), capability = CompressionCapability.choices(for: format)[index]
+        // 選択中の方式を選び直しても、保存したレベルを変えない。
+        let level = capability.startingLevel(remembered: capability.method == saved.capability?.method ? saved.level : nil,
+                                             previous: saved.level, in: value)
+        capability.save(level, to: &value)
         store.preferences = value
     }
 
-    func compressionDefaultsAreCurrent(for tab: CompressionTab) -> Bool {
-        var value = preferences
-        applyCompressionDefaults(to: &value, for: tab)
-        return value == preferences
+    func selectLevel(at index: Int, for format: GyoshukuKit.ArchiveFormat) {
+        var value = store.preferences
+        guard Self.additionalFormats.contains(format), let capability = CompressionCapability.saved(for: format, in: value).capability,
+              capability.levels.indices.contains(index) else { return }
+        capability.save(capability.levels[index], to: &value)
+        store.preferences = value
     }
 
-    private func applyCompressionDefaults(to value: inout ArchivePreferences, for tab: CompressionTab) {
+    // 一つの形式だけをコピーし、通知も一度の保存にまとめる。
+    func resetCompressionDefaults(for tab: CompressionTab) {
+        var value = preferences
+        Self.applyCompressionDefaults(to: &value, for: tab)
+        store.preferences = value
+    }
+
+    func compressionDefaultsAreCurrent(for tab: CompressionTab) -> Bool { display.compressionDefaultsAreCurrent(for: tab) }
+
+    fileprivate static func applyCompressionDefaults(to value: inout ArchivePreferences, for tab: CompressionTab) {
         let defaults = ArchivePreferences()
         switch tab {
         case .zip:
@@ -181,112 +244,29 @@ final class PreferencesViewModel {
         }
     }
 
-    var sevenZipMethodIndex: Int { compressionController(for: .sevenZip).selectedMethodIndex }
-    var sevenZipLevelIndex: Int { compressionController(for: .sevenZip).selectedLevelIndex }
-    var lhaMethodIndex: Int { compressionController(for: .lha).selectedMethodIndex }
-    var lhaLevelIndex: Int { compressionController(for: .lha).selectedLevelIndex }
-    var tarXZLevelIndex: Int { compressionController(for: .tarXZ).selectedLevelIndex }
-    var tarZstdLevelIndex: Int { compressionController(for: .tarZstd).selectedLevelIndex }
-    var tarLzipLevelIndex: Int { compressionController(for: .tarLzip).selectedLevelIndex }
-    var tarLZMALevelIndex: Int { compressionController(for: .tarLZMA).selectedLevelIndex }
-
-    func selectSevenZipMethod(at index: Int) { selectCompressionMethod(at: index, for: .sevenZip) }
-    func selectSevenZipLevel(at index: Int) { selectCompressionLevel(at: index, for: .sevenZip) }
-    func selectLHAMethod(at index: Int) { selectCompressionMethod(at: index, for: .lha) }
-    func selectLHALevel(at index: Int) { selectCompressionLevel(at: index, for: .lha) }
-    func selectTarXZLevel(at index: Int) { selectCompressionLevel(at: index, for: .tarXZ) }
-    func selectTarZstdLevel(at index: Int) { selectCompressionLevel(at: index, for: .tarZstd) }
-    func selectTarLzipLevel(at index: Int) { selectCompressionLevel(at: index, for: .tarLzip) }
-    func selectTarLZMALevel(at index: Int) { selectCompressionLevel(at: index, for: .tarLZMA) }
     func changeSevenZipSolid(to enabled: Bool) { store.preferences.sevenZipSolid = enabled }
-    func selectSevenZipFilter(at index: Int) {
-        let filters = ArchivePreferences.SevenZipFilter.allCases
-        guard filters.indices.contains(index) else { return }
-        store.preferences.sevenZipFilter = filters[index]
-    }
+    func selectSevenZipFilter(at index: Int) { select(at: index, of: ArchivePreferences.SevenZipFilter.allCases, for: \.sevenZipFilter) }
 
-    private func selectCompressionMethod(at index: Int, for format: GyoshukuKit.ArchiveFormat) {
-        let controller = compressionController(for: format)
-        guard controller.methods.indices.contains(index) else { return }
-        controller.selectMethod(at: index)
-        changeCompressionDefault(controller)
-    }
+    func selectDefaultFormat(at index: Int) { select(at: index, of: ArchivePreferences.formats, for: \.defaultFormat) }
+    func selectSaveBehavior(at index: Int) { select(at: index, of: Self.saveBehaviors, for: \.saveBehavior) }
+    func selectOpeningBehavior(at index: Int) { select(at: index, of: Self.openingBehaviors, for: \.openingBehavior) }
+    func selectFolderOpening(at index: Int) { select(at: index, of: Self.folderOpenings, for: \.folderOpening) }
+    func selectZipMethod(at index: Int) { select(at: index, of: Self.zipMethods, for: \.zipMethod) }
+    func selectAdditionPosition(at index: Int) { select(at: index, of: Self.additionPositions, for: \.additionPosition) }
+    func selectTarCarriedOwnerIDs(at index: Int) { select(at: index, of: Self.tarCarriedOwnerPolicies, for: \.tarCarriedOwnerIDs) }
 
-    private func selectCompressionLevel(at index: Int, for format: GyoshukuKit.ArchiveFormat) {
-        let controller = compressionController(for: format)
-        guard controller.levels.indices.contains(index) else { return }
-        controller.selectLevel(at: index)
-        changeCompressionDefault(controller)
-    }
-
-    func changeCompressionDefault(_ controller: ArchiveSavePanelController) {
+    func changeZipLevel(to level: Int) { changeLevel(to: level, for: .zip) }
+    func changeZipSkipsCompressedTypes(to enabled: Bool) { store.preferences.zipSkipsCompressedTypes = enabled }
+    func changeTarGzipLevel(to level: Int) { changeLevel(to: level, for: .tarGzip) }
+    func changeTarBzip2Level(to level: Int) { changeLevel(to: level, for: .tarBzip2) }
+    // スライダーの値は、選んでいる方式の範囲に収めて保存する。
+    private func changeLevel(to level: Int, for format: GyoshukuKit.ArchiveFormat) {
         var value = store.preferences
-        switch controller.format {
-        case .tarZstd: value.tarZstdLevel = controller.level.rawValue
-        case .tarXZ: value.tarXZLevel = controller.level.rawValue
-        case .tarLzip: value.tarLzipLevel = controller.level.rawValue
-        case .tarLZMA: value.tarLZMALevel = controller.level.rawValue
-        case .sevenZip:
-            value.sevenZipMethod = switch controller.method {
-            case .lzma: .lzma
-            case .deflate: .deflate
-            case .bzip2: .bzip2
-            case .ppmd: .ppmd
-            default: .lzma2
-            }
-            if controller.method == .ppmd && controller.level != .none {
-                value.sevenZipPPMdLevel = controller.level.rawValue
-                if value.sevenZipLevel == -1 { value.sevenZipLevel = 6 }
-            } else { value.sevenZipLevel = controller.level.rawValue }
-            value.sevenZipSolid = controller.sevenZipSolid
-            value.sevenZipFilter = controller.sevenZipFilter
-        case .lha:
-            value.lhaMethod = controller.method == .lh6 ? .lh6 : controller.method == .lh7 ? .lh7 : .lh5
-            value.lhaLevel = controller.level.rawValue
-        default: return
-        }
+        guard let capability = CompressionCapability.saved(for: format, in: value).capability else { return }
+        value[keyPath: capability.field.path] = capability.normalized(level)
         store.preferences = value
     }
-    var tarGzipLevelLabel: String { String(preferences.tarGzipLevel) }
-    var tarBzip2LevelLabel: String { String(preferences.tarBzip2Level) }
 
-    func selectDefaultFormat(at index: Int) {
-        guard ArchivePreferences.formats.indices.contains(index) else { return }
-        store.preferences.defaultFormat = ArchivePreferences.formats[index]
-    }
-
-    func selectSaveBehavior(at index: Int) {
-        guard Self.saveBehaviors.indices.contains(index) else { return }
-        store.preferences.saveBehavior = Self.saveBehaviors[index]
-    }
-
-    func selectOpeningBehavior(at index: Int) {
-        guard Self.openingBehaviors.indices.contains(index) else { return }
-        store.preferences.openingBehavior = Self.openingBehaviors[index]
-    }
-
-    func selectFolderOpening(at index: Int) {
-        guard Self.folderOpenings.indices.contains(index) else { return }
-        store.preferences.folderOpening = Self.folderOpenings[index]
-    }
-
-    func selectZipMethod(at index: Int) {
-        guard Self.zipMethods.indices.contains(index) else { return }
-        store.preferences.zipMethod = Self.zipMethods[index]
-    }
-
-    func changeAdditionPosition(to value: ArchivePreferences.AdditionPosition) { store.preferences.additionPosition = value }
-    func changeTarCarriedOwnerIDs(to value: ArchivePreferences.CarriedOwnerIDPolicy) { store.preferences.tarCarriedOwnerIDs = value }
-
-    func changeZipLevel(to level: Int) {
-        if preferences.zipMethod == .zstd { store.preferences.zipZstdLevel = ArchivePreferences.validLevel(level, range: 1...19, fallback: 3) }
-        else if preferences.zipMethod == .ppmd { store.preferences.zipPPMdLevel = ArchivePreferences.validLevel(level, range: 1...9, fallback: 6) }
-        else if zipUsesLZMA { store.preferences.zipLZMALevel = min(9, max(0, level)) }
-        else { store.preferences.zipLevel = ArchivePreferences.clampedLevel(level) }
-    }
-    func changeZipSkipsCompressedTypes(to enabled: Bool) { store.preferences.zipSkipsCompressedTypes = enabled }
-    func changeTarGzipLevel(to level: Int) { store.preferences.tarGzipLevel = ArchivePreferences.clampedLevel(level) }
-    func changeTarBzip2Level(to level: Int) { store.preferences.tarBzip2Level = ArchivePreferences.clampedLevel(level) }
     func changeTarPreservesOwnerIDs(to enabled: Bool) { store.preferences.tarPreservesOwnerIDs = enabled }
     func changeKeepsFoldersOnTop(to enabled: Bool) { store.preferences.keepsFoldersOnTop = enabled }
     func changeShowsHiddenFiles(to enabled: Bool) { store.preferences.showsHiddenFiles = enabled }
@@ -295,22 +275,28 @@ final class PreferencesViewModel {
     func changeExcludesDSStore(to enabled: Bool) { store.preferences.excludesDSStore = enabled }
     func changeExcludesHiddenFiles(to enabled: Bool) { store.preferences.excludesHiddenFiles = enabled }
 
-    func selectExtractionDestination(at index: Int) {
-        guard Self.extractionDestinations.indices.contains(index) else { return }
-        store.preferences.extractionDestination = Self.extractionDestinations[index]
-    }
-
-    func selectFolderPolicy(at index: Int) {
-        guard Self.folderPolicies.indices.contains(index) else { return }
-        store.preferences.folderPolicy = Self.folderPolicies[index]
-    }
-
-    func selectAfterExpansion(at index: Int) {
-        guard (0...1).contains(index) else { return }
-        store.preferences.trashesArchiveAfterExtraction = index == 1
-    }
-
+    func selectExtractionDestination(at index: Int) { select(at: index, of: Self.extractionDestinations, for: \.extractionDestination) }
+    func selectFolderPolicy(at index: Int) { select(at: index, of: Self.folderPolicies, for: \.folderPolicy) }
+    func selectAfterExpansion(at index: Int) { select(at: index, of: Self.afterExpansions, for: \.afterExpansion) }
     func changeRevealsExtractedItemsInFinder(to enabled: Bool) { store.preferences.revealsExtractedItemsInFinder = enabled }
+}
+
+/// 設定ウインドウの寸法。
+private enum PreferencesLayout {
+    /// ペインの内容と四辺の間隔。
+    static let paneInset: CGFloat = 24
+    /// ペインの寸法のうち、両側の間隔の合計。
+    static let panePadding = 2 * paneInset
+    /// スクロールするペインの高さの上限。
+    static let maximumPaneHeight: CGFloat = 698
+    /// 内容がこの高さを超えるペインでは、共通幅の計測に legacy のスクロールバーの幅を含める。
+    static let scrollerReservationHeight: CGFloat = 650
+    /// 画面を取得できないときに仮定する、表示領域の高さ。
+    static let fallbackVisibleHeight: CGFloat = 838
+    /// ウインドウを取得できないときに仮定する、タイトルバーの高さ。
+    static let fallbackTitlebarHeight: CGFloat = 38
+    /// 画面の高さに合わせて縮めるときに、上下に残す余白の合計。
+    static let screenMargin: CGFloat = 40
 }
 
 private final class PreferencesScrollDocumentView: NSView {
@@ -325,7 +311,7 @@ private final class PreferencesScrollView: NSScrollView {
         super.tile()
         let width = hasVerticalScroller && scrollerStyle == .legacy
             ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
-        documentTrailingConstraint?.constant = -24 + width
+        documentTrailingConstraint?.constant = -PreferencesLayout.paneInset + width
     }
 }
 
@@ -403,8 +389,9 @@ final class PreferencesTabViewController: NSTabViewController {
         finishPendingFades()
     }
 
-    func applyCompressionLayout(shrinking: Bool, _ apply: @escaping () -> Void) {
-        if shrinking && animatesSelection && selectedTabViewItemIndex == 1 {
+    /// `index` のペインを表示している間の縮小は、伸縮が終わるまで保留する。ほかの変更はすぐに反映する。
+    func applyLayout(shrinking: Bool, whenSelected index: Int, _ apply: @escaping () -> Void) {
+        if shrinking && animatesSelection && selectedTabViewItemIndex == index {
             pendingShrinkCommit = (resizeGeneration + 1, apply)
         } else {
             apply()
@@ -525,6 +512,26 @@ final class PreferencesTabViewController: NSTabViewController {
 final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     nonisolated static let frameAutosaveName = "Preferences"
 
+    /// ツールバーで切り替えるペイン。シンボル名を識別子にも使う。
+    private enum Pane: String {
+        case general = "gearshape", compression = "archivebox", extraction = "tray.and.arrow.down"
+        case performance = "speedometer", updates = "arrow.triangle.2.circlepath"
+
+        var symbol: String { rawValue }
+        var identifier: String { "preferences." + rawValue }
+        var sectionsIdentifier: String { "preferences.sections." + rawValue }
+
+        func title(bundle: Bundle) -> String {
+            switch self {
+            case .general: String(localized: "一般", bundle: bundle)
+            case .compression: String(localized: "圧縮", bundle: bundle)
+            case .extraction: String(localized: "展開", bundle: bundle)
+            case .performance: String(localized: "パフォーマンス", bundle: bundle)
+            case .updates: String(localized: "アップデート", bundle: bundle)
+            }
+        }
+    }
+
     let viewModel: PreferencesViewModel
     private let bundle: Bundle
     private let softwareUpdater: any SoftwareUpdating
@@ -544,6 +551,9 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     // 最初のitem追加時もcontentRectが負にならない寸法を渡す。
     let compressionTabView = NSTabView(frame: NSRect(x: 0, y: 0, width: 600, height: 240))
     private(set) var compressionResetButtons: [PreferencesViewModel.CompressionTab: NSButton] = [:]
+    /// `tabController` での圧縮ペインの番号。ペインを加えるまでは nil。
+    private var compressionPaneIndex: Int?
+    private var showsCompressionPane: Bool { tabController.selectedTabViewItemIndex == compressionPaneIndex }
     private var compressionPaneHeights: [CGFloat] = []
     private var compressionTabHeight: NSLayoutConstraint?
     private var compressionBorderHeight: CGFloat = 0
@@ -563,8 +573,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     let lhaMethodDescription = NSTextField(wrappingLabelWithString: "")
     let sevenZipSolidCheckbox: NSButton
     let sevenZipFilterPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let sevenZipSolidNote = NSTextField(wrappingLabelWithString: "")
-    private let zipCompatibilityNote = NSTextField(wrappingLabelWithString: "")
+    let sevenZipSolidNote: NSTextField
+    private let zipCompatibilityNote: NSTextField
     let zipMethodPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let zipLevelSlider = NSSlider(value: 6, minValue: 1, maxValue: 9, target: nil, action: nil)
     let zipLevelLabel = NSTextField(labelWithString: "")
@@ -595,17 +605,19 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         self.bundle = bundle
         prefersSpeedCheckbox = NSButton(
             checkboxWithTitle: String(localized: "速さを優先する（サイズが増える場合あり）", bundle: bundle), target: nil, action: nil)
-        prefersSpeedNote = NSTextField(wrappingLabelWithString:
-            String(localized: "コア数の多いMacで、対応する圧縮方式の処理を速めます。", bundle: bundle))
+        prefersSpeedNote = ArchiveFormRow.note(
+            String(localized: "コア数の多いMacで、対応する圧縮方式の処理を速めます。", bundle: bundle), width: 520)
+        zipCompatibilityNote = ArchiveFormRow.note(CompressionOptionHelp.zipCompatibilityNote(bundle: bundle), width: 520)
         sevenZipSolidCheckbox = NSButton(checkboxWithTitle: String(localized: "ソリッド圧縮", bundle: bundle), target: nil, action: nil)
+        sevenZipSolidNote = ArchiveFormRow.note(CompressionOptionHelp.solidNote(bundle: bundle), width: 520)
         self.softwareUpdater = softwareUpdater
         automaticallyChecksForUpdatesCheckbox = NSButton(
             checkboxWithTitle: String(localized: "アップデートを自動的に確認", bundle: bundle), target: nil, action: nil)
         automaticallyDownloadsUpdatesCheckbox = NSButton(
             checkboxWithTitle: String(localized: "アップデートを自動的にダウンロードしてインストール", bundle: bundle), target: nil, action: nil)
         checkForUpdatesButton = NSButton(title: String(localized: "アップデートを確認…", bundle: bundle), target: nil, action: nil)
-        updateAvailabilityLabel = NSTextField(wrappingLabelWithString:
-            String(localized: "ダウンロードしたアップデートは、KaitoFinderの終了時にインストールされます。", bundle: bundle))
+        updateAvailabilityLabel = ArchiveFormRow.note(
+            String(localized: "ダウンロードしたアップデートは、KaitoFinderの終了時にインストールされます。", bundle: bundle), width: 520)
         showsWelcomeWindowAtLaunchCheckbox = NSButton(
             checkboxWithTitle: String(localized: "起動時にようこそウインドウを表示", bundle: bundle), target: nil, action: nil)
         keepsFoldersOnTopCheckbox = NSButton(
@@ -640,21 +652,13 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         tabController.canPropagateSelectedChildViewControllerTitle = false
         configureControls()
         compressionMemoryNote.stringValue = viewModel.maximumMemoryNote
-        compressionMemoryNote.preferredMaxLayoutWidth = 360
-        compressionMemoryNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        compressionMemoryNote.textColor = .secondaryLabelColor
+        ArchiveFormRow.styleAsNote(compressionMemoryNote, width: 360)
         // 警告を含む最長の注記の高さを先に確保し、選択でタブの高さが変わらないようにする。
         let memoryNoteSize = compressionMemoryNote.sizeThatFits(NSSize(width: 360, height: CGFloat.greatestFiniteMagnitude))
         compressionMemoryNote.heightAnchor.constraint(greaterThanOrEqualToConstant: ceil(memoryNoteSize.height)).isActive = true
-        let saveNote = NSTextField(wrappingLabelWithString: String(localized: "次に開くアーカイブから有効になります。", bundle: bundle))
-        saveNote.preferredMaxLayoutWidth = 360
-        saveNote.textColor = .secondaryLabelColor
-        saveNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let additionNote = NSTextField(wrappingLabelWithString: String(localized: "ZIPでは常に末尾に追加します。", bundle: bundle))
-        additionNote.preferredMaxLayoutWidth = 360
-        additionNote.textColor = .secondaryLabelColor
-        additionNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        addTab(title: String(localized: "一般", bundle: bundle), symbol: "gearshape", sections: [
+        let saveNote = ArchiveFormRow.note(String(localized: "次に開くアーカイブから有効になります。", bundle: bundle), width: 360)
+        let additionNote = ArchiveFormRow.note(String(localized: "ZIPでは常に末尾に追加します。", bundle: bundle), width: 360)
+        addTab(.general, sections: [
             group(rows: [
                 row(String(localized: "新規アーカイブのデフォルトフォーマット:", bundle: bundle), control: defaultFormatPopup),
                 row(String(localized: "アーカイブを開くとき:", bundle: bundle), control: openingBehaviorPopup),
@@ -671,62 +675,19 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
                 row(String(localized: "フォルダを開くとき:", bundle: bundle), control: folderOpeningPopup)
             ], spanningRows: [0, 1, 2, 3])
         ])
-        sevenZipSolidNote.stringValue = String(localized: "ソリッドブロック内の項目を削除すると、そのブロックを再圧縮します", bundle: bundle)
-        sevenZipSolidNote.preferredMaxLayoutWidth = 520
-        sevenZipSolidNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        sevenZipSolidNote.textColor = .secondaryLabelColor
-        zipCompatibilityNote.stringValue = String(localized: "このZIPはmacOSのアーカイブユーティリティやunzipでは開けません", bundle: bundle)
-        zipCompatibilityNote.textColor = .secondaryLabelColor
-        zipCompatibilityNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        zipCompatibilityNote.preferredMaxLayoutWidth = 520
-        prefersSpeedNote.preferredMaxLayoutWidth = 520
-        prefersSpeedNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        prefersSpeedNote.textColor = .secondaryLabelColor
         reserveDescription(zipMethodDescription, texts: PreferencesViewModel.zipMethods.map { CompressionOptionHelp.zip($0, bundle: bundle) })
-        reserveDescription(sevenZipMethodDescription, texts: viewModel.compressionController(for: .sevenZip).methods.map {
+        reserveDescription(sevenZipMethodDescription, texts: CompressionCapability.methods(for: .sevenZip).map {
             CompressionOptionHelp.sevenZip($0, bundle: bundle)
         })
-        reserveDescription(lhaMethodDescription, texts: viewModel.compressionController(for: .lha).methods.map {
+        reserveDescription(lhaMethodDescription, texts: CompressionCapability.methods(for: .lha).map {
             CompressionOptionHelp.lha($0, bundle: bundle)
         })
-        let tarNote = secondaryNote(String(localized: "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。", bundle: bundle))
-        // 内部タブの形式名は、すべての言語で同じ表記を使う。
-        let compressionTabs = configureCompressionTabs(panes: [
-            ("zip", "ZIP", [group(rows: [
-                row(String(localized: "圧縮方式:", bundle: bundle), control: zipMethodPopup),
-                [zipMethodDescription, NSGridCell.emptyContentView],
-                row(String(localized: "圧縮レベル:", bundle: bundle), control: levelControl(zipLevelSlider, label: zipLevelLabel)),
-                checkboxRow(zipSkipsCompressedTypesCheckbox)
-            ], spanningRows: [1, 3]), zipCompatibilityNote]),
-            ("sevenZip", "7z", [group(rows: [
-                row(String(localized: "圧縮方式:", bundle: bundle), control: sevenZipMethodPopup),
-                [sevenZipMethodDescription, NSGridCell.emptyContentView],
-                row(String(localized: "圧縮レベル:", bundle: bundle), control: sevenZipLevelPopup),
-                checkboxRow(sevenZipSolidCheckbox),
-                row(String(localized: "フィルタ:", bundle: bundle), control: sevenZipFilterPopup),
-                [sevenZipSolidNote, NSGridCell.emptyContentView]
-            ], spanningRows: [1, 3, 5])]),
-            ("tar", "tar", [group(rows: [
-                tarLevelRow(String(localized: "gzipレベル:", bundle: bundle), control: levelControl(tarGzipLevelSlider, label: tarGzipLevelLabel), format: .tarGzip),
-                tarLevelRow(String(localized: "bzip2レベル:", bundle: bundle), control: levelControl(tarBzip2LevelSlider, label: tarBzip2LevelLabel), format: .tarBzip2),
-                tarLevelRow(String(localized: "xzレベル:", bundle: bundle), control: tarXZLevelPopup, format: .tarXZ),
-                tarLevelRow(String(localized: "zstdレベル:", bundle: bundle), control: tarZstdLevelPopup, format: .tarZstd),
-                tarLevelRow(String(localized: "lzipレベル:", bundle: bundle), control: tarLzipLevelPopup, format: .tarLzip),
-                tarLevelRow(String(localized: "lzmaレベル:", bundle: bundle), control: tarLZMALevelPopup, format: .tarLZMA),
-                checkboxRow(tarPreservesOwnerIDsCheckbox),
-                row(String(localized: "変更しない項目の所有者ID:", bundle: bundle), control: tarCarriedOwnerIDsPopup)
-            ], spanningRows: [6]), tarNote]),
-            ("lha", "LHA", [group(rows: [
-                row(String(localized: "圧縮方式:", bundle: bundle), control: lhaMethodPopup),
-                [lhaMethodDescription, NSGridCell.emptyContentView],
-                row(String(localized: "圧縮レベル:", bundle: bundle), control: lhaLevelPopup)
-            ], spanningRows: [1])])
-        ])
-        addTab(title: String(localized: "圧縮", bundle: bundle), symbol: "archivebox", sections: [
+        let compressionTabs = configureCompressionTabs(panes: PreferencesViewModel.CompressionTab.allCases.map { ($0, compressionSections(for: $0)) })
+        addScrollingTab(.compression, sections: [
             group(rows: [checkboxRow(excludesDSStoreCheckbox), checkboxRow(excludesHiddenFilesCheckbox)], spanningRows: [0, 1]),
             compressionTabs
         ])
-        addTab(title: String(localized: "展開", bundle: bundle), symbol: "tray.and.arrow.down", sections: [
+        addTab(.extraction, sections: [
             group(rows: [
                 row(String(localized: "展開したファイルの保存場所:", bundle: bundle), control: extractionDestinationPopup),
                 row(String(localized: "フォルダを作成:", bundle: bundle), control: folderPolicyPopup)
@@ -736,9 +697,9 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
                 checkboxRow(revealsExtractedItemsInFinderCheckbox)
             ], spanningRows: [1])
         ])
-        let powerNote = secondaryNote(String(localized: "圧縮と展開の両方で、自動の並列数に使います。", bundle: bundle), width: 360)
-        let dictionaryNote = secondaryNote(viewModel.dictionaryLimitNote, width: 360)
-        addTab(title: String(localized: "パフォーマンス", bundle: bundle), symbol: "speedometer", sections: [
+        let powerNote = ArchiveFormRow.note(String(localized: "圧縮と展開の両方で、自動の並列数に使います。", bundle: bundle), width: 360)
+        let dictionaryNote = ArchiveFormRow.note(viewModel.dictionaryLimitNote, width: 360)
+        addTab(.performance, sections: [
             group(rows: [
                 row(String(localized: "圧縮の並列数:", bundle: bundle), control: compressionThreadsPopup),
                 row("", control: compressionMemoryNote),
@@ -754,12 +715,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
         let versionLabel = NSTextField(labelWithString: "KaitoFinder \(version) (\(build))")
         versionLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        updateAvailabilityLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        updateAvailabilityLabel.textColor = .secondaryLabelColor
-        updateAvailabilityLabel.preferredMaxLayoutWidth = 520
         // 状態や日時の変化でウインドウを揺らさない。文言は既存の設定幅で折り返す。
-        lastUpdateCheckLabel.textColor = .secondaryLabelColor
-        lastUpdateCheckLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        ArchiveFormRow.styleAsNote(lastUpdateCheckLabel)
         lastUpdateCheckLabel.lineBreakMode = .byTruncatingTail
         lastUpdateCheckLabel.widthAnchor.constraint(equalToConstant: 520).isActive = true
         let updateActions = NSStackView(views: [checkForUpdatesButton, lastUpdateCheckLabel])
@@ -767,7 +724,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         updateActions.alignment = .leading
         updateActions.spacing = 10
         updateActions.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
-        addTab(title: String(localized: "アップデート", bundle: bundle), symbol: "arrow.triangle.2.circlepath", sections: [
+        addTab(.updates, sections: [
             versionLabel,
             group(rows: [checkboxRow(automaticallyChecksForUpdatesCheckbox),
                          checkboxRow(automaticallyDownloadsUpdatesCheckbox)], spanningRows: [0, 1]),
@@ -809,7 +766,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(softwareUpdatesDidChange(_:)),
                                                name: SoftwareUpdateController.didChange, object: softwareUpdater)
         tabController.prepareSelectedPane = { [weak self] in
-            guard let self, self.tabController.selectedTabViewItemIndex == 1 else { return }
+            guard let self, self.showsCompressionPane else { return }
             self.updateCompressionPaneSize()
         }
         refreshControls()
@@ -825,28 +782,22 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     override func showWindow(_ sender: Any?) {
         refreshControls()
         tabController.finishPendingResize()
-        if tabController.selectedTabViewItemIndex == 1 { updateCompressionPaneSize() }
+        if showsCompressionPane { updateCompressionPaneSize() }
         tabController.resizeToSelectedPane()
         super.showWindow(sender)
     }
 
     private func configureControls() {
-        folderOpeningPopup.addItems(withTitles: [String(localized: "フォルダに移動", bundle: bundle),
-                                                 String(localized: "その場で展開", bundle: bundle)])
+        folderOpeningPopup.addItems(withTitles: PreferencesViewModel.folderOpenings.map { $0.title(bundle: bundle) })
         compressionThreadsPopup.addItems(withTitles: viewModel.compressionThreadTitles)
         powerPolicyPopup.addItems(withTitles: viewModel.powerPolicyTitles)
         dictionaryLimitPopup.addItems(withTitles: viewModel.dictionaryLimitTitles)
         defaultFormatPopup.addItems(withTitles: ArchivePreferences.formats.map { ArchiveSavePanelController.title(for: $0, bundle: bundle) })
-        saveBehaviorPopup.addItems(withTitles: [String(localized: "すぐに書き込む", bundle: bundle),
-                                               String(localized: "保存時にまとめて書き込む", bundle: bundle)])
-        openingBehaviorPopup.addItems(withTitles: [String(localized: "macOSの設定に従う", bundle: bundle),
-                                                  String(localized: "新しいタブ", bundle: bundle),
-                                                  String(localized: "新しいウインドウ", bundle: bundle)])
-        additionPositionPopup.addItems(withTitles: [String(localized: "末尾", bundle: bundle),
-            String(localized: "先頭（編集のたびに全体を書き直す）", bundle: bundle)])
-        tarCarriedOwnerIDsPopup.addItems(withTitles: [String(localized: "そのまま保つ", bundle: bundle),
-            String(localized: "0に戻す（編集のたびに全体を書き直す）", bundle: bundle)])
-        zipMethodPopup.addItems(withTitles: [String(localized: "Deflate", bundle: bundle), String(localized: "無圧縮", bundle: bundle), "BZip2", "LZMA", "XZ", String(localized: "Zstandard", bundle: bundle), String(localized: "PPMd", bundle: bundle)])
+        saveBehaviorPopup.addItems(withTitles: PreferencesViewModel.saveBehaviors.map { $0.title(bundle: bundle) })
+        openingBehaviorPopup.addItems(withTitles: PreferencesViewModel.openingBehaviors.map { $0.title(bundle: bundle) })
+        additionPositionPopup.addItems(withTitles: PreferencesViewModel.additionPositions.map { $0.title(bundle: bundle) })
+        tarCarriedOwnerIDsPopup.addItems(withTitles: PreferencesViewModel.tarCarriedOwnerPolicies.map { $0.title(bundle: bundle) })
+        zipMethodPopup.addItems(withTitles: PreferencesViewModel.zipMethods.map { $0.title(bundle: bundle) })
         let defaults = ArchivePreferences()
         if let index = PreferencesViewModel.zipMethods.firstIndex(of: defaults.zipMethod) {
             markStandardItem(in: zipMethodPopup, at: index)
@@ -857,20 +808,17 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         }
         sevenZipFilterPopup.setAccessibilityLabel(String(localized: "フィルタ", bundle: bundle))
         // 最長のレベル名も初期計測に含め、方式の変更で幅を変えない。
+        let display = viewModel.display
         for (popup, format) in compressionLevelPopups {
-            let controller = viewModel.compressionController(for: format)
-            popup.addItems(withTitles: controller.levels.map {
-                $0.title(bundle: bundle, startsAtZero: controller.startsAtZero, zstd: controller.usesZstd)
-            })
+            popup.addItems(withTitles: display.levelTitles(for: format))
             popup.toolTip = CompressionOptionHelp.level(bundle: bundle)
         }
-        sevenZipMethodPopup.addItems(withTitles: viewModel.compressionController(for: .sevenZip).methods.map { $0.title(bundle: bundle) })
-        lhaMethodPopup.addItems(withTitles: viewModel.compressionController(for: .lha).methods.map { $0.title(bundle: bundle) })
-        if let index = viewModel.compressionController(for: .sevenZip).methods.firstIndex(where: { $0.rawValue.lowercased() == defaults.sevenZipMethod.rawValue }) {
-            markStandardItem(in: sevenZipMethodPopup, at: index)
-        }
-        if let index = viewModel.compressionController(for: .lha).methods.firstIndex(where: { $0.rawValue == defaults.lhaMethod.rawValue }) {
-            markStandardItem(in: lhaMethodPopup, at: index)
+        for (popup, format) in compressionMethodPopups {
+            let methods = CompressionCapability.methods(for: format)
+            popup.addItems(withTitles: methods.map { $0.title(bundle: bundle) })
+            if let method = CompressionCapability.saved(for: format, in: defaults).capability?.method, let index = methods.firstIndex(of: method) {
+                markStandardItem(in: popup, at: index)
+            }
         }
         zipLevelSlider.toolTip = CompressionOptionHelp.level(bundle: bundle)
         zipSkipsCompressedTypesCheckbox.toolTip = CompressionOptionHelp.skipsCompressedTypes(bundle: bundle)
@@ -879,11 +827,9 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         powerPolicyPopup.toolTip = CompressionOptionHelp.power(bundle: bundle)
         dictionaryLimitPopup.toolTip = viewModel.dictionaryLimitNote
         prefersSpeedCheckbox.toolTip = CompressionOptionHelp.speed(bundle: bundle)
-        extractionDestinationPopup.addItems(withTitles: [String(localized: "アーカイブと同じディレクトリ内", bundle: bundle), String(localized: "場所を選択…", bundle: bundle)])
-        afterExpansionPopup.addItems(withTitles: [String(localized: "アーカイブをそのままにする", bundle: bundle),
-                                                 String(localized: "アーカイブをゴミ箱に入れる", bundle: bundle)])
-        folderPolicyPopup.addItems(withTitles: [String(localized: "常に", bundle: bundle), String(localized: "複数の項目があるとき", bundle: bundle),
-                                              String(localized: "作らない", bundle: bundle)])
+        extractionDestinationPopup.addItems(withTitles: PreferencesViewModel.extractionDestinations.map { $0.title(bundle: bundle) })
+        afterExpansionPopup.addItems(withTitles: PreferencesViewModel.afterExpansions.map { $0.title(bundle: bundle) })
+        folderPolicyPopup.addItems(withTitles: PreferencesViewModel.folderPolicies.map { $0.title(bundle: bundle) })
         let actions: [(NSControl, Selector)] = [
             (showsWelcomeWindowAtLaunchCheckbox, #selector(changeShowsWelcomeWindowAtLaunch(_:))),
             (showsHiddenFilesCheckbox, #selector(changeShowsHiddenFiles(_:))),
@@ -901,14 +847,6 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
             (powerPolicyPopup, #selector(changePowerPolicy(_:))),
             (dictionaryLimitPopup, #selector(changeDictionaryLimit(_:))),
             (prefersSpeedCheckbox, #selector(changePrefersSpeed(_:))),
-            (sevenZipMethodPopup, #selector(changeSevenZipMethod(_:))),
-            (sevenZipLevelPopup, #selector(changeSevenZipLevel(_:))),
-            (lhaMethodPopup, #selector(changeLHAMethod(_:))),
-            (lhaLevelPopup, #selector(changeLHALevel(_:))),
-            (tarXZLevelPopup, #selector(changeTarXZLevel(_:))),
-            (tarZstdLevelPopup, #selector(changeTarZstdLevel(_:))),
-            (tarLzipLevelPopup, #selector(changeTarLzipLevel(_:))),
-            (tarLZMALevelPopup, #selector(changeTarLZMALevel(_:))),
             (sevenZipSolidCheckbox, #selector(changeSevenZipSolid(_:))),
             (sevenZipFilterPopup, #selector(changeSevenZipFilter(_:))),
             (zipMethodPopup, #selector(changeZipMethod(_:))),
@@ -926,23 +864,15 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
             (checkForUpdatesButton, #selector(checkForUpdates(_:)))
         ]
         for (control, action) in actions { control.target = self; control.action = action }
+        for (popup, _) in compressionMethodPopups { popup.target = self; popup.action = #selector(changeCompressionMethod(_:)) }
+        for (popup, _) in compressionLevelPopups { popup.target = self; popup.action = #selector(changeCompressionLevel(_:)) }
         zipLevelSlider.setAccessibilityLabel(String(localized: "圧縮レベル", bundle: bundle))
         tarGzipLevelSlider.setAccessibilityLabel(String(localized: "gzipレベル", bundle: bundle))
         tarBzip2LevelSlider.setAccessibilityLabel(String(localized: "bzip2レベル", bundle: bundle))
     }
 
-    private func secondaryNote(_ text: String, width: CGFloat = 520) -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: text)
-        label.preferredMaxLayoutWidth = width
-        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        label.textColor = .secondaryLabelColor
-        return label
-    }
-
     private func reserveDescription(_ label: NSTextField, texts: [String]) {
-        label.preferredMaxLayoutWidth = 520
-        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        label.textColor = .secondaryLabelColor
+        ArchiveFormRow.styleAsNote(label, width: 520)
         label.identifier = NSUserInterfaceItemIdentifier("preferences.compression.methodDescription")
         let height = texts.reduce(CGFloat(0)) { height, text in
             label.stringValue = text
@@ -968,19 +898,57 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         item.title = String(format: String(localized: "%@（デフォルト）", bundle: bundle), item.title)
     }
 
-    private func configureCompressionTabs(panes: [(String, String, [NSView])]) -> NSView {
+    private func compressionSections(for tab: PreferencesViewModel.CompressionTab) -> [NSView] {
+        switch tab {
+        case .zip:
+            [group(rows: [
+                row(String(localized: "圧縮方式:", bundle: bundle), control: zipMethodPopup),
+                [zipMethodDescription, NSGridCell.emptyContentView],
+                row(String(localized: "圧縮レベル:", bundle: bundle), control: levelControl(zipLevelSlider, label: zipLevelLabel)),
+                checkboxRow(zipSkipsCompressedTypesCheckbox)
+            ], spanningRows: [1, 3]), zipCompatibilityNote]
+        case .sevenZip:
+            [group(rows: [
+                row(String(localized: "圧縮方式:", bundle: bundle), control: sevenZipMethodPopup),
+                [sevenZipMethodDescription, NSGridCell.emptyContentView],
+                row(String(localized: "圧縮レベル:", bundle: bundle), control: sevenZipLevelPopup),
+                checkboxRow(sevenZipSolidCheckbox),
+                row(String(localized: "フィルタ:", bundle: bundle), control: sevenZipFilterPopup),
+                [sevenZipSolidNote, NSGridCell.emptyContentView]
+            ], spanningRows: [1, 3, 5])]
+        case .tar:
+            [group(rows: [
+                tarLevelRow(String(localized: "gzipレベル:", bundle: bundle), control: levelControl(tarGzipLevelSlider, label: tarGzipLevelLabel), format: .tarGzip),
+                tarLevelRow(String(localized: "bzip2レベル:", bundle: bundle), control: levelControl(tarBzip2LevelSlider, label: tarBzip2LevelLabel), format: .tarBzip2),
+                tarLevelRow(String(localized: "xzレベル:", bundle: bundle), control: tarXZLevelPopup, format: .tarXZ),
+                tarLevelRow(String(localized: "zstdレベル:", bundle: bundle), control: tarZstdLevelPopup, format: .tarZstd),
+                tarLevelRow(String(localized: "lzipレベル:", bundle: bundle), control: tarLzipLevelPopup, format: .tarLzip),
+                tarLevelRow(String(localized: "lzmaレベル:", bundle: bundle), control: tarLZMALevelPopup, format: .tarLZMA),
+                checkboxRow(tarPreservesOwnerIDsCheckbox),
+                row(String(localized: "変更しない項目の所有者ID:", bundle: bundle), control: tarCarriedOwnerIDsPopup)
+            ], spanningRows: [6]),
+             ArchiveFormRow.note(String(localized: "単体のファイル（.gz・.bz2・.xz・.zst・.lz・.lzma）にも同じレベルを使います。tar・tar.lz4・tar.br・tar.lzfse・tar.Zには設定がありません。", bundle: bundle), width: 520)]
+        case .lha:
+            [group(rows: [
+                row(String(localized: "圧縮方式:", bundle: bundle), control: lhaMethodPopup),
+                [lhaMethodDescription, NSGridCell.emptyContentView],
+                row(String(localized: "圧縮レベル:", bundle: bundle), control: lhaLevelPopup)
+            ], spanningRows: [1])]
+        }
+    }
+
+    private func configureCompressionTabs(panes: [(PreferencesViewModel.CompressionTab, [NSView])]) -> NSView {
         compressionTabView.tabViewType = .topTabsBezelBorder
         compressionTabView.identifier = NSUserInterfaceItemIdentifier("preferences.compression.formats")
         var maximum = NSSize.zero
         // 非選択タブは階層から外れるため、追加する前に各ペインの必要寸法を測る。
-        for (identifier, title, sections) in panes {
-            let tab = PreferencesViewModel.CompressionTab(rawValue: identifier)!
+        for (tab, sections) in panes {
             let button = NSButton(title: String(localized: "デフォルトに戻す", bundle: bundle),
                                   target: self, action: #selector(resetCompressionDefaults(_:)))
             button.bezelStyle = .rounded
-            button.identifier = NSUserInterfaceItemIdentifier("preferences.compression.reset." + identifier)
-            button.toolTip = String(format: String(localized: "%@の設定をデフォルトに戻します。", bundle: bundle), title)
-            button.setAccessibilityLabel(String(format: String(localized: "%@の設定をデフォルトに戻す", bundle: bundle), title))
+            button.identifier = NSUserInterfaceItemIdentifier("preferences.compression.reset." + tab.rawValue)
+            button.toolTip = String(format: String(localized: "%@の設定をデフォルトに戻します。", bundle: bundle), tab.title)
+            button.setAccessibilityLabel(String(format: String(localized: "%@の設定をデフォルトに戻す", bundle: bundle), tab.title))
             compressionResetButtons[tab] = button
             let actions = NSStackView(views: [NSView(), button])
             actions.spacing = 0
@@ -1006,8 +974,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
                 stack.trailingAnchor.constraint(equalTo: pane.trailingAnchor, constant: -16),
                 stack.topAnchor.constraint(equalTo: pane.topAnchor, constant: 16)
             ])
-            let item = NSTabViewItem(identifier: "preferences.compression." + identifier)
-            item.label = title
+            let item = NSTabViewItem(identifier: "preferences.compression." + tab.rawValue)
+            item.label = tab.title
             item.view = pane
             compressionTabView.setFrameSize(NSSize(width: maximum.width + 32, height: maximum.height + 64))
             compressionTabView.addTabViewItem(item)
@@ -1037,14 +1005,14 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
 
     func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
         // 非表示の内部タブ変更では、表示中の別ペインの伸縮を止めない。
-        if tabController.selectedTabViewItemIndex == 1 { tabController.finishPendingResize() }
+        if showsCompressionPane { tabController.finishPendingResize() }
     }
 
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         guard let item = tabViewItem, let index = tabView.tabViewItems.firstIndex(of: item),
               compressionPaneHeights.indices.contains(index) else { return }
         updateCompressionPaneSize()
-        guard tabController.selectedTabViewItemIndex == 1 else { return }
+        guard showsCompressionPane else { return }
         tabController.resizeToSelectedPane(fading: item.view?.subviews.first)
     }
 
@@ -1053,22 +1021,22 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
               let tabHeight = compressionTabHeight, let documentHeight = compressionDocumentHeight,
               let item = compressionTabView.selectedTabViewItem,
               let index = compressionTabView.tabViewItems.firstIndex(of: item),
-              tabController.targetContentSizes.indices.contains(1) else { return }
+              let paneIndex = compressionPaneIndex, tabController.targetContentSizes.indices.contains(paneIndex) else { return }
         stack.layoutSubtreeIfNeeded()
         let innerHeight = compressionPaneHeights[index] + compressionBorderHeight
-        let height = ceil(stack.fittingSize.height) + 48 + innerHeight - tabHeight.constant
+        let height = ceil(stack.fittingSize.height) + PreferencesLayout.panePadding + innerHeight - tabHeight.constant
         let window = self.window
-        let visibleHeight = (window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 838
-        let titlebar = window?.frameRect(forContentRect: .zero).height ?? 38
-        let available = max(1, visibleHeight - titlebar - 40)
-        let scrolls = height > 698 || height > available
-        tabController.targetContentSizes[1].height = scrolls ? min(height, 698, available) : height
+        let visibleHeight = (window?.screen ?? NSScreen.main)?.visibleFrame.height ?? PreferencesLayout.fallbackVisibleHeight
+        let titlebar = window?.frameRect(forContentRect: .zero).height ?? PreferencesLayout.fallbackTitlebarHeight
+        let available = max(1, visibleHeight - titlebar - PreferencesLayout.screenMargin)
+        let scrolls = height > PreferencesLayout.maximumPaneHeight || height > available
+        tabController.targetContentSizes[paneIndex].height = scrolls ? min(height, PreferencesLayout.maximumPaneHeight, available) : height
         // スクロール位置は最初のフレームより先に戻し、不要な二度目のtileを避ける。
         if scroll.contentView.bounds.origin != .zero {
             scroll.contentView.scroll(to: .zero)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
-        tabController.applyCompressionLayout(shrinking: innerHeight < tabHeight.constant || height < documentHeight.constant) {
+        tabController.applyLayout(shrinking: innerHeight < tabHeight.constant || height < documentHeight.constant, whenSelected: paneIndex) {
             tabHeight.constant = innerHeight
             documentHeight.constant = height
             scroll.hasVerticalScroller = scrolls
@@ -1109,13 +1077,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
 
     private func group(title: String? = nil, rows: [[NSView]], spanningRows: [Int] = []) -> NSView {
         let grid = NSGridView(views: rows)
-        grid.rowSpacing = 14
-        grid.columnSpacing = 20
-        grid.yPlacement = .center
-        grid.column(at: 0).xPlacement = .leading
-        grid.column(at: 0).leadingPadding = 2
-        grid.column(at: 1).xPlacement = .trailing
-        grid.column(at: 1).trailingPadding = 2
+        ArchiveFormRow.configureTwoColumnGrid(grid, spacing: NSSize(width: 20, height: 14), xPlacement: (.leading, .trailing))
         for row in spanningRows {
             grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 2), verticalRange: NSRange(location: row, length: 1))
             grid.cell(atColumnIndex: 0, rowIndex: row).xPlacement = .leading
@@ -1157,12 +1119,70 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         return section
     }
 
-    private func addTab(title: String, symbol: String, sections: [NSView]) {
-        let controller = NSViewController()
-        controller.title = title
-        controller.view = PreferencesScrollDocumentView()
+    private func addTab(_ pane: Pane, sections: [NSView]) {
+        let stack = sectionStack(for: pane, sections: sections)
+        let controller = makePaneController(pane, size: paneSize(for: stack.fittingSize))
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor, constant: PreferencesLayout.paneInset),
+            stack.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: PreferencesLayout.paneInset),
+            stack.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor, constant: -PreferencesLayout.paneInset)
+        ])
+        insertPane(pane, controller: controller)
+    }
+
+    /// 内部タブで高さが変わる圧縮ペイン。画面に収まらない高さではスクロールする。
+    private func addScrollingTab(_ pane: Pane, sections: [NSView]) {
+        let stack = sectionStack(for: pane, sections: sections)
+        let required = stack.fittingSize
+        let maximumHeight = required.height + (compressionPaneHeights.max() ?? 0)
+            - (compressionPaneHeights.indices.contains(viewModel.initialCompressionTabIndex) ? compressionPaneHeights[viewModel.initialCompressionTabIndex] : 0)
+        // 長い内容では従来どおりlegacyの幅を確保し、共通幅の計測を保つ。
+        let scrollerWidth = maximumHeight > PreferencesLayout.scrollerReservationHeight
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        let size = paneSize(for: required, scrollerWidth: scrollerWidth)
+        let controller = makePaneController(pane, size: size)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        compressionStack = stack
+        let scroll = PreferencesScrollView(frame: NSRect(origin: .zero, size: size))
+        compressionScroll = scroll
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let document = PreferencesScrollDocumentView(frame: NSRect(origin: .zero, size: size))
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
+        scroll.documentView = document
+        controller.view.addSubview(scroll)
+        // document の最小幅を scroll の必須幅へ伝播させず、表示領域の幅に追従させる。
+        let documentWidth = document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
+        documentWidth.priority = .defaultHigh
+        let documentHeight = document.heightAnchor.constraint(equalToConstant: size.height)
+        compressionDocumentHeight = documentHeight
+        let trailing = stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -PreferencesLayout.paneInset)
+        scroll.documentTrailingConstraint = trailing
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: controller.view.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor),
+            documentWidth,
+            documentHeight,
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: PreferencesLayout.paneInset),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: PreferencesLayout.paneInset),
+            trailing
+        ])
+        // ペインを加える前に高さを確定するため、これから入る番号を先に決める。
+        compressionPaneIndex = tabController.tabViewItems.count
+        updateCompressionPaneSize()
+        insertPane(pane, controller: controller)
+    }
+
+    private func sectionStack(for pane: Pane, sections: [NSView]) -> NSStackView {
         let stack = NSStackView(views: sections)
-        stack.identifier = NSUserInterfaceItemIdentifier("preferences.sections." + symbol)
+        stack.identifier = NSUserInterfaceItemIdentifier(pane.sectionsIdentifier)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
@@ -1170,62 +1190,30 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
         for section in sections {
             section.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -4).isActive = true
         }
-        let required = stack.fittingSize
-        let isCompression = symbol == "archivebox"
-        let maximumHeight = required.height + (compressionPaneHeights.max() ?? 0)
-            - (compressionPaneHeights.indices.contains(viewModel.initialCompressionTabIndex) ? compressionPaneHeights[viewModel.initialCompressionTabIndex] : 0)
-        // 長い内容では従来どおりlegacyの幅を確保し、共通幅の計測を保つ。
-        let scrollerWidth = isCompression && maximumHeight > 650
-            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
-        let size = NSSize(width: max(600, ceil(required.width) + 48 + scrollerWidth), height: ceil(required.height) + 48)
+        return stack
+    }
+
+    private func paneSize(for required: NSSize, scrollerWidth: CGFloat = 0) -> NSSize {
+        NSSize(width: max(600, ceil(required.width) + PreferencesLayout.panePadding + scrollerWidth),
+               height: ceil(required.height) + PreferencesLayout.panePadding)
+    }
+
+    private func makePaneController(_ pane: Pane, size: NSSize) -> NSViewController {
+        let controller = NSViewController()
+        controller.title = pane.title(bundle: bundle)
+        controller.view = PreferencesScrollDocumentView()
         tabController.targetContentSizes.append(size)
         controller.view.setFrameSize(size)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        if isCompression {
-            compressionStack = stack
-            let scroll = PreferencesScrollView(frame: NSRect(origin: .zero, size: size))
-            compressionScroll = scroll
-            scroll.drawsBackground = false
-            scroll.translatesAutoresizingMaskIntoConstraints = false
-            let document = PreferencesScrollDocumentView(frame: NSRect(origin: .zero, size: size))
-            document.translatesAutoresizingMaskIntoConstraints = false
-            document.addSubview(stack)
-            scroll.documentView = document
-            controller.view.addSubview(scroll)
-            // document の最小幅を scroll の必須幅へ伝播させず、表示領域の幅に追従させる。
-            let documentWidth = document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
-            documentWidth.priority = .defaultHigh
-            let documentHeight = document.heightAnchor.constraint(equalToConstant: ceil(required.height) + 48)
-            compressionDocumentHeight = documentHeight
-            let trailing = stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24)
-            scroll.documentTrailingConstraint = trailing
-            NSLayoutConstraint.activate([
-                scroll.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor),
-                scroll.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor),
-                scroll.topAnchor.constraint(equalTo: controller.view.topAnchor),
-                scroll.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor),
-                documentWidth,
-                documentHeight,
-                document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-                document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-                stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-                stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-                trailing
-            ])
-        } else {
-            controller.view.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor, constant: 24),
-                stack.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: 24),
-                stack.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor, constant: -24)
-            ])
-        }
-        if isCompression { updateCompressionPaneSize() }
+        return controller
+    }
+
+    private func insertPane(_ pane: Pane, controller: NSViewController) {
         controller.preferredContentSize = tabController.targetContentSizes.last!
+        let title = pane.title(bundle: bundle)
         let item = NSTabViewItem(viewController: controller)
-        item.identifier = "preferences." + symbol
+        item.identifier = pane.identifier
         item.label = title
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: title)
         tabController.addTabViewItem(item)
     }
 
@@ -1267,88 +1255,84 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
 
     private func refreshControls() {
         refreshUpdateControls()
+        let display = viewModel.display, preferences = display.preferences
         for (tab, button) in compressionResetButtons {
-            button.isEnabled = !viewModel.compressionDefaultsAreCurrent(for: tab)
+            button.isEnabled = !display.compressionDefaultsAreCurrent(for: tab)
         }
-        let preferences = viewModel.preferences
         showsWelcomeWindowAtLaunchCheckbox.state = preferences.showsWelcomeWindowAtLaunch ? .on : .off
         keepsFoldersOnTopCheckbox.state = preferences.keepsFoldersOnTop ? .on : .off
         showsHiddenFilesCheckbox.state = preferences.showsHiddenFiles ? .on : .off
         renamesOnClickCheckbox.state = preferences.renamesOnClick ? .on : .off
         excludesDSStoreCheckbox.state = preferences.excludesDSStore ? .on : .off
         excludesHiddenFilesCheckbox.state = preferences.excludesHiddenFiles ? .on : .off
-        defaultFormatPopup.selectItem(at: viewModel.defaultFormatIndex)
-        saveBehaviorPopup.selectItem(at: viewModel.saveBehaviorIndex)
-        openingBehaviorPopup.selectItem(at: viewModel.openingBehaviorIndex)
-        folderOpeningPopup.selectItem(at: viewModel.folderOpeningIndex)
-        additionPositionPopup.selectItem(at: viewModel.additionPositionIndex)
-        tarCarriedOwnerIDsPopup.selectItem(at: viewModel.tarCarriedOwnerIDsIndex)
-        let threadTitles = viewModel.compressionThreadTitles
+        defaultFormatPopup.selectItem(at: display.defaultFormatIndex)
+        saveBehaviorPopup.selectItem(at: display.saveBehaviorIndex)
+        openingBehaviorPopup.selectItem(at: display.openingBehaviorIndex)
+        folderOpeningPopup.selectItem(at: display.folderOpeningIndex)
+        additionPositionPopup.selectItem(at: display.additionPositionIndex)
+        tarCarriedOwnerIDsPopup.selectItem(at: display.tarCarriedOwnerIDsIndex)
+        let threadTitles = display.compressionThreadTitles
         if compressionThreadsPopup.itemTitles != threadTitles {
             compressionThreadsPopup.removeAllItems()
             compressionThreadsPopup.addItems(withTitles: threadTitles)
         }
-        compressionThreadsPopup.selectItem(at: viewModel.compressionThreadIndex)
-        powerPolicyPopup.selectItem(at: viewModel.powerPolicyIndex)
-        dictionaryLimitPopup.selectItem(at: viewModel.dictionaryLimitIndex)
+        compressionThreadsPopup.selectItem(at: display.compressionThreadIndex)
+        powerPolicyPopup.selectItem(at: display.powerPolicyIndex)
+        dictionaryLimitPopup.selectItem(at: display.dictionaryLimitIndex)
         prefersSpeedCheckbox.state = preferences.prefersSpeed ? .on : .off
-        let memoryNote = viewModel.memoryNote
+        let memoryNote = display.memoryNote
         compressionMemoryNote.stringValue = memoryNote.text
         compressionMemoryNote.textColor = memoryNote.warns ? .systemOrange : .secondaryLabelColor
-        zipMethodPopup.selectItem(at: viewModel.zipMethodIndex)
-        zipLevelSlider.minValue = viewModel.zipUsesLZMA ? 0 : 1
-        zipLevelSlider.maxValue = preferences.zipMethod == .zstd ? 19 : 9
-        zipLevelSlider.numberOfTickMarks = Int(zipLevelSlider.maxValue - zipLevelSlider.minValue) + 1
-        zipLevelSlider.integerValue = viewModel.zipLevel
-        zipLevelLabel.stringValue = viewModel.zipLevelLabel
+        zipMethodPopup.selectItem(at: display.zipMethodIndex)
+        let zipLevels = display.zipLevels
+        zipLevelSlider.minValue = Double(zipLevels.lowerBound)
+        zipLevelSlider.maxValue = Double(zipLevels.upperBound)
+        zipLevelSlider.numberOfTickMarks = zipLevels.count
+        zipLevelSlider.integerValue = display.zipLevel
+        zipLevelLabel.stringValue = display.zipLevelLabel
         zipLevelSlider.isEnabled = preferences.zipMethod != .stored
         zipLevelLabel.textColor = zipLevelSlider.isEnabled ? .secondaryLabelColor : .disabledControlTextColor
-        zipCompatibilityNote.isHidden = ![.bzip2, .lzma, .xz, .zstd, .ppmd].contains(preferences.zipMethod)
-        refreshCompressionFormats()
+        zipCompatibilityNote.isHidden = !display.showsZipCompatibilityNote
+        refreshCompressionFormats(display)
         zipSkipsCompressedTypesCheckbox.state = preferences.zipSkipsCompressedTypes ? .on : .off
         tarGzipLevelSlider.integerValue = preferences.tarGzipLevel
-        tarGzipLevelLabel.stringValue = viewModel.tarGzipLevelLabel
+        tarGzipLevelLabel.stringValue = display.tarGzipLevelLabel
         tarBzip2LevelSlider.integerValue = preferences.tarBzip2Level
-        tarBzip2LevelLabel.stringValue = viewModel.tarBzip2LevelLabel
+        tarBzip2LevelLabel.stringValue = display.tarBzip2LevelLabel
         tarPreservesOwnerIDsCheckbox.state = preferences.tarPreservesOwnerIDs ? .on : .off
-        extractionDestinationPopup.selectItem(at: viewModel.extractionDestinationIndex)
-        folderPolicyPopup.selectItem(at: viewModel.folderPolicyIndex)
-        afterExpansionPopup.selectItem(at: viewModel.afterExpansionIndex)
+        extractionDestinationPopup.selectItem(at: display.extractionDestinationIndex)
+        folderPolicyPopup.selectItem(at: display.folderPolicyIndex)
+        afterExpansionPopup.selectItem(at: display.afterExpansionIndex)
         revealsExtractedItemsInFinderCheckbox.state = preferences.revealsExtractedItemsInFinder ? .on : .off
     }
 
+    // 方式とレベルのポップアップが、どの形式を変更するか。
+    private var compressionMethodPopups: [(NSPopUpButton, GyoshukuKit.ArchiveFormat)] {
+        [(sevenZipMethodPopup, .sevenZip), (lhaMethodPopup, .lha)]
+    }
     private var compressionLevelPopups: [(NSPopUpButton, GyoshukuKit.ArchiveFormat)] {
         [(sevenZipLevelPopup, .sevenZip), (lhaLevelPopup, .lha), (tarXZLevelPopup, .tarXZ),
          (tarZstdLevelPopup, .tarZstd), (tarLzipLevelPopup, .tarLzip), (tarLZMALevelPopup, .tarLZMA)]
     }
 
-    private func refreshCompressionFormats() {
+    private func refreshCompressionFormats(_ display: PreferencesDisplay) {
         for (popup, format) in compressionLevelPopups {
-            let controller = viewModel.compressionController(for: format)
-            let titles = controller.levels.map {
-                $0.title(bundle: bundle, startsAtZero: controller.startsAtZero, zstd: controller.usesZstd)
-            }
+            let titles = display.levelTitles(for: format)
             if popup.itemTitles != titles {
                 popup.removeAllItems()
                 popup.addItems(withTitles: titles)
             }
-            popup.selectItem(at: controller.selectedLevelIndex)
-            popup.isEnabled = controller.isLevelEnabled
+            popup.selectItem(at: display.levelIndex(for: format))
         }
-        let sevenZip = viewModel.compressionController(for: .sevenZip)
-        sevenZipMethodPopup.selectItem(at: sevenZip.selectedMethodIndex)
-        sevenZipSolidCheckbox.state = sevenZip.sevenZipSolid ? .on : .off
-        sevenZipSolidCheckbox.isEnabled = sevenZip.showsSevenZipOptions
-        sevenZipFilterPopup.isEnabled = sevenZip.showsSevenZipOptions
-        sevenZipFilterPopup.selectItem(at: ArchivePreferences.SevenZipFilter.allCases.firstIndex(of: sevenZip.sevenZipFilter)!)
-        sevenZipSolidNote.isHidden = !sevenZip.sevenZipSolid
-        let lha = viewModel.compressionController(for: .lha)
-        lhaMethodPopup.selectItem(at: lha.selectedMethodIndex)
+        for (popup, format) in compressionMethodPopups { popup.selectItem(at: display.methodIndex(for: format)) }
+        sevenZipSolidCheckbox.state = display.preferences.sevenZipSolid ? .on : .off
+        sevenZipFilterPopup.selectItem(at: ArchivePreferences.SevenZipFilter.allCases.firstIndex(of: display.preferences.sevenZipFilter)!)
+        sevenZipSolidNote.isHidden = !display.preferences.sevenZipSolid
         updateMethodHelp(zipMethodPopup, texts: PreferencesViewModel.zipMethods.map { CompressionOptionHelp.zip($0, bundle: bundle) },
                          description: zipMethodDescription)
-        updateMethodHelp(sevenZipMethodPopup, texts: sevenZip.methods.map { CompressionOptionHelp.sevenZip($0, bundle: bundle) },
+        updateMethodHelp(sevenZipMethodPopup, texts: CompressionCapability.methods(for: .sevenZip).map { CompressionOptionHelp.sevenZip($0, bundle: bundle) },
                          description: sevenZipMethodDescription)
-        updateMethodHelp(lhaMethodPopup, texts: lha.methods.map { CompressionOptionHelp.lha($0, bundle: bundle) },
+        updateMethodHelp(lhaMethodPopup, texts: CompressionCapability.methods(for: .lha).map { CompressionOptionHelp.lha($0, bundle: bundle) },
                          description: lhaMethodDescription)
         updateMethodHelp(sevenZipFilterPopup, texts: ArchivePreferences.SevenZipFilter.allCases.map {
             CompressionOptionHelp.filter($0, bundle: bundle)
@@ -1363,14 +1347,14 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
 
     @objc private func changeSevenZipSolid(_ sender: NSButton) { viewModel.changeSevenZipSolid(to: sender.state == .on) }
     @objc private func changeSevenZipFilter(_ sender: NSPopUpButton) { viewModel.selectSevenZipFilter(at: sender.indexOfSelectedItem) }
-    @objc private func changeSevenZipMethod(_ sender: NSPopUpButton) { viewModel.selectSevenZipMethod(at: sender.indexOfSelectedItem) }
-    @objc private func changeSevenZipLevel(_ sender: NSPopUpButton) { viewModel.selectSevenZipLevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeLHAMethod(_ sender: NSPopUpButton) { viewModel.selectLHAMethod(at: sender.indexOfSelectedItem) }
-    @objc private func changeLHALevel(_ sender: NSPopUpButton) { viewModel.selectLHALevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeTarXZLevel(_ sender: NSPopUpButton) { viewModel.selectTarXZLevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeTarZstdLevel(_ sender: NSPopUpButton) { viewModel.selectTarZstdLevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeTarLzipLevel(_ sender: NSPopUpButton) { viewModel.selectTarLzipLevel(at: sender.indexOfSelectedItem) }
-    @objc private func changeTarLZMALevel(_ sender: NSPopUpButton) { viewModel.selectTarLZMALevel(at: sender.indexOfSelectedItem) }
+    @objc private func changeCompressionMethod(_ sender: NSPopUpButton) {
+        guard let format = compressionMethodPopups.first(where: { $0.0 === sender })?.1 else { return }
+        viewModel.selectMethod(at: sender.indexOfSelectedItem, for: format)
+    }
+    @objc private func changeCompressionLevel(_ sender: NSPopUpButton) {
+        guard let format = compressionLevelPopups.first(where: { $0.0 === sender })?.1 else { return }
+        viewModel.selectLevel(at: sender.indexOfSelectedItem, for: format)
+    }
 
     @objc private func changeDefaultFormat(_ sender: NSPopUpButton) { viewModel.selectDefaultFormat(at: sender.indexOfSelectedItem) }
     @objc private func changeSaveBehavior(_ sender: NSPopUpButton) { viewModel.selectSaveBehavior(at: sender.indexOfSelectedItem) }
@@ -1384,14 +1368,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate {
     }
     @objc private func changeExcludesDSStore(_ sender: NSButton) { viewModel.changeExcludesDSStore(to: sender.state == .on) }
     @objc private func changeExcludesHiddenFiles(_ sender: NSButton) { viewModel.changeExcludesHiddenFiles(to: sender.state == .on) }
-    @objc private func changeAdditionPosition(_ sender: NSPopUpButton) {
-        guard PreferencesViewModel.additionPositions.indices.contains(sender.indexOfSelectedItem) else { return }
-        viewModel.changeAdditionPosition(to: PreferencesViewModel.additionPositions[sender.indexOfSelectedItem])
-    }
-    @objc private func changeTarCarriedOwnerIDs(_ sender: NSPopUpButton) {
-        guard PreferencesViewModel.tarCarriedOwnerPolicies.indices.contains(sender.indexOfSelectedItem) else { return }
-        viewModel.changeTarCarriedOwnerIDs(to: PreferencesViewModel.tarCarriedOwnerPolicies[sender.indexOfSelectedItem])
-    }
+    @objc private func changeAdditionPosition(_ sender: NSPopUpButton) { viewModel.selectAdditionPosition(at: sender.indexOfSelectedItem) }
+    @objc private func changeTarCarriedOwnerIDs(_ sender: NSPopUpButton) { viewModel.selectTarCarriedOwnerIDs(at: sender.indexOfSelectedItem) }
     @objc private func changeZipMethod(_ sender: NSPopUpButton) { viewModel.selectZipMethod(at: sender.indexOfSelectedItem) }
     @objc private func changeCompressionThreads(_ sender: NSPopUpButton) {
         viewModel.selectCompressionThreads(at: sender.indexOfSelectedItem)

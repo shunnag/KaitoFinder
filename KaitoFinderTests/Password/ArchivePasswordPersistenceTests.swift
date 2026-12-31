@@ -68,11 +68,11 @@ nonisolated final class ArchivePasswordPersistenceTests: XCTestCase {
     @MainActor private func finishRead(_ fixture: Fixture, controller: ArchiveWindowController, output: URL,
                                       withoutPrompt: Bool = false) async throws {
         if withoutPrompt {
-            try await waitUntil { controller.extractionTask == nil || controller.passwordPrompt != nil }
+            try await waitUntil { controller.operationTask == nil || controller.passwordPrompt != nil }
             XCTAssertNil(controller.passwordPrompt, "Remembered password must avoid a prompt")
             if controller.passwordPrompt != nil { controller.cancelExtraction() }
         }
-        await controller.extractionTask?.value
+        await controller.operationTask?.value
         XCTAssertNil(controller.passwordPrompt)
         XCTAssertEqual(try Data(contentsOf: output), fixture.original)
     }
@@ -108,7 +108,7 @@ nonisolated final class ArchivePasswordPersistenceTests: XCTestCase {
         _ = try await startRead(fixture, document: reopened, controller: next)
         try await waitUntil { next.passwordPrompt != nil }
         try respond(next, password: nil, remember: false)
-        await next.extractionTask?.value
+        await next.operationTask?.value
     }
 
     @MainActor func testHeaderRemembersOnlyCorrectPasswordAndReopensWithoutPrompt() async throws {
@@ -208,7 +208,7 @@ nonisolated final class ArchivePasswordPersistenceTests: XCTestCase {
             try await waitUntil { controller.passwordPrompt != nil }
             try respond(controller, password: nil, remember: true)
             await controller.unlockTask?.value
-            await controller.extractionTask?.value
+            await controller.operationTask?.value
             XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.vaultFile.path))
         }
     }

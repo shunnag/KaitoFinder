@@ -201,7 +201,7 @@ nonisolated final class PendingWorkRegistryTests: XCTestCase {
         let delegate = AppDelegate()
         delegate.pendingWorkRegistry = registry
         delegate.recoverableWorkIndex = RecoverableWorkIndex(fileURL: try volumePublishTestURL(fixture.url).appendingPathComponent("volume-index.json"))
-        delegate.sweepsPendingWorkAtLaunch = true
+        delegate.recoversPendingWork = true
         await delegate.startLaunchSweeps().value
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
         XCTAssertTrue(try Self.entries(in: file).isEmpty)

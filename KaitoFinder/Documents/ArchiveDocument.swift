@@ -256,7 +256,7 @@ import Synchronization
         do {
             if let adopted = preopened?.adopt(into: self, from: url) { contents = adopted }
             else {
-                contents = .open(try ArchiveSession(url: url, allowsSplitSave: saveBehavior == .onSave, allowsImmediateSplitSave: saveBehavior == .immediate,
+                contents = .open(try ArchiveSession(url: url, splitEditing: .init(saveBehavior),
                     volumeMetadataStore: volumeMetadataStore, writerOptions: sessionWriterOptions, importOptions: sessionImportOptions))
             }
         }
@@ -291,7 +291,7 @@ import Synchronization
     func unlock(password: String, remember: Bool = false, vaultGeneration: UInt64? = nil) async throws {
         guard !closed, let url = lockedURL else { throw CancellationError() }
         let opened = try await Self.openArchive(url, password: password, writerOptions: sessionWriterOptions,
-                                                importOptions: sessionImportOptions, allowsSplitSave: saveBehavior == .onSave, allowsImmediateSplitSave: saveBehavior == .immediate,
+                                                importOptions: sessionImportOptions, splitEditing: .init(saveBehavior),
                                                 volumeMetadataStore: volumeMetadataStore)
         guard !closed, !Task.isCancelled, lockedURL == url else {
             await opened.close()
@@ -323,7 +323,7 @@ import Synchronization
         let response = try await request()
         try checkPasswordRequest(session, generation: expectedGeneration)
         // 閉じた session は、正しい候補でも callback を据える前に拒否しなければならない。
-        _ = try await session.extractionReader()
+        try await session.requireOpen()
         try checkPasswordRequest(session, generation: expectedGeneration)
         session.setPasswordAcceptance(nil)
         if response.remember {
@@ -371,60 +371,11 @@ import Synchronization
             defer { controller?.finishListLoading(loadingToken) }
             let snapshot = await session.snapshot()
             guard !Task.isCancelled, let self, !self.closed, self.session === session else { return }
+            let loading = controller.map { [(controller: $0, token: loadingToken)] } ?? []
             if self.saveBehavior == .onSave {
-                do {
-                    var baseTree: EntryNode?
-                    let revision = self.pendingChanges.revision
-                    if self.pendingChanges.isEmpty {
-                        let configuration = controller?.filterConfiguration
-                        let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
-                        var filters: [EntryTreeFilter.Configuration: EntryTreeFilter] = [:]
-                        if let configuration, !configuration.query.isEmpty {
-                            filters = await Self.prepareFilters(tree, configurations: [configuration])
-                        }
-                        guard !Task.isCancelled, !self.closed, self.session === session,
-                              session.generation == snapshot.generation,
-                              controller?.isCurrentListLoading(loadingToken) == true else { return }
-                        if self.pendingChanges.isEmpty, self.pendingChanges.revision == revision {
-                            // 変更のない一覧を先に公開し、編集用の全件検査は表示後に進める。
-                            session.setPendingReadSnapshot(try .init(deferredBase: snapshot.entries, generation: snapshot.generation,
-                                changes: self.pendingChanges, staging: nil, nameSyntax: session.pendingNameSyntax))
-                            controller?.display(tree, session: session, generation: snapshot.generation,
-                                                materializationController: self.materializationController(),
-                                                preparedFilter: controller.flatMap { filters[$0.filterConfiguration] })
-                            baseTree = tree
-                        }
-                    }
-                    await session.prepareDeferredEditing()
-                    guard !Task.isCancelled, !self.closed, self.session === session,
-                          session.generation == snapshot.generation else { return }
-                    if let editor = self.pendingEditor {
-                        try await self.installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session)
-                    }
-                    guard !Task.isCancelled, !self.closed, self.session === session else { return }
-                    if let baseTree, let editor = self.pendingEditor {
-                        let prepared = try await editor.prepare(generation: snapshot.generation, baseTree: baseTree)
-                        guard !Task.isCancelled, !self.closed, self.session === session,
-                              session.generation == snapshot.generation, editor.changes.revision == prepared.revision else { return }
-                        session.setPendingReadSnapshot(prepared.reading)
-                    } else { try await self.displayPending() }
-                } catch {
-                    controller?.finishListLoading(loadingToken)
-                    if !self.closed, !(error is CancellationError) { self.presentError(error) }
-                }
+                _ = await self.displayDeferred(snapshot, session: session, loading: loading, options: .opening)
             } else {
-                let configuration = controller?.filterConfiguration
-                let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
-                var filters: [EntryTreeFilter.Configuration: EntryTreeFilter] = [:]
-                if let configuration, !configuration.query.isEmpty {
-                    filters = await Self.prepareFilters(tree, configurations: [configuration])
-                }
-                guard !Task.isCancelled, !self.closed, self.session === session,
-                      session.generation == snapshot.generation,
-                      controller?.isCurrentListLoading(loadingToken) == true else { return }
-                controller?.display(tree, session: session, generation: snapshot.generation,
-                                    materializationController: self.materializationController(),
-                                    preparedFilter: controller.flatMap { filters[$0.filterConfiguration] }, indexingRenames: true)
+                await self.displayImmediate(snapshot, session: session, loading: loading, isFirstDisplay: true)
             }
         }
     }
@@ -559,12 +510,12 @@ import Synchronization
         mutationTask = Task { _ = await task.result }
         mutationProgress = progress
         cancelMutation = { publication.cancelBeforePublication(progress: progress) { task.cancel() } }
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
+        updateUndoSuspension()
         defer {
             mutationTask = nil
             mutationProgress = nil
             cancelMutation = nil
-            (undoManager as? ArchiveUndoManager)?.isSuspended = closed || session.requiresSplitRecovery
+            updateUndoSuspension()
         }
         do {
             let result = try await withTaskCancellationHandler {
@@ -585,6 +536,16 @@ import Synchronization
     }
 
     // MARK: - 取り消しとメニュー
+
+    /// 進んでいる作業から undo/redo を止めるかを決め直す。作業を始めた後と終えた後に、その状態を書き換えてから呼ぶ。
+    private func updateUndoSuspension() {
+        // 保存前モードの取り消しは予約値を同期で戻し終えている。undoTask は一覧を作り直すだけなので、続けて取り消せるように数えない。
+        let isRestoringArchive = undoTask != nil && pendingUndoRefresh == nil
+        (undoManager as? ArchiveUndoManager)?.isSuspended = ArchiveUndoSuspension(
+            isClosed: closed, isSavingDeferred: deferredSave != nil, isReserving: reservationInFlight, isMutating: mutationTask != nil,
+            isRestoringArchive: isRestoringArchive, isSwitchingBackingFile: switchingBackingFile,
+            requiresSplitRecovery: session?.requiresSplitRecovery == true).isSuspended
+    }
 
     /// NSUndoManager の履歴と、その handler が保持する予約値の両方を捨てる。
     private func clearUndoHistory() {
@@ -662,13 +623,12 @@ import Synchronization
         if repairingUndoRegistration { return }
         let wasUndo = manager.isUndoing
         let previousGeneration = session.generation
-        manager.isSuspended = true
         undoFailure = nil
         undoTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.undoTask = nil
-                manager.isSuspended = self.closed
+                self.updateUndoSuspension()
             }
             do {
                 try await session.restoreUndoSlot(action.id, from: self.archiveUndoStack)
@@ -676,6 +636,7 @@ import Synchronization
                 self.undoFailure = error
                 if !self.closed, session.generation == previousGeneration {
                     // 置換前の失敗なら byte は不変。進んだ NSUndoManager の位置だけを戻す。
+                    // 置換の作業中のまま一時的に動かすので、状態からは決めずに直接切り替える。
                     self.repairingUndoRegistration = true
                     manager.isSuspended = false
                     if wasUndo { manager.redo() } else { manager.undo() }
@@ -694,6 +655,7 @@ import Synchronization
                 await self.displayAfterMutation()
             }
         }
+        updateUndoSuspension()
     }
 
     @objc func undo(_ sender: Any?) { undoManager?.undo() }
@@ -738,23 +700,24 @@ import Synchronization
     /// 旧 session の後始末が、文書の close を見に行く間隔。
     private static let closeMonitorInterval: Duration = .milliseconds(50)
 
-    func switchBackingFile(to url: URL, password: String? = nil) async throws {
+    /// 文書の参照先を別の書庫へ切り替える。`displaysList` が false なら、切り替えた書庫の一覧は呼び出し側が表示する。
+    func switchBackingFile(to url: URL, password: String? = nil, displaysList: Bool = true) async throws {
         guard !closed, let oldSession = session else { throw CancellationError() }
         guard mutationTask == nil, undoTask == nil, !switchingBackingFile else {
             throw ExtractionFailure.refused(String(localized: "アーカイブを変更しています。"))
         }
         switchingBackingFile = true
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
+        updateUndoSuspension()
         defer {
             switchingBackingFile = false
-            (undoManager as? ArchiveUndoManager)?.isSuspended = closed
+            updateUndoSuspension()
             // 切り替えに成功すると移動の記録は消える。失敗したときだけ、待たせた移動への追従をやり直す。
             retryReportedMove()
         }
         // 新しい reader・capabilities・identity が揃うまでは文書の参照先を変えない。
         // 作成 transaction の公開後は、遅れて届いた取消しで成功を隠さない。
         let opened = try await Self.openArchive(url, password: password, writerOptions: sessionWriterOptions,
-                                                importOptions: sessionImportOptions, checksCancellation: false, allowsSplitSave: saveBehavior == .onSave, allowsImmediateSplitSave: saveBehavior == .immediate,
+                                                importOptions: sessionImportOptions, checksCancellation: false, splitEditing: .init(saveBehavior),
                                                 volumeMetadataStore: volumeMetadataStore)
         guard !closed, session === oldSession else {
             await opened.close()
@@ -813,7 +776,7 @@ import Synchronization
         // 受信側は別名で保存が終わってから要求できる。promise がある時の後始末は待たない。
         if !hasPromises { await cleanup.value }
         await undoCleanup?.value
-        guard !closed, session === opened else { return }
+        guard displaysList, !closed, session === opened else { return }
         await displayAfterMutation()
     }
 
@@ -849,12 +812,15 @@ import Synchronization
     }
 
     /// 即時モードの表示。一覧と検索を組み立て、その loading をまだ待っている窓だけに表示する。
+    /// - Parameter isFirstDisplay: 文書を開いた直後の最初の一覧。表示の前に呼び出し元の Task の取消しを見て（公開後の一覧は取消しに左右されない）、
+    ///   作るフィルタが無ければ prepareFilters のために main actor を離れない。
     private func displayImmediate(_ snapshot: (entries: [ArchiveEntry], generation: UInt64),
-                                  session: ArchiveSession, loading: ListLoading) async {
+                                  session: ArchiveSession, loading: ListLoading, isFirstDisplay: Bool = false) async {
         let configurations = Set(loading.map { $0.controller.filterConfiguration }.filter { !$0.query.isEmpty })
-        let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
-        let filters = await Self.prepareFilters(tree, configurations: configurations)
-        guard !closed, self.session === session, session.generation == snapshot.generation else { return }
+        let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat)
+        let filters = isFirstDisplay && configurations.isEmpty ? [:] : await Self.prepareFilters(tree, configurations: configurations)
+        guard !(isFirstDisplay && Task.isCancelled), !closed, self.session === session,
+              session.generation == snapshot.generation else { return }
         for (controller, token) in loading where controller.isCurrentListLoading(token) {
             controller.display(tree, session: session, generation: snapshot.generation,
                                materializationController: materializationController(),
@@ -862,69 +828,116 @@ import Synchronization
         }
     }
 
+    /// 保存前モードの一覧を表示する経路ごとの違い。既定値は公開・再読込・切り替えの後で、`opening` は文書を開いた直後の最初の一覧。
+    private struct DeferredDisplayOptions {
+        /// 表示と編集の準備の前に、呼び出し元の Task の取消しを見る。公開後の一覧は取消しに左右されない。
+        var honorsCancellation = false
+        /// 窓の読み込みが新しいものに替わっていたら、編集の準備もせずに終える。
+        var requiresCurrentLoading = false
+        /// 検索していない窓のフィルタも作り、編集の準備の結果にも含める。false で作るフィルタが無ければ、prepareFilters のために main actor を離れない。
+        var preparesAllFilters = true
+        /// 編集の準備が終わるまで読み込み中のままにする。false なら表示した時点で終える。
+        var loadsUntilPrepared = true
+        /// 組み立ての間に予約が変わったら表示をやめる。false なら予約を重ねた一覧を表示する。
+        var yieldsToNewReservations = true
+        /// 編集の準備を新しい loadingTask に渡して戻る。false なら呼び出し元の Task のまま終わりまで進める。
+        var preparesInBackground = true
+        /// 失敗を presentPreparationError で知らせる（DEBUG では presentedErrorObserverForTesting が先に受け取る）。false なら presentError に直接渡す。
+        var presentsAsPreparationError = true
+        /// DEBUG で、テストが差し込む編集の準備の失敗（preparationFailureForTesting）を見る。
+        var consultsPreparationFailureForTesting = true
+
+        static let opening = Self(honorsCancellation: true, requiresCurrentLoading: true, preparesAllFilters: false,
+                                  loadsUntilPrepared: false, yieldsToNewReservations: false, preparesInBackground: false,
+                                  presentsAsPreparationError: false, consultsPreparationFailureForTesting: false)
+    }
+
     /// 保存前モードの表示。予約が空なら公開後の一覧を先に表示し、編集の準備は背景の Task に渡す
     /// （true を返し、loading の終了もその Task が担う）。予約がある間は予約を重ねた一覧を表示して false を返す。
-    private func displayDeferred(_ snapshot: (entries: [ArchiveEntry], generation: UInt64),
-                                 session: ArchiveSession, loading: ListLoading) async -> Bool {
+    private func displayDeferred(_ snapshot: (entries: [ArchiveEntry], generation: UInt64), session: ArchiveSession,
+                                 loading: ListLoading, options: DeferredDisplayOptions = .init()) async -> Bool {
+        func isSameArchive() -> Bool { !closed && self.session === session && session.generation == snapshot.generation }
+        func isCancelled() -> Bool { options.honorsCancellation && Task.isCancelled }
         do {
             if let editor = pendingEditor, editor.changes.isEmpty {
                 let revision = editor.changes.revision
-                let configurations = Set(loading.map { $0.controller.filterConfiguration })
-                // 公開後の一覧は取消しに左右されず、編集の準備だけを背景へ渡す。
-                let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat, indexingEdits: false)
-                let filters = await Self.prepareFilters(tree, configurations: configurations)
-                guard !closed, self.session === session, session.generation == snapshot.generation,
-                      pendingEditor === editor, editor.changes.isEmpty, editor.changes.revision == revision else { return false }
-                session.setPendingReadSnapshot(try .init(deferredBase: snapshot.entries, generation: snapshot.generation,
-                                                        changes: editor.changes, staging: nil, nameSyntax: session.pendingNameSyntax))
-                for (controller, token) in loading where controller.isCurrentListLoading(token) {
-                    controller.display(tree, session: session, generation: snapshot.generation,
-                        materializationController: materializationController(), preparedFilter: filters[controller.filterConfiguration], loadingToken: token)
-                }
-                let previous = loadingTask
-                previous?.cancel()
-                let preparationID = UUID()
-                deferredPreparationID = preparationID
-                loadingTask = Task {
-                    defer { finishListLoading(loading) }
-                    @MainActor func isCurrent() -> Bool {
-                        !closed && self.session === session && session.generation == snapshot.generation
-                            && pendingEditor === editor && editor.changes.revision == revision
-                            && deferredPreparationID == preparationID
+                let configurations = Set(loading.map { $0.controller.filterConfiguration }
+                    .filter { options.preparesAllFilters || !$0.query.isEmpty })
+                // 変更のない一覧を先に表示し、編集用の全件検査は表示後に進める。
+                let tree = await EntryNode.build(from: snapshot.entries, format: session.reservationFormat)
+                let filters = !options.preparesAllFilters && configurations.isEmpty
+                    ? [:] : await Self.prepareFilters(tree, configurations: configurations)
+                guard !isCancelled(), isSameArchive(),
+                      !options.requiresCurrentLoading || loading.contains(where: { $0.controller.isCurrentListLoading($0.token) })
+                else { return false }
+                if editor.changes.isEmpty, editor.changes.revision == revision {
+                    session.setPendingReadSnapshot(try .init(deferredBase: snapshot.entries, generation: snapshot.generation,
+                                                            changes: editor.changes, staging: nil, nameSyntax: session.pendingNameSyntax))
+                    for (controller, token) in loading where controller.isCurrentListLoading(token) {
+                        controller.display(tree, session: session, generation: snapshot.generation,
+                            materializationController: materializationController(), preparedFilter: filters[controller.filterConfiguration],
+                            loadingToken: options.loadsUntilPrepared ? token : nil)
                     }
-                    do {
-                        await previous?.value
-                        guard !Task.isCancelled, isCurrent() else { return }
-                        await session.prepareDeferredEditing()
-                        guard !Task.isCancelled, isCurrent() else { return }
-                        #if DEBUG
-                        if let error = Self.preparationFailureForTesting.get() { throw error }
-                        #endif
-                        try await installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session, checksCancellation: true)
-                        guard !Task.isCancelled, isCurrent() else { return }
-                        let prepared = try await editor.prepare(generation: snapshot.generation, filters: configurations,
-                                                                baseTree: tree, checksCancellation: true)
-                        guard !Task.isCancelled, isCurrent() else { return }
-                        session.setPendingReadSnapshot(prepared.reading)
-                    } catch {
-                        finishListLoading(loading)
-                        if isCurrent(), !(error is CancellationError) { presentPreparationError(error) }
+                    let preparedFilters = options.preparesAllFilters ? configurations : []
+                    guard options.preparesInBackground else {
+                        try await prepareEditing(editor, base: snapshot, tree: tree, session: session, filters: preparedFilters,
+                                                 options: options, isCurrent: isSameArchive)
+                        return false
                     }
+                    let previous = loadingTask
+                    previous?.cancel()
+                    let preparationID = UUID()
+                    deferredPreparationID = preparationID
+                    loadingTask = Task {
+                        defer { finishListLoading(loading) }
+                        @MainActor func isCurrent() -> Bool {
+                            isSameArchive() && editor.changes.revision == revision && deferredPreparationID == preparationID
+                        }
+                        do {
+                            await previous?.value
+                            guard !Task.isCancelled, isCurrent() else { return }
+                            try await prepareEditing(editor, base: snapshot, tree: tree, session: session, filters: preparedFilters,
+                                                     options: options, isCurrent: isCurrent)
+                        } catch {
+                            finishListLoading(loading)
+                            if isCurrent(), !(error is CancellationError) { presentPreparationError(error) }
+                        }
+                    }
+                    return true
                 }
-                return true
+                if options.yieldsToNewReservations { return false }
             }
             await session.prepareDeferredEditing()
-            guard !closed, self.session === session, session.generation == snapshot.generation else { return false }
+            guard !isCancelled(), isSameArchive() else { return false }
             if let editor = pendingEditor {
-                try await installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session, checksCancellation: false)
+                try await installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session,
+                                        checksCancellation: options.honorsCancellation)
             }
-            guard !closed, self.session === session, session.generation == snapshot.generation else { return false }
-            try await displayPending(checksCancellation: false)
+            guard !isCancelled(), isSameArchive() else { return false }
+            try await displayPending(checksCancellation: options.honorsCancellation)
         } catch {
             finishListLoading(loading)
-            if !closed { presentPreparationError(error) }
+            if !closed, !(options.honorsCancellation && error is CancellationError) {
+                if options.presentsAsPreparationError { presentPreparationError(error) } else { presentError(error) }
+            }
         }
         return false
+    }
+
+    /// 表示した木を使って、予約を受け付けるための検査と読み出しの投影を準備する。取り消されるか `isCurrent` が偽になれば、そこで終える。
+    private func prepareEditing(_ editor: ArchivePendingEditor, base snapshot: (entries: [ArchiveEntry], generation: UInt64), tree: EntryNode,
+                                session: ArchiveSession, filters: Set<EntryTreeFilter.Configuration>, options: DeferredDisplayOptions,
+                                isCurrent: @MainActor () -> Bool) async throws {
+        await session.prepareDeferredEditing()
+        guard !Task.isCancelled, isCurrent() else { return }
+        #if DEBUG
+        if options.consultsPreparationFailureForTesting, let error = Self.preparationFailureForTesting.get() { throw error }
+        #endif
+        try await installEditor(editor, base: snapshot.entries, generation: snapshot.generation, session: session)
+        guard !Task.isCancelled, isCurrent() else { return }
+        let prepared = try await editor.prepare(generation: snapshot.generation, filters: filters, baseTree: tree)
+        guard !Task.isCancelled, isCurrent(), editor.changes.revision == prepared.revision else { return }
+        session.setPendingReadSnapshot(prepared.reading)
     }
 
     @concurrent private static func prepareFilters(_ tree: EntryNode, configurations: Set<EntryTreeFilter.Configuration>) async
@@ -971,12 +984,12 @@ import Synchronization
 
     /// 文書は閉じず、状態復元を含む通常の終了処理は AppKit に任せる。
     func prepareForTermination() async {
-        let extractions = windowControllers.compactMap { ($0 as? ArchiveWindowController)?.extractionTask }
+        let extractions = windowControllers.compactMap { ($0 as? ArchiveWindowController)?.operationTask }
         cancelForTermination()
         _ = await deferredSaveTask?.result
         await mutationTask?.value
         await undoTask?.value
-        // 別名で保存・変換・パスワード変更と switchingBackingFile は extractionTask 内で完了する。
+        // 別名で保存・変換・パスワード変更と switchingBackingFile は operationTask 内で完了する。
         for extraction in extractions { await extraction.value }
         disposeUndoStack()
         await undoCleanup?.value
@@ -1052,7 +1065,6 @@ import Synchronization
             return
         }
         let progress = Progress(), publication = ArchiveSavePublication()
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
         let sheet = ExtractionProgressSheet(progress: progress, title: String(localized: "保存"), detail: displayName)
         if let window = windowControllers.first?.window { sheet.begin(on: window) }
         let task = Task {
@@ -1088,6 +1100,7 @@ import Synchronization
         deferredSave = DeferredSaveOperation(task: task, progress: progress,
             cancellation: publication.watchCancellation(progress: progress) { task.cancel() },
             sheet: sheet, publication: publication)
+        updateUndoSuspension()
     }
 
     override func revert(toContentsOf url: URL, ofType typeName: String) throws {
@@ -1172,6 +1185,7 @@ import Synchronization
 
     private func disposeUndoStack() {
         clearUndoHistory()
+        // 終了の準備（prepareForTermination）は文書を閉じずに履歴を捨てるので、状態からは決めずに直接止める。
         (undoManager as? ArchiveUndoManager)?.isSuspended = true
         if mutationProgress?.isCancellable == true { mutationProgress?.cancel() }
         cancelMutation?()
@@ -1225,10 +1239,10 @@ extension ArchiveDocument {
             throw ExtractionFailure.refused(String(localized: "アーカイブを変更しています。"))
         }
         reservationInFlight = true
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
+        updateUndoSuspension()
         defer {
             reservationInFlight = false
-            (undoManager as? ArchiveUndoManager)?.isSuspended = closed || isDeferredSaveRunning
+            updateUndoSuspension()
             retryReportedMove()
         }
         try await verifyReservationIdentity()
@@ -1506,7 +1520,7 @@ extension ArchiveDocument {
         let alert = ArchiveSplitSaveSheet.mutationAlert(schedule: session.volumeLayout?.immediateSchedule)
         let response = try await withSplitPrompt { window in
             if let splitMutationConfirmation { return try await splitMutationConfirmation(alert) }
-            return try await ArchiveSplitSaveSheet.present(alert, on: window)
+            return try await ArchiveAlertPresentation.present(alert, on: window)
         }
         try ArchiveImportPlan.checkCancellation(progress)
         guard response == .alertFirstButtonReturn else { throw CancellationError() }
@@ -1603,7 +1617,7 @@ extension ArchiveDocument {
         deferredSave?.cancellation?.invalidate()
         deferredSave?.publication?.finish()
         deferredSave = nil
-        (undoManager as? ArchiveUndoManager)?.isSuspended = closed || session?.requiresSplitRecovery == true
+        updateUndoSuspension()
         retryReportedMove()
     }
 
@@ -1714,12 +1728,12 @@ extension ArchiveDocument {
 
     private func beginDeferredRevert() -> Task<Void, Error> {
         let token = changeCountToken(for: .saveOperation)
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
         let task = Task {
             defer { finishDeferredSave() }
             try await performDeferredRevert(token: token)
         }
         deferredSave = DeferredSaveOperation(task: task)
+        updateUndoSuspension()
         return task
     }
 
@@ -1790,7 +1804,6 @@ extension ArchiveDocument {
         }
         configureSplitCreation(creator)
         let token = changeCountToken(for: .saveOperation), publication = ArchiveSavePublication()
-        (undoManager as? ArchiveUndoManager)?.isSuspended = true
         let task = Task {
             defer { finishDeferredSave() }
             await loadingTask?.value
@@ -1809,8 +1822,8 @@ extension ArchiveDocument {
             guard let destination = try await creator.create(sources: [], existing: existing, on: window, progress: progress,
                                                             willPublish: deferredWillPublish) else { return }
             let modificationDate = try Self.modificationDate(atPath: destination.path)
-            // switchBackingFile の display が新しい世代へ旧予約を重ねないよう、切り替え時にだけ外す。
-            try await switchBackingFile(to: destination, password: creator.createdEncryption.password)
+            // 一覧は切り替えの中では表示せず、通知と予約の後始末を済ませた後の一度だけにする。
+            try await switchBackingFile(to: destination, password: creator.createdEncryption.password, displaysList: false)
             adoptSplitCreationNotice(creator)
             disposePending()
             clearUndoHistory()
@@ -1823,6 +1836,7 @@ extension ArchiveDocument {
         deferredSave = DeferredSaveOperation(task: task, progress: progress,
             cancellation: publication.watchCancellation(progress: progress) { task.cancel() },
             publication: publication, creation: creator)
+        updateUndoSuspension()
         try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {

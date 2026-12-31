@@ -18,7 +18,14 @@ import UniformTypeIdentifiers
         self.reveal = reveal
     }
 
+    /// 実行中のアプリの Info.plist は変わらないので、一度だけ読む。
+    private static let mainArchiveContentTypes = readArchiveContentTypes(of: .main)
+
     static func archiveContentTypes(bundle: Bundle = .main) -> [UTType] {
+        bundle === Bundle.main ? mainArchiveContentTypes : readArchiveContentTypes(of: bundle)
+    }
+
+    private static func readArchiveContentTypes(of bundle: Bundle) -> [UTType] {
         let documents = bundle.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]] ?? []
         let identifiers = Set(documents.flatMap { $0["LSItemContentTypes"] as? [String] ?? [] })
         // 内部の分割巻型も含めるが、実ファイルには付かないためパネル・ドロップで名前判定を併用する。

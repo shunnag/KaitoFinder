@@ -6,14 +6,21 @@ import UniformTypeIdentifiers
 
 /// 内容を自然な高さで上端に置き、表示範囲の切り取りは保存パネルに任せる。
 /// フォームの下端をパネルに拘束すると、アニメーション中に行が潰れたり引き伸ばされたりする。
-private final class ArchiveSaveAccessoryView: NSView {
+final class ArchiveSaveAccessoryView: NSView {
+    /// 形式によって出し入れする行。行の番号に頼らず、作ったときに受け取った行をそのまま使う。
+    struct OptionRows {
+        let method: NSGridRow, sevenZipSolid: NSGridRow, sevenZipFilter: NSGridRow
+    }
+
     private let form: NSStackView
+    private let optionRows: OptionRows
     // 内容の自然な高さとは別に、保存パネルへ現在の表示領域の高さを伝える。
     var viewportHeight: CGFloat?
     var viewportHeightInPanel: (() -> CGFloat)?
 
-    init(form: NSStackView) {
+    init(form: NSStackView, optionRows: OptionRows) {
         self.form = form
+        self.optionRows = optionRows
         super.init(frame: .zero)
         autoresizingMask = [.width]
         // 表示領域のクリップは保存パネルのホストに任せる。
@@ -40,6 +47,13 @@ private final class ArchiveSaveAccessoryView: NSView {
         var size = contentSize
         if let viewportHeight { size.height = viewportHeight }
         return size
+    }
+
+    func setOptionRowsHidden(method: Bool, sevenZipOptions: Bool) {
+        optionRows.method.isHidden = method
+        optionRows.sevenZipSolid.isHidden = sevenZipOptions
+        optionRows.sevenZipFilter.isHidden = sevenZipOptions
+        optionRows.method.gridView?.needsLayout = true
     }
 
     func settleContentLayout() {
@@ -127,7 +141,8 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         hasFirstVolumeSuffix(name) ? String(name.dropLast(firstVolumeSuffix.count)) : name
     }
     private static func appendingFirstVolumeSuffix(_ name: String) -> String { name + firstVolumeSuffix }
-    let panel = NSSavePanel()
+    /// 名前を変えて開き直すたびに新しいパネルへ替わる。参照を保持せず、使うたびにここから読む。
+    private(set) var panel = NSSavePanel()
     let controller: ArchiveSavePanelController
     let splitControls: ArchiveSaveSplitControls?
     var estimatedSplitLength: UInt64 = 1
@@ -142,19 +157,51 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     let passwordFields: ArchivePasswordFields
     let encryptionNote: NSTextField
     private let fixedLevelNote: NSTextField
+    /// `init` で作り、パネルを替えても使い続けるアクセサリ。
+    private var accessory: ArchiveSaveAccessoryView?
+    /// いま保存したときに付く名前。分割の `.001` は含めない。
+    ///
+    /// 拡張子を隠している間の名前欄は、候補のままなら最後の拡張子だけを、入力し直した後は本体だけを返す。どちらにも形式の拡張子をすべて付ける。
+    /// 分割中のパネルは拡張子を隠さず、入力した名前をそのまま使うので、何も足さない。`isExtensionHidden` は名前より遅れて変わるため、
+    /// 分割中かどうかは表示した名前で見分ける。
+    private var completeFilename: String {
+        let entered = panel.nameFieldStringValue, base = Self.strippingFirstVolumeSuffix(entered)
+        // 分割していないパネルでも、拡張子と .001 まで入力した名前には足さない。
+        let isFirstVolume = base != entered && controller.filenameStem(base) != base
+        guard panel.isExtensionHidden, !Self.hasFirstVolumeSuffix(configuredFilename), !isFirstVolume, !entered.isEmpty else { return base }
+        return (entered == configuredFilename ? suggestedStem : entered) + "." + controller.filenameExtension
+    }
+    /// 拡張子を隠して開くときの名前。AppKit が隠すのは最後の拡張子だけなので、本体にはそれだけを付ける。
+    private var suggestedFilename: String { suggestedStem + "." + controller.filenameExtension.split(separator: ".").last! }
+    /// パネルに付いているアクセサリ。最初に渡す前と、名前の変更で一時的に外している間は nil。
+    private var installedAccessory: ArchiveSaveAccessoryView? { panel.accessoryView === accessory ? accessory : nil }
     private let bundle: Bundle
     private let reducesMotion: () -> Bool
     private var layoutGeneration = 0
     private var resizeAnimation: ArchiveSaveResizeAnimation?
     private var isCorrectingOffscreenFrame = false
+    /// 名前を変えて開き直すときに、新しいパネルへ移す設定。閉じたパネルの設定は片付けで消えることがあるので、閉じる前に読む。
     private struct FilenameChange {
         let name: String
         let directory: URL?
-        let tags: [String]?
+        var tags: [String]?
+        let prompt: String
+        let showsHiddenFiles: Bool
         let frame: NSRect
         let accessoryHeight: CGFloat
+
+        init(name: String, closing panel: NSSavePanel) {
+            self.name = name
+            directory = panel.directoryURL
+            tags = panel.tagNames
+            prompt = panel.prompt
+            showsHiddenFiles = panel.showsHiddenFiles
+            frame = panel.frame
+            accessoryHeight = (panel.accessoryView as? ArchiveSaveAccessoryView)?.contentSize.height ?? 0
+        }
     }
     private var pendingFilenameChange: FilenameChange?
+    private var closingTagsObservation: NSKeyValueObservation?
     private weak var parentWindow: NSWindow?
     private var completionHandler: ((NSApplication.ModalResponse) -> Void)?
     private var parentCloseObserver: NSObjectProtocol?
@@ -166,10 +213,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     // 標準パネルの表示だけを差し替え、完了コールバックと非同期の受け渡しはテストでも実物を通す。
     var presentationHandlerForTesting: ((@escaping (NSApplication.ModalResponse) -> Void) -> Void)?
 
-    func stageFilenameChangeForTesting() {
-        pendingFilenameChange = FilenameChange(name: "review.tar.gz", directory: panel.directoryURL,
-            tags: panel.tagNames, frame: panel.frame, accessoryHeight: 0)
-    }
+    func stageFilenameChangeForTesting() { prepareFilenameChange("review.tar.gz") }
     #endif
 
 
@@ -192,17 +236,14 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         encryptionCheckbox = NSButton(checkboxWithTitle: String(localized: "暗号化", bundle: bundle), target: nil, action: nil)
         encryptionNote = Self.makeNote(String(localized: "tar と LHA は暗号化できません", bundle: bundle), width: passwordFields.width)
         fixedLevelNote = Self.makeNote(String(localized: "この形式は圧縮レベルを選べません", bundle: bundle), width: passwordFields.width)
-        compatibilityNote = Self.makeNote(String(localized: "このZIPはmacOSのアーカイブユーティリティやunzipでは開けません", bundle: bundle), width: passwordFields.width)
+        compatibilityNote = Self.makeNote(CompressionOptionHelp.zipCompatibilityNote(bundle: bundle), width: passwordFields.width)
         sevenZipSolidCheckbox = NSButton(checkboxWithTitle: String(localized: "ソリッド圧縮", bundle: bundle), target: nil, action: nil)
-        sevenZipSolidNote = Self.makeNote(String(localized: "ソリッドブロック内の項目を削除すると、そのブロックを再圧縮します", bundle: bundle), width: passwordFields.width)
+        sevenZipSolidNote = Self.makeNote(CompressionOptionHelp.solidNote(bundle: bundle), width: passwordFields.width)
         controller = ArchiveSavePanelController(store: store, sources: sources, allowsSingleStream: existingURL == nil)
         super.init()
         estimatedSplitLength = max(1, sourceLayout?.volumes.reduce(UInt64(0)) { $0 + $1.length }
             ?? UInt64(max(0, (try? existingURL?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)))
-        panel.delegate = self
-        NotificationCenter.default.addObserver(self, selector: #selector(panelDidResize(_:)), name: NSWindow.didResizeNotification, object: panel)
-        NotificationCenter.default.addObserver(self, selector: #selector(panelWillStartLiveResize(_:)), name: NSWindow.willStartLiveResizeNotification, object: panel)
-        panel.autorecalculatesKeyViewLoop = true
+        connectPanel()
         passwordFields.fill(encryption)
         encryptionCheckbox.state = encryption.password == nil ? .off : .on
         encryptionCheckbox.target = self
@@ -217,14 +258,11 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
             ?? ArchiveCreationPlan.defaultName(for: sources, format: controller.format)
         panel.allowedContentTypes = ArchiveSavePanelController.panelContentTypes
         panel.currentContentType = controller.allowedContentTypes.first
-        panel.canCreateDirectories = true
         panel.isExtensionHidden = true
         // 初期表示では AppKit が最後の拡張子だけを隠す。
         // 本体を残し、保存時の完全な拡張子は currentContentType に任せる。
-        let stem = ArchiveSavePanelController.filenameStem(suggestedName, format: controller.format)
-        let suffix = controller.filenameExtension.split(separator: ".").last!
-        suggestedStem = stem
-        configuredFilename = stem + "." + suffix
+        suggestedStem = ArchiveSavePanelController.filenameStem(suggestedName, format: controller.format)
+        configuredFilename = suggestedFilename
         panel.nameFieldStringValue = configuredFilename
         formatPopup.addItems(withTitles: ArchiveSavePanelController.formats.map { ArchiveSavePanelController.title(for: $0, bundle: bundle) })
         if controller.offersSingleStream {
@@ -249,23 +287,33 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         refreshLevel()
         // XPC 側が初期サイズを記憶する前に、不要な欄を隠しておく。
         refreshEncryption()
-        let accessory = Self.makeAccessoryView(formatPopup: formatPopup, levelPopup: levelPopup,
-                                               fixedLevelNote: fixedLevelNote, encryptionCheckbox: encryptionCheckbox,
-                                               passwordFields: passwordFields, encryptionNote: encryptionNote, splitControls: splitControls, bundle: bundle,
-                                               methodPopup: methodPopup, compatibilityNote: compatibilityNote,
+        let accessory = Self.makeAccessoryView(formatPopup: formatPopup, methodPopup: methodPopup, levelPopup: levelPopup,
+                                               fixedLevelNote: fixedLevelNote, compatibilityNote: compatibilityNote,
                                                sevenZipSolidCheckbox: sevenZipSolidCheckbox, sevenZipFilterPopup: sevenZipFilterPopup,
-                                               sevenZipSolidNote: sevenZipSolidNote)
+                                               sevenZipSolidNote: sevenZipSolidNote, encryptionCheckbox: encryptionCheckbox,
+                                               passwordFields: passwordFields, encryptionNote: encryptionNote,
+                                               splitControls: splitControls, bundle: bundle)
+        self.accessory = accessory
         refreshLevel()
         // XPC 側は代入時のサイズを記憶するため、表示行に合わせてから渡す。
-        (accessory as? ArchiveSaveAccessoryView)?.settleContentLayout()
+        accessory.settleContentLayout()
         ArchiveAccessoryLayout.size(accessory)
         panel.accessoryView = accessory
         splitControls?.didChange = { [weak self] in self?.changeSplitChoice() }
         refreshSplitContentType()
         if splitControls?.isSplitting == true {
-            configuredFilename = Self.appendingFirstVolumeSuffix(configuredFilename)
+            configuredFilename = Self.appendingFirstVolumeSuffix(completeFilename)
             panel.nameFieldStringValue = configuredFilename
         }
+    }
+
+    /// どのパネルにも共通の設定をし、delegate と監視をつなぐ。
+    private func connectPanel() {
+        panel.delegate = self
+        panel.autorecalculatesKeyViewLoop = true
+        panel.canCreateDirectories = true
+        NotificationCenter.default.addObserver(self, selector: #selector(panelDidResize(_:)), name: NSWindow.didResizeNotification, object: panel)
+        NotificationCenter.default.addObserver(self, selector: #selector(panelWillStartLiveResize(_:)), name: NSWindow.willStartLiveResizeNotification, object: panel)
         extensionHiddenObservation = panel.observe(\.isExtensionHidden, options: [.new]) { [weak self] panel, _ in
             MainActor.assumeIsolated {
                 guard let self, !self.isReconfiguring, self.splitControls?.isSplitting != true, panel.isVisible, panel.isExtensionHidden,
@@ -293,13 +341,12 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     }
 
     // 保存パネルの外部サービスに接続せず、同じアクセサリを構築できる。
-    static func makeAccessoryView(formatPopup: NSPopUpButton, levelPopup: NSPopUpButton,
-                                  fixedLevelNote: NSTextField, encryptionCheckbox: NSButton,
+    static func makeAccessoryView(formatPopup: NSPopUpButton, methodPopup: NSPopUpButton, levelPopup: NSPopUpButton,
+                                  fixedLevelNote: NSTextField, compatibilityNote: NSTextField,
+                                  sevenZipSolidCheckbox: NSButton, sevenZipFilterPopup: NSPopUpButton,
+                                  sevenZipSolidNote: NSTextField, encryptionCheckbox: NSButton,
                                   passwordFields: ArchivePasswordFields, encryptionNote: NSTextField,
-                                  splitControls: ArchiveSaveSplitControls? = nil, bundle: Bundle = .main,
-                                  methodPopup: NSPopUpButton? = nil, compatibilityNote: NSTextField? = nil,
-                                  sevenZipSolidCheckbox: NSButton? = nil, sevenZipFilterPopup: NSPopUpButton? = nil,
-                                  sevenZipSolidNote: NSTextField? = nil) -> NSView {
+                                  splitControls: ArchiveSaveSplitControls? = nil, bundle: Bundle = .main) -> ArchiveSaveAccessoryView {
         formatPopup.setAccessibilityLabel(String(localized: "フォーマット", bundle: bundle))
         formatPopup.setAccessibilityIdentifier("ArchiveSaveFormat")
         levelPopup.setAccessibilityLabel(String(localized: "圧縮レベル", bundle: bundle))
@@ -307,32 +354,22 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
             [NSTextField(labelWithString: String(localized: "フォーマット:", bundle: bundle)), formatPopup],
             [NSTextField(labelWithString: String(localized: "圧縮レベル:", bundle: bundle)), levelPopup]
         ])
-        if let methodPopup {
-            methodPopup.setAccessibilityLabel(Self.accessibilityLabel(for: String(localized: "圧縮方式:", bundle: bundle)))
-            methodPopup.setAccessibilityIdentifier("ArchiveSaveMethod")
-            rows.insertRow(at: 1, with: [NSTextField(labelWithString: String(localized: "圧縮方式:", bundle: bundle)), methodPopup])
-            rows.row(at: 1).isHidden = methodPopup.isHidden
-        }
-        if let sevenZipSolidCheckbox, let sevenZipFilterPopup {
-            sevenZipSolidCheckbox.setAccessibilityIdentifier("ArchiveSaveSevenZipSolid")
-            sevenZipFilterPopup.setAccessibilityIdentifier("ArchiveSaveSevenZipFilter")
-            sevenZipFilterPopup.setAccessibilityLabel(String(localized: "フィルタ", bundle: bundle))
-            rows.addRow(with: [NSGridCell.emptyContentView, sevenZipSolidCheckbox])
-            rows.addRow(with: [NSTextField(labelWithString: String(localized: "フィルタ:", bundle: bundle)), sevenZipFilterPopup])
-            rows.row(at: rows.numberOfRows - 2).isHidden = sevenZipSolidCheckbox.isHidden
-            rows.row(at: rows.numberOfRows - 1).isHidden = sevenZipFilterPopup.isHidden
-        }
+        methodPopup.setAccessibilityLabel(Self.accessibilityLabel(for: String(localized: "圧縮方式:", bundle: bundle)))
+        methodPopup.setAccessibilityIdentifier("ArchiveSaveMethod")
+        let methodRow = rows.insertRow(at: 1, with: [NSTextField(labelWithString: String(localized: "圧縮方式:", bundle: bundle)), methodPopup])
+        methodRow.isHidden = methodPopup.isHidden
+        sevenZipSolidCheckbox.setAccessibilityIdentifier("ArchiveSaveSevenZipSolid")
+        sevenZipFilterPopup.setAccessibilityIdentifier("ArchiveSaveSevenZipFilter")
+        sevenZipFilterPopup.setAccessibilityLabel(String(localized: "フィルタ", bundle: bundle))
+        let solidRow = rows.addRow(with: [NSGridCell.emptyContentView, sevenZipSolidCheckbox])
+        let filterRow = rows.addRow(with: [NSTextField(labelWithString: String(localized: "フィルタ:", bundle: bundle)), sevenZipFilterPopup])
+        solidRow.isHidden = sevenZipSolidCheckbox.isHidden
+        filterRow.isHidden = sevenZipFilterPopup.isHidden
         if let splitControls {
             rows.addRow(with: [NSTextField(labelWithString: String(localized: "分割:", bundle: bundle)), splitControls.view])
         }
-        rows.columnSpacing = 12
-        rows.rowSpacing = 10
-        rows.column(at: 0).width = passwordFields.labelWidth
-        rows.column(at: 0).xPlacement = .trailing
-        rows.column(at: 0).leadingPadding = 2
-        rows.column(at: 1).trailingPadding = 2
-        rows.column(at: 1).xPlacement = .fill
-        rows.yPlacement = .center
+        ArchiveFormRow.configureTwoColumnGrid(rows, labelWidth: passwordFields.labelWidth, spacing: NSSize(width: 12, height: 10),
+                                              xPlacement: (.trailing, .fill))
         for row in 0..<rows.numberOfRows {
             (rows.cell(atColumnIndex: 0, rowIndex: row).contentView as? NSTextField)?.alignment = .right
         }
@@ -341,32 +378,26 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         separator.boxType = .separator
         separator.widthAnchor.constraint(equalToConstant: width).isActive = true
         let encryptionRow = NSGridView(views: [[NSGridCell.emptyContentView, encryptionCheckbox]])
-        encryptionRow.columnSpacing = 12
-        encryptionRow.column(at: 0).width = passwordFields.labelWidth
-        encryptionRow.column(at: 0).leadingPadding = 2
-        encryptionRow.column(at: 1).xPlacement = .leading
-        encryptionRow.column(at: 1).trailingPadding = 2
+        ArchiveFormRow.configureTwoColumnGrid(encryptionRow, labelWidth: passwordFields.labelWidth, spacing: NSSize(width: 12, height: 10),
+                                              xPlacement: (.inherited, .leading), yPlacement: nil)
         encryptionRow.widthAnchor.constraint(equalToConstant: width).isActive = true
-        let form = ArchiveAccessoryLayout.stack([rows, fixedLevelNote] + (compatibilityNote.map { [$0] } ?? [])
-                                                + (sevenZipSolidNote.map { [$0] } ?? [])
-                                                + [separator, encryptionRow, passwordFields.view, encryptionNote],
+        let form = ArchiveAccessoryLayout.stack([rows, fixedLevelNote, compatibilityNote, sevenZipSolidNote,
+                                                 separator, encryptionRow, passwordFields.view, encryptionNote],
                                                 width: width + 2 * accessoryHorizontalInset, detachesHiddenViews: true)
         form.spacing = 12
         form.edgeInsets = NSEdgeInsets(top: 12, left: accessoryHorizontalInset, bottom: 8, right: accessoryHorizontalInset)
         rows.widthAnchor.constraint(equalToConstant: width).isActive = true
         // パネルの横幅は AppKit に任せ、フォームだけを中央に揃える。
         // accessoryView 自体の幅を固定すると、macOS 26 以降の保存パネルが伸縮できない。
-        let accessory = ArchiveSaveAccessoryView(form: form)
+        let accessory = ArchiveSaveAccessoryView(form: form, optionRows: .init(method: methodRow, sevenZipSolid: solidRow, sevenZipFilter: filterRow))
         ArchiveAccessoryLayout.size(accessory)
         return accessory
     }
 
+    /// 文言の長さでフォームの幅が変わらないよう、幅も固定する。
     static func makeNote(_ text: String, width: CGFloat) -> NSTextField {
-        let note = NSTextField(wrappingLabelWithString: text)
+        let note = ArchiveFormRow.note(text, width: width)
         note.alignment = .left
-        note.textColor = .secondaryLabelColor
-        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        note.preferredMaxLayoutWidth = width
         note.widthAnchor.constraint(equalToConstant: width).isActive = true
         return note
     }
@@ -385,21 +416,35 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         panel.currentContentType = splitControls?.isSplitting == true ? nil : controller.allowedContentTypes.first
     }
 
+    /// 表示中か。表示中の名前は変えられないので、変えるときは開き直す。
+    private var isPresented: Bool {
+        guard completionHandler != nil else { return false }
+        #if DEBUG
+        if presentationHandlerForTesting != nil { return true }
+        #endif
+        return panel.isVisible
+    }
+
     private func changeSplitChoice() {
-        let entered = panel.nameFieldStringValue
-        let base = Self.strippingFirstVolumeSuffix(entered)
-        let name = splitControls?.isSplitting == true ? Self.appendingFirstVolumeSuffix(base) : base
+        let entered = panel.nameFieldStringValue, isSplitting = splitControls?.isSplitting == true
+        // 表示中のパネルに形式の型を設定し直すと、拡張子まである名前にも AppKit が拡張子を足す。分割しないまま選び直したときは、何も変えない。
+        // 選択肢はもう変わっているので、それまで分割中だったかどうかは、前に設定した型で見分ける。
+        guard isSplitting || panel.allowedContentTypes.isEmpty else { return }
+        // 分割をやめるときは、同じ理由で、名前が変わらなくても開き直す。足りない拡張子はここで付ける。
+        let endsSplit = !isSplitting && isPresented
+        var name = isSplitting ? Self.appendingFirstVolumeSuffix(completeFilename) : Self.strippingFirstVolumeSuffix(entered)
+        if endsSplit, !name.isEmpty, controller.filenameStem(name) == name { name += "." + controller.filenameExtension }
         refreshSplitContentType()
-        guard name != entered else { return }
-        if panel.isVisible, completionHandler != nil {
-            pendingFilenameChange = FilenameChange(name: name, directory: panel.directoryURL, tags: panel.tagNames,
-                frame: panel.frame, accessoryHeight: (panel.accessoryView as? ArchiveSaveAccessoryView)?.contentSize.height ?? 0)
+        guard endsSplit || name != entered else { return }
+        if isPresented {
+            prepareFilenameChange(name)
             resizeAnimation?.stop(); resizeAnimation = nil; layoutGeneration += 1
             panel.animationBehavior = .none
             panel.cancel(nil)
         } else {
-            configuredFilename = name
-            panel.nameFieldStringValue = name
+            // 開く前に分割をやめた候補は、拡張子を隠して開くときの形に戻す。
+            configuredFilename = !isSplitting && entered == configuredFilename ? suggestedFilename : name
+            panel.nameFieldStringValue = configuredFilename
         }
     }
 
@@ -466,7 +511,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         // 一覧の開閉やユーザーのリサイズでは、アクセサリ以外の高さも変わる。
         // 進行中の切り替えを確定し、次の切り替えで基準の高さを測り直す。
         if resizeAnimation != nil { refreshEncryption(animateResize: false) }
-        (panel.accessoryView as? ArchiveSaveAccessoryView)?.viewportHeightInPanel = nil
+        installedAccessory?.viewportHeightInPanel = nil
         panel.accessoryView?.needsLayout = true
         panel.accessoryView?.layoutSubtreeIfNeeded()
     }
@@ -486,7 +531,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         let generation = layoutGeneration
         resizeAnimation?.stop()
         resizeAnimation = nil
-        if let accessory = panel.accessoryView as? ArchiveSaveAccessoryView {
+        if let accessory = installedAccessory {
             accessory.viewportHeight = accessory.frame.height
         }
         let wasVisible = !passwordFields.view.isHidden
@@ -504,7 +549,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         passwordFields.view.isHidden = !enablesFields
         encryptionNote.isHidden = encryptionCheckbox.isEnabled
         refreshPasswordNotice()
-        guard let accessory = panel.accessoryView as? ArchiveSaveAccessoryView else {
+        guard let accessory = installedAccessory else {
             passwordFields.view.alphaValue = enablesFields ? 1 : 0
             return
         }
@@ -615,13 +660,8 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         methodPopup.selectItem(at: controller.selectedMethodIndex)
         let hidesMethod = controller.methods.isEmpty
         let hidesSevenZipOptions = !controller.showsSevenZipOptions
-        // 非表示の行のコントロールは grid から外れるため、常に表示する format 欄から行を取得する。
-        if let rows = formatPopup.superview as? NSGridView {
-            rows.row(at: 1).isHidden = hidesMethod
-            rows.row(at: 3).isHidden = hidesSevenZipOptions
-            rows.row(at: 4).isHidden = hidesSevenZipOptions
-            rows.needsLayout = true
-        }
+        // パネルから外している間も、次に付けるときの行を合わせておく。
+        accessory?.setOptionRowsHidden(method: hidesMethod, sevenZipOptions: hidesSevenZipOptions)
         methodPopup.isHidden = hidesMethod
         compatibilityNote.isHidden = !controller.showsZipCompatibilityNote
         levelPopup.addItems(withTitles: controller.levels.map { $0.title(bundle: bundle, startsAtZero: controller.startsAtZero, zstd: controller.usesZstd) })
@@ -633,7 +673,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         sevenZipSolidCheckbox.isHidden = hidesSevenZipOptions
         sevenZipFilterPopup.isHidden = hidesSevenZipOptions
         sevenZipSolidNote.isHidden = !controller.showsSevenZipOptions || !controller.sevenZipSolid
-        (panel.accessoryView as? ArchiveSaveAccessoryView)?.settleContentLayout()
+        installedAccessory?.settleContentLayout()
     }
 
     @objc func changeSevenZipSolid(_ sender: NSButton) {
@@ -697,7 +737,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         let previousExtension = controller.filenameExtension
         let changesFormat = sender.indexOfSelectedItem != controller.selectedIndex
         // 名前を明示した後は、末尾一つだけを置換する標準パネルに任せると .tar が残る。
-        // 表示後の nameFieldStringValue は変更できないため、同じパネルを再構成する。
+        // 表示後の nameFieldStringValue は変更できないため、いったん閉じて新しいパネルで開き直す。
         // 確定URLの後処理は行わず、画面と標準の上書き確認も正しい名前に揃える。
         let enteredName = changesFormat && panel.isVisible && (!panel.isExtensionHidden || splitControls?.isSplitting == true) && completionHandler != nil
             ? panel.nameFieldStringValue : nil
@@ -711,10 +751,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
             let isSplitting = splitControls?.isSplitting == true
             let renamed = controller.filenameByChangingFormat(
                 isSplitting ? Self.strippingFirstVolumeSuffix(enteredName) : enteredName, previousExtension: previousExtension)
-            pendingFilenameChange = FilenameChange(
-                name: isSplitting ? Self.appendingFirstVolumeSuffix(renamed) : renamed,
-                directory: panel.directoryURL, tags: panel.tagNames, frame: panel.frame,
-                accessoryHeight: (panel.accessoryView as? ArchiveSaveAccessoryView)?.contentSize.height ?? 0)
+            prepareFilenameChange(isSplitting ? Self.appendingFirstVolumeSuffix(renamed) : renamed)
             resizeAnimation?.stop()
             resizeAnimation = nil
             layoutGeneration += 1
@@ -732,7 +769,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         if !panel.isVisible, splitControls?.isSplitting != true {
             let entered = panel.nameFieldStringValue
             if entered == configuredFilename, panel.isExtensionHidden {
-                configuredFilename = suggestedStem + "." + controller.filenameExtension.split(separator: ".").last!
+                configuredFilename = suggestedFilename
             } else {
                 configuredFilename = controller.filenameByChangingFormat(entered, previousExtension: previousExtension)
                 suggestedStem = controller.filenameStem(configuredFilename)
@@ -762,7 +799,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         let completed: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self, self.completionHandler != nil else { return }
             if response == .cancel, self.pendingFilenameChange != nil {
-                // 終了コールバックを抜け、configuration phase に戻ってから設定する。
+                // 終了コールバックを抜けてから、新しいパネルで開き直す。
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.completionHandler != nil, let change = self.pendingFilenameChange else { return }
                     self.applyPendingFilenameChange(change)
@@ -778,15 +815,47 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         else { panel.begin(completionHandler: completed) }
     }
 
-    /// 閉じたパネルへ新しい名前と形式を設定し直し、同じ位置と高さで再表示する。
+    /// パネルを閉じる前に、開き直すパネルへ移す設定を読む。
+    ///
+    /// タグの入力欄に残っている編集は、パネルが閉じるときに初めて確定して `tagNames` に届くので、開き直すまで見続ける。
+    /// 続く片付けも空の値を届ける。すべて消した編集とは値だけでは見分けられず、届く回数にも頼らないので、空の値は受け取らずに元のタグを残す。
+    private func prepareFilenameChange(_ name: String) {
+        pendingFilenameChange = FilenameChange(name: name, closing: panel)
+        closingTagsObservation = panel.observe(\.tagNames, options: [.new]) { [weak self] _, change in
+            // この通知は文書化されておらず、macOS 27.3 でだけ確かめた。別のスレッドで届いたら受け取らず、閉じる前に読んだタグを使う。
+            guard Thread.isMainThread, let tags = change.newValue ?? nil, !tags.isEmpty else { return }
+            MainActor.assumeIsolated { self?.pendingFilenameChange?.tags = tags }
+        }
+    }
+
+    /// 閉じたパネルを新しいパネルに替える。アクセサリと `FilenameChange` の設定は呼び出し側が移す。
+    ///
+    /// 名前や場所は表示前にしか設定できない。中身を描く別プロセスが片付けを終えるまで、閉じたパネルは設定できる段階に戻らず、
+    /// それを知る公開 API もない。先に設定すると値が捨てられることがあり、名前やタグが失われる場合と、「保存」を押しても応答が
+    /// 返らない場合とを測定で確かめた。
+    private func replacePanel() {
+        let closed = panel
+        closed.delegate = nil
+        NotificationCenter.default.removeObserver(self, name: nil, object: closed)
+        panel = NSSavePanel()
+        panel.animationBehavior = .none
+        connectPanel()
+    }
+
+    /// 閉じたパネルの代わりに、新しい名前と形式のパネルを同じ位置と高さで開く。
     private func applyPendingFilenameChange(_ change: FilenameChange) {
-        let accessory = panel.accessoryView as? ArchiveSaveAccessoryView
+        let accessory = installedAccessory
         panel.accessoryView = nil
+        replacePanel()
+        panel.prompt = change.prompt
+        panel.showsHiddenFiles = change.showsHiddenFiles
         panel.directoryURL = change.directory
-        panel.tagNames = change.tags
+        // 閉じたパネルのタグは、新しいパネルを作っている間に届くこともある。
+        panel.tagNames = (pendingFilenameChange ?? change).tags
+        closingTagsObservation = nil
         suggestedStem = controller.filenameStem(change.name)
-        if splitControls?.isSplitting == true { refreshSplitContentType() }
-        else { panel.currentContentType = controller.explicitFilenameContentType }
+        refreshSplitContentType()
+        if splitControls?.isSplitting != true { panel.currentContentType = controller.explicitFilenameContentType }
         panel.nameFieldStringValue = change.name
         panel.isExtensionHidden = false
         configuredFilename = change.name
@@ -814,6 +883,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         let completed = completionHandler
         completionHandler = nil
         pendingFilenameChange = nil
+        closingTagsObservation = nil
         parentWindow = nil
         formatPopup.isEnabled = true
         panel.animationBehavior = initialAnimationBehavior
@@ -832,7 +902,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         defer {
             resizeAnimation?.stop()
             resizeAnimation = nil
-            (panel.accessoryView as? ArchiveSaveAccessoryView)?.viewportHeightInPanel = nil
+            installedAccessory?.viewportHeightInPanel = nil
         }
         let response: NSApplication.ModalResponse = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in

@@ -5,7 +5,7 @@ import Synchronization
 import XCTest
 @testable import KaitoFinder
 
-/// ArchiveDocument・ArchiveWindowController の即時表示と名前索引の準備を確かめる 12 テスト。
+/// ArchiveDocument・ArchiveWindowController の即時表示と名前索引の準備を確かめる 14 テスト。
 /// DeferredSaveFixture・ScenarioGate を使い、表示行・読み込み表示・世代と占有表の整合を観測する。
 nonisolated final class ImmediateOpeningTests: XCTestCase {
     @MainActor private func controller(_ document: ArchiveDocument) throws -> ArchiveWindowController {
@@ -35,17 +35,21 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         try await scenarioWait { gate.isEntered }
         let controller = try controller(document), root = try XCTUnwrap(controller.displayedNode("a.txt").parent)
         XCTAssertEqual(controller.outlineView.numberOfRows, 3)
-        XCTAssertNil(root.editOccupancy)
+        // 占有を作れる一覧でも、準備が終わるまでは使わない。
+        let expected = try XCTUnwrap(EntryNode.renameOccupancy(from: root.archiveEntries, format: .zip))
         XCTAssertNil(controller.renameOccupancy)
         XCTAssertFalse(controller.renameIndexIsReady)
         try validateRename(in: controller, indexed: false)
-        try await Task.sleep(for: .milliseconds(650))
+        try await assertStays({ !controller.isListLoadingVisible }, for: ArchiveProgressTiming.revealDelay + .milliseconds(150))
         XCTAssertFalse(controller.isListLoadingVisible)
         gate.release()
         try await scenarioWait { controller.renameIndexIsReady }
-        XCTAssertNotNil(controller.renameOccupancy)
+        let prepared = try XCTUnwrap(controller.renameOccupancy)
         XCTAssertLessThan(try XCTUnwrap(controller.treeDisplayedAt), try XCTUnwrap(controller.renameIndexReadyAt))
-        XCTAssertNil(root.editOccupancy)
+        for path in ["a.txt", "b.txt", "folder", "missing"] {
+            XCTAssertEqual(prepared.selectionCount(at: path), expected.selectionCount(at: path), path)
+            XCTAssertEqual(prepared.isFolder(path), expected.isFolder(path), path)
+        }
         XCTAssertTrue(try controller.displayedNode("a.txt").parent === root)
         try validateRename(in: controller, indexed: true)
         let observed = events.withLock { $0 }
@@ -238,7 +242,7 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
             try await scenarioWait { gate.isEntered }
             let responder = controller.window?.firstResponder
             XCTAssertFalse(controller.isListLoadingVisible)
-            try await Task.sleep(for: .milliseconds(100))
+            try await assertStays({ !controller.isListLoadingVisible }, for: ArchiveProgressTiming.revealDelay / 5)
             XCTAssertFalse(controller.isListLoadingVisible)
             try await scenarioWait { controller.isListLoadingVisible }
             XCTAssertEqual(controller.statusBar.stringValue, String(localized: "項目を読み込んでいます…"))
@@ -259,7 +263,8 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         let fixture = try DeferredSaveFixture(behavior: .immediate), document = fixture.document
         defer { document.close() }
         document.makeWindowControllers()
-        let controller = try controller(document), deadline = ContinuousClock.now + .milliseconds(750)
+        let controller = try controller(document)
+        let deadline = ContinuousClock.now + ArchiveProgressTiming.revealDelay + .milliseconds(250)
         while ContinuousClock.now < deadline {
             XCTAssertFalse(controller.isListLoadingVisible)
             try await Task.sleep(for: .milliseconds(5))
@@ -280,7 +285,7 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
             if closesDocument { document.close() } else { controller.close() }
             XCTAssertFalse(controller.isListLoadingVisible)
             gate.release()
-            try await Task.sleep(for: .milliseconds(600))
+            try await assertStays({ !controller.isListLoadingVisible }, for: ArchiveProgressTiming.revealDelay + .milliseconds(100))
             XCTAssertFalse(controller.isListLoadingVisible)
             XCTAssertEqual(controller.outlineView.numberOfRows, 0)
             XCTAssertFalse(controller.renameIndexIsReady)
@@ -359,7 +364,37 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
         XCTAssertFalse(controller.isListLoadingVisible)
     }
 
-    // EntryNode の占有計算（renameOccupancy・editOccupancy・buildRenameOccupancy）と比べる独立の参照実装。
+    @MainActor func testListLoadingIndicatorRevealsAfterTheSharedDelayByDefault() async throws {
+        let indicator = ArchiveListLoadingIndicator(bundle: .main), started = ContinuousClock.now
+        XCTAssertEqual(indicator.revealDelay, ArchiveProgressTiming.revealDelay)
+        let token = indicator.begin()
+        XCTAssertFalse(indicator.isVisible)
+        try await waitUntil { indicator.isVisible }
+        XCTAssertGreaterThanOrEqual(started.duration(to: .now), ArchiveProgressTiming.revealDelay)
+        XCTAssertFalse(indicator.view.isHidden)
+        indicator.finish(token)
+        XCTAssertFalse(indicator.isVisible)
+        XCTAssertTrue(indicator.view.isHidden)
+    }
+
+    @MainActor func testListLoadingIndicatorFollowsItsOwnRevealDelay() async throws {
+        let indicator = ArchiveListLoadingIndicator(bundle: .main)
+        indicator.revealDelay = .seconds(60)
+        indicator.begin()
+        try await assertStays({ !indicator.isVisible }, for: ArchiveProgressTiming.revealDelay + .milliseconds(100))
+        indicator.revealDelay = .milliseconds(50)
+        let replaced = indicator.begin(), current = indicator.begin()
+        try await waitUntil { indicator.isVisible }
+        indicator.finish(replaced)
+        XCTAssertTrue(indicator.isVisible)
+        indicator.finish(current)
+        XCTAssertFalse(indicator.isVisible)
+        indicator.begin()
+        indicator.cancel()
+        try await assertStays({ !indicator.isVisible }, for: indicator.revealDelay + .milliseconds(100))
+    }
+
+    // EntryNode の占有計算（renameOccupancy・buildRenameOccupancy）と比べる独立の参照実装。
     // 全項目の名前が正規化済みで pathComponents が key と一致するときだけ占有を積み、1 件でも外れれば nil（fallback）を返す。
     private func legacyOccupancy(_ entries: [ArchiveEntry], format: GyoshukuKit.ArchiveFormat) -> ArchivePathOccupancy.Overlay? {
         var occupancy: ArchivePathOccupancy? = .init()
@@ -389,7 +424,6 @@ nonisolated final class ImmediateOpeningTests: XCTestCase {
             for entries in archives {
                 let old = legacyOccupancy(entries, format: format)
                 let results = [EntryNode.renameOccupancy(from: entries, format: format),
-                    EntryNode.tree(from: entries, format: format, indexingEdits: true).editOccupancy,
                     await EntryNode.buildRenameOccupancy(from: entries, format: format)]
                 for result in results {
                     XCTAssertEqual(old == nil, result == nil, "\(format): \(entries.map(\.name))")

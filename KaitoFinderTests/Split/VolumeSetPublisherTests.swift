@@ -48,7 +48,7 @@ nonisolated final class VolumeSetPublisherTests: XCTestCase {
                 try publication.publish(progress: Progress(), validation: { _ in })
             }
             let removes = policy == .remove || trashFails
-            let expected: [ArchiveStageDiagnostics.Stage] = [.splitMetadataDigest, .splitCopy,
+            let expected: [ArchiveStageDiagnostics.Stage] = [.splitMetadataDigest, .splitCopy, .splitCoordinationWait, .splitRetirePlace,
                 .splitStagedProof, .splitStagedReader, .splitStagedRecheck,
                 .splitPlacedProof, .splitPlacedReader, .splitPlacedRecheck] + (removes ? [.splitDisposeProof] : [])
             XCTAssertEqual(stages.withLock { $0 }, Dictionary(uniqueKeysWithValues: expected.map { ($0, 1) }))

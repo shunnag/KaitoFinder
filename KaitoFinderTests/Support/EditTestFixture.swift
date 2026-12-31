@@ -1,10 +1,11 @@
 import Foundation
 
-/// 編集テストの書庫と作業ディレクトリを保持する。
+/// 編集テストの書庫。既定の内容だけを持ち、作業ディレクトリと Python での作成は `ScenarioFixture` に任せる。
 nonisolated final class EditTestFixture {
-    let directory: ArchiveTestDirectory
-    var root: URL { directory.url }
-    let archive: URL
+    private let fixture: ScenarioFixture
+    var directory: ArchiveTestDirectory { fixture.directory }
+    var root: URL { fixture.root }
+    var archive: URL { fixture.archive }
 
     init(filename: String = "archive.zip", script: String = #"""
     with zipfile.ZipFile(p, 'w', compression=zipfile.ZIP_DEFLATED) as z:
@@ -14,9 +15,7 @@ nonisolated final class EditTestFixture {
                            ('virtual/deeper/b.txt', b'virtual b'), ('folderish/keep.txt', b'outside')]:
             z.writestr(name, data)
     """#) throws {
-        directory = try ArchiveTestDirectory()
-        archive = directory.url.appendingPathComponent(filename)
-        try directory.run(ExternalTool.python3, ["-c", "import sys, zipfile, tarfile, io, struct, zlib\np=sys.argv[1]\n" + script, archive.path])
+        fixture = try ScenarioFixture(filename: filename, script: script)
     }
 
     struct Record {

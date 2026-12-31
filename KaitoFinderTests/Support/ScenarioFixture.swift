@@ -12,10 +12,15 @@ nonisolated final class ScenarioFixture {
 
     /// `script` は `p`（書庫の path）を受け取って `archive.<suffix>` を書く Python。`arguments` は
     /// `sys.argv[2:]` として script へ渡す。
-    init(script: String = "with zipfile.ZipFile(p, 'w') as z: z.writestr('original.txt', b'original')",
-         suffix: String = "zip", arguments: [String] = []) throws {
+    convenience init(script: String = "with zipfile.ZipFile(p, 'w') as z: z.writestr('original.txt', b'original')",
+                     suffix: String = "zip", arguments: [String] = []) throws {
+        try self.init(filename: "archive." + suffix, script: script, arguments: arguments)
+    }
+
+    /// 書庫の名前を `filename` にして、同じ前置きの `script` で書く。
+    init(filename: String, script: String, arguments: [String] = []) throws {
         directory = try ArchiveTestDirectory()
-        archive = directory.url.appendingPathComponent("archive." + suffix)
+        archive = directory.url.appendingPathComponent(filename)
         try Self.python(directory, archive: archive, script: script, arguments: arguments)
     }
 
@@ -56,7 +61,7 @@ nonisolated final class ScenarioFixture {
 
     private static func python(_ directory: ArchiveTestDirectory, archive: URL, script: String, arguments: [String]) throws {
         try directory.run(ExternalTool.python3, ["-c",
-            "import sys, zipfile, tarfile, io, stat, struct, os\np = sys.argv[1]\n" + script, archive.path] + arguments)
+            "import sys, zipfile, tarfile, io, stat, struct, os, zlib\np = sys.argv[1]\n" + script, archive.path] + arguments)
     }
 
     /// fixture の中の `name` へ、`init` と同じ前置きの `script` で書く。同じ名前なら既存の file を置き換える。
@@ -146,7 +151,7 @@ extension XCTestCase {
                                            retaining owner: Any?) {
         addTeardownBlock { @MainActor in
             // close() は操作を取り消すだけなので、その時点の Task を先に取り出して終わりまで待つ。
-            let extraction = controller?.extractionTask, unlock = controller?.unlockTask
+            let extraction = controller?.operationTask, unlock = controller?.unlockTask
             document.close()
             await extraction?.value
             await unlock?.value

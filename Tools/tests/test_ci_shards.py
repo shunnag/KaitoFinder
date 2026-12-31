@@ -139,6 +139,26 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(record['siblings'], SIBLINGS)
         self.assertIn('| xcode-27 | 1/2 |', (self.root / 'summary.md').read_text())
 
+    def test_shard_times_are_shown_and_only_imbalance_warns(self):
+        seconds = {('xcode-27', 1): 300, ('xcode-27', 2): 450, ('macos-26', 1): 100, ('macos-26', 2): 100, ('macos-26', 3): 151}
+        for key, value in seconds.items():
+            self.report_data[key]['durations'] = {'ExampleTests': value - 0.5, 'ZZProcessHealthTests': 0.5}
+        _, output = self.verify()
+        self.assertEqual(output, f"record-name=ci-tested-{TREE}-{SIBLINGS['KaitoKit']}-{SIBLINGS['GyoshukuKit']}\n")
+        summary = (self.root / 'summary.md').read_text()
+        self.assertRegex(summary, r'\| xcode-27 \| 2/2 \| \d+ \| \d+ \| 450 秒 \|')
+        self.assertRegex(summary, r'\| macos-26 \| 3/3 \| \d+ \| \d+ \| 151 秒 \|')
+        self.assertEqual(re.findall(r'注意: (\S+) の shard', summary), ['macos-26'])
+        self.assertIn('最長 151 秒、最短 100 秒', summary)
+
+    def test_reports_without_times_are_accepted(self):
+        self.report_data['xcode-27', 1]['durations'] = {'ExampleTests': 900.0}
+        self.verify()
+        summary = (self.root / 'summary.md').read_text()
+        self.assertRegex(summary, r'\| xcode-27 \| 1/2 \| \d+ \| \d+ \| 900 秒 \|')
+        self.assertRegex(summary, r'\| xcode-27 \| 2/2 \| \d+ \| \d+ \| — \|')
+        self.assertNotIn('注意', summary)
+
     def test_missing_id_fails(self):
         self.report_data['xcode-27', 1]['executed'].pop(0)
         with self.assertRaises(ValueError):
@@ -263,6 +283,21 @@ class CoverageTests(unittest.TestCase):
                 log.write_text(text)
                 with self.subTest(text=text), self.assertRaises(ValueError):
                     shards.report('xcode-27', 1, 2, 'full', log, target, siblings_checkout=True)
+
+    def test_report_sums_time_per_class_once(self):
+        log, target = self.root / 'test.log', self.root / 'report.json'
+        log.write_text(
+            "Test Case '-[KaitoFinderTests.ExampleTests testExample]' passed (0.250 seconds).\n"
+            "Test Case '-[KaitoFinderTests.ExampleTests testSkipped]' skipped (0.125 seconds).\n"
+            "Test Case '-[KaitoFinderTests.2026-10-14 13:42:21.708690+0000 KaitoFinder[5994:22046] [default] message\n"
+            "OtherTests testInterrupted]' passed (12.500 seconds).\n"
+            'Executed 3 tests, with 1 test skipped and 0 failures\n'
+        )
+        with patch.object(shards, 'identity', return_value={'sha': SHA, 'tree': TREE}), \
+                patch.object(shards, 'sibling_checkouts', return_value=SIBLINGS):
+            result = shards.report('xcode-27', 1, 2, 'full', log, target, siblings_checkout=True)
+        self.assertEqual(result['durations'], {'ExampleTests': 0.375, 'OtherTests': 12.5})
+        self.assertEqual(json.loads(target.read_text()), result)
 
     def test_report_keeps_summary_embedded_in_unified_log(self):
         log, target = self.root / 'test.log', self.root / 'report.json'

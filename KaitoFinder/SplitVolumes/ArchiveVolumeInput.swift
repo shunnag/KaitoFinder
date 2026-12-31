@@ -24,12 +24,17 @@ nonisolated struct ArchiveVolumeInput: Sendable {
         self.layout = layout; self.expected = expected; self.oldVolumes = oldVolumes; self.usesHashes = usesHashes
     }
 
+    /// rewriter が URL から組み立てたセットが入力と同じことを確かめる。組み立てたセットが無くてよいのは、一巻だけの入力のとき。
+    static func verifyAssembledSet(_ set: ArchiveVolumeSet?, matches expected: ArchiveSetIdentity) throws {
+        if let set {
+            guard ArchiveSetIdentity(volumeSet: set) == expected else { throw VolumePublishError.setChanged }
+        } else if expected.volumes.count != 1 { throw VolumePublishError.setChanged }
+    }
+
     func verify(_ set: ArchiveVolumeSet?, requiresAssembledSet: Bool = true,
                 checkCancellation: () throws -> Void = {}, hashes: Bool = true) throws {
         try checkCancellation()
-        if let set {
-            guard ArchiveSetIdentity(volumeSet: set) == expected else { throw VolumePublishError.setChanged }
-        } else if requiresAssembledSet, expected.volumes.count != 1 { throw VolumePublishError.setChanged }
+        if set != nil || requiresAssembledSet { try Self.verifyAssembledSet(set, matches: expected) }
         guard try ArchiveSetIdentity.capture(layout: layout) == expected else { throw VolumePublishError.setChanged }
         let parent = try VolumePublishDirectory(layout.gateURL.deletingLastPathComponent())
         for volume in oldVolumes {
@@ -49,6 +54,8 @@ nonisolated struct ArchiveVolumeInput: Sendable {
         let work = try VolumePublishDirectory(VolumePublishFS.canonicalParent(of: workURL))
         let output = try work.openFile(workURL.lastPathComponent, flags: O_WRONLY | O_CREAT | O_EXCL)
         defer { close(output) }
+        let buffer = VolumePublishFS.allocateChunkBuffer()
+        defer { buffer.deallocate() }
         var offset: UInt64 = 0
         for volume in oldVolumes {
             try checkCancellation()
@@ -59,18 +66,15 @@ nonisolated struct ArchiveVolumeInput: Sendable {
             guard fstat(fd, &before) == 0, let path = try parent.info(volume.name),
                   VolumePublishFS.sameFile(before, path) else { throw VolumePublishError.setChanged }
             // hash と比べない入力でも、fd・path・stamp の前後の照合は必ず残す。
-            var copied: UInt64 = 0
             var hash: SHA256? = usesHashes ? SHA256() : nil
             #if DEBUG
             if usesHashes { ArchiveTestCounters.splitInputHashes.get()?.increment() }
             #endif
-            while copied < volume.size {
-                try checkCancellation()
-                let data = try VolumePublishFS.read(fd, length: Int(min(VolumePublishFS.hashChunkSize, volume.size - copied)), offset: copied)
-                hash?.update(data: data)
-                try VolumePublishFS.write(output, data: data, offset: offset + copied)
-                copied += UInt64(data.count)
-                didRead(data.count)
+            try VolumePublishFS.forEachChunk(fd, offset: 0, length: volume.size, buffer: buffer,
+                                             checkCancellation: checkCancellation) { chunk, position in
+                hash?.update(bufferPointer: chunk)
+                try VolumePublishFS.write(output, bytes: chunk, offset: offset + position)
+                didRead(chunk.count)
             }
             try checkCancellation()
             let digest = hash.map { VolumePublishFS.hex($0.finalize()) }
@@ -79,7 +83,7 @@ nonisolated struct ArchiveVolumeInput: Sendable {
                   let pathAfter = try parent.info(volume.name),
                   VolumeFileStamp(after) == VolumeFileStamp(pathAfter),
                   try volume.matches(in: parent, useHash: false) else { throw VolumePublishError.setChanged }
-            offset += copied
+            offset += volume.size
         }
         try verify(nil, requiresAssembledSet: false, checkCancellation: checkCancellation, hashes: false)
         try VolumePublishFS.sync(output)

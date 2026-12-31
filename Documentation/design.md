@@ -127,20 +127,20 @@ cooViewer 側の framework 経路は、その script のコメントどおり「
 
 | directory | 規則 |
 |---|---|
-| `App/` | アプリ委譲と Sparkle。メニューの組み立てとサービスの入口 |
+| `App/` | アプリ委譲と Sparkle。メニューバーの組み立て（`MainMenuBuilder`）とサービスの入口、起動のしかたの判定（`AppEnvironment`） |
 | `Documents/` | `NSDocument` としての文書。開く前処理、undo manager、文書の後始末、アプリの `NSError` domain |
 | `Model/` | 層をまたぐ小さな道具。error の文言、進捗の取消し検査、背景での解放、`ExtractionFailure` |
 | `Model/Session/` | 「何が開いていて、まだ同じ byte か」。reader を抱える actor、capabilities、同一性、巻の配置、パスワード |
 | `Model/Editing/` | 「何が変わり、表現できるか」。保存時モードの変更集合、予約の検証、名前の索引と規則、undo の複製、移動計画の一つの定義（`ArchiveMovePlanning`。即時 mode と保存前 mode が共有） |
 | `Model/Listing/` | 「利用者に何が見え、何が読めるか」。entry の木、名前の一致、読取可否、path の分割、形式名 |
-| `Model/Preferences/` | 設定の store と機器の値 |
+| `Model/Preferences/` | 設定の store と機器の値。読み取りと展開に使う資源の方針（`ArchiveExecutionPolicy`）、形式と方式ごとに選べるレベルと `WriterOptions` への対応の表（`CompressionCapability`） |
 | `Diagnostics/` | 計測と試験の観測点。区間の時間、予約の event、DEBUG の計数。本番の判断には使わない |
-| `Editing/` | 既存書庫の変更。追加・削除・改名・新規フォルダの計画、取り込みの衝突、公開境界、保存の再生、出力の照合と進捗。updater の四経路（圧縮 tar・tar・LHA・7z）は一つの骨格 `runUpdaterRoute` に形式ごとの open・commit・失敗の読み替えだけを渡す。進捗の ledger は必須で、擬似 progress の経路は無い |
+| `Editing/` | 既存書庫の変更。追加・削除・改名・新規フォルダの計画、取り込みの衝突、公開境界、保存の再生、出力の照合と進捗。updater の四経路（圧縮 tar・tar・LHA・7z）は一つの骨格 `runUpdaterRoute` に形式ごとの open・commit・失敗の読み替えだけを渡す。進捗の ledger は必須で、擬似 progress の経路は無い。一括追加の通知は `ArchiveAdditionBatch` を新規作成と共有する |
 | `Creation/` | 新しい書庫の作成 |
-| `Extraction/` | 取り出し。展開先の生成、file promise、一括展開、並列展開、一時領域、隔離属性 |
-| `SplitVolumes/` | 分割書庫の公開部品。staging と journal、臨界区間、回復、巻の計画と分割、分割保存の pipeline と失敗 |
+| `Extraction/` | 取り出し。展開の条件（`ExtractionRequest`）、展開先の生成、file promise と drag の行の順番（`ArchivePromiseSchedule`）、プレビュー用の実体化（`EntryMaterializer`）、一括展開、並列展開、一時領域、隔離属性 |
+| `SplitVolumes/` | 分割書庫の公開部品。staging と journal、臨界区間、回復、巻の計画と分割、公開の結果（`PublishedVolumeSet`）、分割保存の pipeline と失敗 |
 | `Persistence/` | Application Support に残す台帳と vault。未完了の作業、回復索引、staging の台帳、巻の metadata、パスワード。台帳の排他と JSON の読み書きは `LockedJSONFile` |
-| `UI/` | AppKit。ウインドウとシート、outline、toolbar、履歴、書式、プレビュー（Quick Look の panel 制御と polling は `ArchiveQuickLookCoordinator`）、ようこそ画面 |
+| `UI/` | AppKit。ウインドウとシート、outline、toolbar、履歴、書式、プレビュー（Quick Look の panel 制御と polling は `ArchiveQuickLookCoordinator`）、ようこそ画面。`ArchiveWindowController` は選択と表示の状態を持ち、操作の始め方と終わり方（`ArchiveWindowOperation`、§5）、一覧の絞り込みの要求と適用（`ArchiveListFilterCoordinator`）、部品の配置（`ArchiveWindowLayout`）は別の型に任せる |
 
 依存の向きは `UI/`・`Documents/` → `Editing/`・`Extraction/`・`Creation/`・`SplitVolumes/` → `Model/`・`Persistence/` を基本とし、
 `Model/` は AppKit と QuickLookUI を import しない。`Persistence/` は `SplitVolumes/` の fd ベースの
@@ -158,13 +158,17 @@ fd 系（`RecoverableWorkIndex`・`ArchiveVolumeMetadataStore`）は `VolumePubl
 `+Testing.swift` の extension に集める(例: `Editing/ArchiveImportTransaction+Testing.swift`)。
 試験だけが呼ぶ薄い wrapper（`ArchiveSession.remove` / `rename` / `entries()`、`ArchiveCapabilities.inspect(url:…)`）は、
 可視性を広げずに済むよう、その型の file の末尾に `#if DEBUG` の extension として置く。
-`ArchiveSession.willProbeEncryptedHeadersForTesting` は 7z の header 暗号化プローブに error を差し込む。プローブの失敗は
-開くときは open の失敗、公開後の再読込では公開前に決めた出力方針の維持として扱う。
+7z の header が暗号化されているかは、開いた reader の `sevenZipHeaderIsEncrypted()` から読む。編集用の header の形を持たない
+分割セットと連結した書庫だけは、パスワードなしで開き直して調べる。`ArchiveSession.willProbeEncryptedHeadersForTesting` は、
+この開き直しに error を差し込む。調べられなかったときは、開くときは open の失敗、公開後の再読込では公開前に決めた出力方針の維持として扱う。
 
 `KaitoFinderTests/` も同じ考えで分ける。機能ごとの `App`・`Extraction`・`Editing`・`Updaters`・`DeferredSave`・`Split`・
 `Password`・`UI` に test class を置き、file 名と class 名を一致させる。環境変数で有効にする計測と書き出しの harness は
 `Probes/`、複数の test が使う fixture・oracle・gate・待機・外部ツールの path(`ExternalTool`)・環境変数の一覧
-(`TestEnvironment`)は `Support/` に置く。Tools/verify_*.py はクラス名とテスト名で選ぶ。
+(`TestEnvironment`)は `Support/` に置く。一覧にない計測用の変数もあり、[UI の回帰テスト](ui-integration-testing.md#テストで確かめる範囲)に挙げる。
+待機は `Support/Waiting.swift` の `waitUntil`（起きることを待つ）・`assertStays`（起きないことを待ちの間ずっと確かめる）・
+`waitUntilStable`（値が動かなくなるまで待つ）を、固定時間の sleep や手書きのループの代わりに使う。
+Tools/verify_*.py はクラス名とテスト名で選ぶ。
 
 ## 3. KaitoKit への変更(追加のみ、3 点)
 
@@ -395,12 +399,26 @@ mtime を意図して戻す書き込みは検出しない。2026-09-26の反証�
 `munmap`・close の2秒後も inode・size・mtime（ns）が同じだった。`pwrite` と `F_PUNCHHOLE` では stamp が変わった。
 これは既存の `newMatches` / `oldProof` および APFS の旧巻の照合と同じ信頼の範囲である。
 stamp の利用可否は journal に保存せず、回復には使わない。
+
+全文 hash の証明（S4、S10、旧巻を削除する直前）は、保存先が hazard のない APFS で、載せている装置がすべて solid state だと
+名乗るときだけ、巻を並べて計算する（`hashesConcurrently`、`DispatchQueue.concurrentPerform`）。一つの保存で同じ巻を三度読み、
+一つずつでは SHA-256 の計算が一 core の速さで頭打ちになるためである。回転する disk では、並べた読み取りが順に読むより遅くなりうる。
+装置の種類は `VolumePublishFS.isSolidState` が IORegistry の親をすべてたどって調べ、disk image や USB の変換器のように
+媒体の種類を答えない装置と、調べられない volume では一つずつ計算する。HFS+・FAT/exFAT・ネットワーク・file provider と、
+回復時の証明も一つずつ計算する。この判断も journal には残さない。
+並べても、証明の内容と失敗の選び方は変えない。各 worker は一巻の hash の直後にその巻の証拠の stat を採り、結果は巻の番号順に反映する。
+複数の巻が合わなければ番号の一番小さい巻の失敗を返し、それより後の巻の計算は省く。次巻名の不在は、すべての巻の前後で確かめる。
+証拠の stat を後から採り直すと、hash の後の書き込みまで証明済みになるので採り直さない。逆に、旧巻を削除する直前の証明では、
+hash を終えた巻への書き込みをほかの巻の計算中に検出しない。これは一つずつ計算する場合も同じである。
+時間は縮むが CPU 時間は増える。測定は[リファクタリングの検証記録](verification/2026-12-30-refactoring.md#分割保存の証明)に置く。
+巻を塊ごとに読む処理（hash・分割・入力の連結）は、page 境界に揃えた 1 MiB のバッファ一つを使い回す `forEachChunk` を共有する。
+
 入力連結の SHA-256 は `usesHashes` のときだけ計算し、fd・path・stamp の前後の照合は常に行う。
 
 調整の presenter は必ず ArchiveDocument 自身。取得待ちは S5 の外にあり、時間切れは原本を変えず失敗する。
 公開中の presentedItemDidMove は無視し、終了時に fileURL を元の gate URL の綴りへ戻す。
 reader が `/private/var` を `/var` に正規化しても文書の URL は置き換えない。成功後は新 gate の mtime を採用する。
-M2 の committed（後片付けの警告を含む）は保存成功として予約・staging・undo を消す。rolledBack は失敗として
+公開が commit まで済んだ `PublishedVolumeSet`（`cleanupFailure`・`metadataWarning` による後片付けの警告を含む）は、保存成功として予約・staging・undo を消す。rolledBack は失敗として
 全巻の復元を証明して reader・identity を再接続し、予約・世代・dirty を保って Save と別名で保存を許可する。rollbackIncomplete / held / publishedReaderFailed /
 publishedVerificationPending も失敗として予約を保持し、再オープンまで編集を無効にする。残った staging には
 「Finderで表示」を提供する。ownerAlive は原本を変えず再試行の案内。
@@ -567,6 +585,37 @@ Open / Open With も同じ遅延実体化処理を使い、実名と拡張子を
 Cancel を使う。詳細と自動検証・手動確認の境界は
 `Documentation/verification/2026-09-10-quicklook-open.md` を参照。
 
+**reader の使い回し。** 一項目の実体化は `EntryMaterializer`（文書ごとに一つの actor）が行い、サイドバー、Quick Look、サムネイル、
+Open / Open With が共有する（追加の衝突の比較は、自分の actor を別に持つ）。矢印キーやサムネイルは同じ書庫の項目を
+続けて読むので、最後まで読めた reader を二つまで残し、次の読み取りで使う。最後に読み終えてから 15 秒で手放し、
+文書を閉じるときにも手放す。
+
+| 書庫・項目 | 残すか | 理由 |
+|---|---|---|
+| 7z | 残さない | reader が solid folder の途中の復号器を持ち続ける。並列の復号器は「worker の数 + 1」単位の予約を手放さず、256 MiB の block（辞書 64 MiB）では 10 worker で約 3.5 GiB になる。予算は物理メモリの半分なので、メモリの少ない Mac では次の reader が並列に復号できなくなる。残した reader の分け前に上限を設ける案は、大きな block の後ろの項目の最初のプレビューを遅くしたので採らない |
+| RAR の solid group の項目 | 残す | 続きの項目を、group の先頭から復号し直さずに読める |
+| RAR のほかの項目 | 残さない | 独立に復号するので速くならず、続く項目の先読みだけがメモリに残る |
+| ほかの形式 | 残す | 書庫を開き直す費用が要らなくなる。復号の予約を持ち続けるのは DMG の chunk だけ |
+| 保存前の変更がある文書 | 残さない | 読み出し用の投影と、退避物を消させない lease を要求ごとに取り直すため、reader だけが同じ版である保証がない |
+
+- 使えるのは、一覧の世代とパスワードの版が開いたときと同じ reader だけ。空いている reader がなければ、ほかの読み取りを待たずに新しく開く。
+  同じ solid group を最後に読んだ reader を優先する。StuffIt X の reader は途中まで読んだ group の状態をすべて持ち続けるので、
+  一つの reader には一つの group だけを読ませる。
+- 失敗した読み取りと取り消した読み取りの reader は、途中の状態が分からないので残さない。使い回した reader での失敗は、新しい reader で
+  一度だけ読み直す。reader には前の項目で使った出力量と鍵の導出の上限が積み重なっており、読める項目と失敗の理由を、
+  要求ごとに開くときと同じにするためである。
+- 編集や再読込の直後は、残した reader が古いファイルを次の読み取りか 15 秒の期限まで開いたままにすることがある。
+
+効果のある形式と順番、残す間のメモリは[リファクタリングの検証記録](verification/2026-12-30-refactoring.md#続けて開くプレビュー)に置く。
+
+**ウインドウの操作の状態。** 新規フォルダ・削除・名称変更・移動・追加・別名で保存・読み取り専用書庫の変換・パスワードの変更・取り出しは、
+ウインドウごとに一つの `ArchiveWindowOperation` で動かす。Task、`Progress`、取消しの監視、進捗シートをその中だけで持ち、
+一度に動かす操作は一つにする。
+どの操作も終わり方は同じで、進捗シートを閉じる → 失敗を知らせる → 後片付け → 監視・シート・Task を外す → 続きの処理、の順に進む。
+続きの処理（切り替えた書庫の表示など）を最後に置くのは、次の操作を始められる状態にしてから行うためで、取り消した操作では行わない。
+取消しの後に投げられた失敗は知らせないが、追加だけは知らせる。パスワードの入力中に退避させる進捗シートは取り出しのものだけ。
+衝突の確認のために閉じた進捗シートは、すべての回答が済んでから出し直す。
+
 > **UI.** AppKit is the primary framework, mirroring what Finder itself does — it
 > links both AppKit and SwiftUI, and neither column view nor rubber-band
 > selection exists in SwiftUI at any availability level. SwiftUI is used through
@@ -599,6 +648,19 @@ Cancel を使う。詳細と自動検証・手動確認の境界は
 > to the archive. The existing progress sheet and Cancel apply at 32 MiB or unknown
 > size. The M1c verification record distinguishes automated logic checks from
 > remaining manual integration checks.
+>
+> `EntryMaterializer` keeps up to two readers for 15 seconds so that consecutive
+> previews of one archive do not reopen it. 7z readers are never kept, because a
+> parked parallel decoder holds its whole reservation; RAR readers are kept only for
+> entries of a solid group; documents with pending changes reopen on every request. A
+> reader is reused only for the same listing generation and password revision, is not
+> kept after a failed or cancelled read, and a failure on a reused reader is retried
+> once on a fresh one.
+>
+> A window runs one operation at a time through `ArchiveWindowOperation`, which owns
+> the task, progress, cancellation watcher and sheet. Every operation ends the same
+> way: close the sheet, report a failure, clean up, release the state, then run the
+> follow-up unless the operation was cancelled.
 
 ### 5.1 書庫内の編集(削除・改名)の UI
 
@@ -977,8 +1039,27 @@ copy & paste の設計は確定した。
   書き込み完了後に解放する。**受け取られなかった場合の解放経路**も用意する
   (drag session 終了 + 猶予で掃く)。さもないと fd ごと漏れる。
 - `operationQueue(for:)` を必ず実装する。既定は **main queue** なので、
-  実装しないと main thread で展開される。既定 `maxConcurrentOperationCount = 1`。
-  上げるなら `solidGroup >= 0` が同じ entry は同じ worker に固める。
+  実装しないと main thread で展開される。書き出しは promise の queue では行わず、一回の drag で共有する
+  `ArchivePromiseExtractionQueue` に渡す。
+
+一回の drag の行は並列に書き出す。どの行を、どの順番で、どの worker に、いくつの thread で始めるかは値型の `ArchivePromiseSchedule` が決め、
+`ArchivePromiseExtractionQueue` は行の分類と書き出しだけを行う。
+worker は reader を一つずつ持ち、版が同じ間は次の行へ引き継ぐ。保存前の変更がある文書では、行ごとに開く。
+
+- 同時に使う thread の合計は、電力の設定を反映した自動の圧縮並列数（`ArchiveExecutionPolicy.promiseThreads`）を超えない。展開の辞書上限を
+  1 GiB より大きくしたときは、物理メモリをその上限で割った数までにする。圧縮の並列数の設定には従わない。
+- 同じ solid group の行は書庫順に一つずつ流し、同じ worker に戻す。遅れて届いた行も同じ。新しい group は、受け持つ group の一番少ない worker に渡す。
+- 並列に書けるフォルダ（64 ファイル・8 MiB 以上など、drag でない展開と同じ条件）は、書庫の順番によらず小さい行より先に始める。行の thread の数は
+  始めた後には増やせず、小さい行を先に始めると、大きいフォルダが残りのわずかな thread で最後まで書くことになるためである。
+  thread は、一緒に書ける小さい行に一つずつ（多くても半分まで）残し、並んだフォルダで等分する。
+  書き出し中の小さい行が終われば分け前に届くフォルダがある間は、小さい行に次の thread を渡さない。
+- 待っている小さい行は、同じ条件を待つものどうしで一つの列にまとめ、列の先頭だけを調べる。行が一つ終わるたびに待っている行を
+  すべて調べると、数千行の drag が遅くなる。
+- AppKit は行ごとに別々に要求するので、10 ms 分をまとめてから順番を決める。書き出しは thread を長く塞ぐため、
+  Swift concurrency の共有の thread ではなく GCD の thread で行う。
+
+そのため行の完了の順番は書庫順にならない。所要時間と CPU 時間は[リファクタリングの検証記録](verification/2026-12-30-refactoring.md#多数の項目の-drag)に置く。
+フォルダの選択を解決する索引は `ArchiveSession` が一覧の世代ごとに一度だけ作り、行ごとには作らない。
 
 ### 6.3 copy out — 明示的な展開
 
@@ -1324,7 +1405,8 @@ ZIP だけが在位更新(`ArchiveUpdater`:生き残る record を byte のま�
 
 - `actor ArchiveSession` が閲覧用の primary reader を一つ持つ。
 - 並列展開は `reopen()` した reader を worker ごとに配る(§3(i) の `sending`)。
-- `solidGroup >= 0` が同じ entry は**同じ worker へ書庫順で**渡す。`-1` は自由。
+- `solidGroup >= 0` が同じ entry は**同じ worker へ書庫順で**渡す。`-1` は自由。drag の行の割り当ては §6.2。
+- プレビュー用の `EntryMaterializer` は、一つの reader を一つの読み取りだけに持たせる。残す条件は §5。
 - `EntryStream` は非 Sendable。isolation 境界を跨がせない。read loop は
   一つの domain に閉じる。
 - UI へ渡すのは Sendable な snapshot だけ(`ArchiveEntry` は既に Sendable)。
@@ -1359,8 +1441,21 @@ ZIP だけが在位更新(`ArchiveUpdater`:生き残る record を byte のま�
   印のないフォルダに入れた印付きのダウンロードや、子フォルダだけに印のある項目でも
   迂回路にならない)。
 - **格納されていないパーミッション**: 通常の展開ではファイル 0666 / フォルダ 0777 に起動時の umask を適用する。
-  ファイルは 0600 で作成し、同じ descriptor へ quarantine を適用して本文の CRC 検証が完了してから mode を広げる。
-  合成フォルダは子の作成中は 0700 とし、完了時に既定 mode を適用する。読み取り専用の一時コピーは 0400 を保つ。
+  合成フォルダは子の作成中は 0700 とし、完了時に既定 mode を適用する。
+- **ファイルを書く順番**（`ExtractionDestination.createExclusiveFile`）: 一つの descriptor で次の順に行い、途中で失敗・取消しがあれば
+  出力を消す。
+  1. `O_CREAT | O_EXCL | O_NOFOLLOW` で 0600 のファイルを作る。既存の項目は上書きしない。
+  2. quarantine を付ける。本文を書く前なので、印のない内容が見える間がない。
+  3. 空き容量の予約を確かめながら本文を書き、CRC などの検証を終える。
+  4. プレビューと外部オープンの一時コピーなら、一時コピーの印（xattr）を付ける。
+  5. 日時と mode を付ける。mode が広がるのは検証の後になる。
+  6. 一時コピーなら 0400 にする。
+  7. 保存前の退避物から読んだときは退避物が変わっていないことを確かめ、取消しを調べてから、dev と inode を記録する。
+
+  印を mode より先に付けるのは、所有者の書き込みを含まない mode（0444 など）にした後は xattr を書けないためである。
+- **フォルダを仕上げる順番**（`ExtractionService`）: 日時と mode は、中身をすべて書いた後に一番深いフォルダから付ける。格納された mode
+  （0644 など）が検索を許さないと、その下のフォルダへ届かなくなるためである。書庫に entry のないフォルダも深さの順に混ぜ、
+  それより浅いフォルダより先に仕上げる。取消しの後でも、書いたフォルダはすべて仕上げる。
 - **表示名の制限**: 表示名の双方向制御文字・不可視文字は加工しない。
 - 展開結果の宣言サイズを信用しない。Archive Utility は 4 GiB 以上を
   ZIP64 無しで mod 2^32 で書く(実測:5 GiB が 1 GiB)。
@@ -1513,6 +1608,18 @@ stash による「修正前に失敗」の再確認を行い、記録を `verifi
 `task_threads` を一度だけ取得して 48 を超えたら失敗させる。取得した Mach ポートの送信権と配列も解放する。
 詳細は [Wave C 検証報告](verification/2026-09-15-password.md#追補テストプロセスのウインドウアニメーション)。
 
+**テストの設定は利用者のものと分ける。** `TestProcessSetup` は `ArchivePreferencesStore.shared` をプロセス専用の suite へ向け、
+各テストの前に空にし、全テストの後に plist ごと消す。未完了の作業と staging の台帳もプロセス専用の一時領域へ向ける。
+アプリが起動時に作った `AppDelegate` は、差し替える前の store（`.standard`）を持ち続ける。書庫を開く既定の条件
+（`ReaderOptions.kaitoFinder` の辞書上限と電力の使用方針）も `.standard` から読むので、これらを変えた Mac ではテストの条件も変わる。
+AppKit が `.standard` へ書く autosave 値（一覧の列と並び順、ツールバーの配置、ウインドウの位置）だけは差し替えられないので、
+開始時に退避し、各テストの前に消し、全テストの後に戻す。
+
+**検査用ディスク。** FAT32 / exFAT / HFS+ / APFS での公開と編集のテストは、`VolumePublishTestDisk`（`Support/VolumePublishFixture.swift`）が
+`hdiutil` でディスクイメージを作って mount する。detach を main thread で待つ間は main run loop を回す。回さないと
+diskarbitrationd がテストホストの unmount の承認を 10 秒待ち、一回ごとにその時間が延びる。`hdiutil` は呼び出しごとに 60 秒で止め、
+作成は一度だけやり直す。それでも用意できなければテストを skip する。`KAITOFINDER_PROBE_DISK=1` を渡すと、呼び出しごとの時間を出力する。
+
 ## 11.5 配布(sandbox なし・notarize 済み)— 2026-09-15
 
 ユーザーの決定は「sandbox なし、notarize して配布」。現状と手順:
@@ -1575,7 +1682,8 @@ KVO で画面の状態を追従させる。HTTPS のフィードと Ed25519 公�
    分断すると直列より遅く(0.95x)、`solidGroup` で束ねるだけの実装は独立 entry が
    `-1` を共有するため ZIP を直列に落とす(0.99x)。正しい規則と数値は
    `Documentation/verification/2026-09-10-parallel-extraction.md`。
-   現状の `ExtractionService` は一要求一 reader の直列で、この伸びしろは未取得。
+   `ExtractionService` はこの規則で並列に展開する。対象は、ファイルとフォルダだけで、64 ファイル・8 MiB 以上あり、サイズがすべて分かる選択。
+   それより小さい選択、hard link や symlink を含む選択、保存前の変更がある文書、辞書上限を 1 GiB より大きくしたときは直列のまま。
 
 5. ~~**クラッシュ・強制終了の残骸。**~~ **解決(2026-09-16、Wave L)。** `.KaitoFinder-add-*`
    (公開の作業コピー)と `.KaitoFinder-new-*`(作成の仮出力)はアーカイブ・保存先と同じフォルダに
@@ -1598,9 +1706,9 @@ KVO で画面の状態を追従させる。HTTPS のフィードと Ed25519 公�
 > Parallel extraction through `reopen()` does scale — independent entries reach
 > 6.76x at eight workers because `pread` does not serialize — but splitting a
 > solid group is *slower* than serial, and bucketing purely by `solidGroup`
-> collapses a ZIP to one bucket because independent entries all share `-1`; the
-> engine is still one serial reader per request, so that speedup remains
-> unclaimed. Undo (§7.6) discarded both surveyed designs in favour of cloning the
+> collapses a ZIP to one bucket because independent entries all share `-1`. The
+> engine follows that rule for selections of at least 64 files and 8 MiB made only of
+> files and folders with known sizes, and stays serial otherwise. Undo (§7.6) discarded both surveyed designs in favour of cloning the
 > archive file itself into a same-volume temp slot: 0.2 ms and zero disk for
 > 1 GiB, versus an `NSFileVersion` store that would copy every 4 GiB archive per
 > edit and an in-memory entry stack that cannot restore deleted bytes.

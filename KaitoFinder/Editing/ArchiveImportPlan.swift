@@ -9,10 +9,12 @@ nonisolated struct ArchiveImportPlan: Sendable {
         var excludesHiddenFiles = false
         var excludesStagingFiles = false
 
-        func excludes(_ url: URL) -> Bool {
-            (excludesStagingFiles && url.lastPathComponent.hasPrefix(WorkAreaName.commonPrefix))
-                || (excludesDSStore && url.lastPathComponent == ".DS_Store")
-                || (excludesHiddenFiles && EntryNode.isHiddenName(url.lastPathComponent))
+        func excludes(_ url: URL) -> Bool { excludes(name: url.lastPathComponent) }
+
+        func excludes(name: String) -> Bool {
+            (excludesStagingFiles && name.hasPrefix(WorkAreaName.commonPrefix))
+                || (excludesDSStore && name == ".DS_Store")
+                || (excludesHiddenFiles && EntryNode.isHiddenName(name))
         }
     }
     struct Item: Sendable {
@@ -20,6 +22,16 @@ nonisolated struct ArchiveImportPlan: Sendable {
         let path: String
         let isDirectory: Bool
         var byteCount: UInt64 = 0
+
+        /// 走査した種類と byte 数を保ったまま、追加先フォルダの下のパスへ付け替える。
+        func rebased(under folder: String) -> Self {
+            folder.isEmpty ? self : Self(url: url, path: folder + "/" + path, isDirectory: isDirectory, byteCount: byteCount)
+        }
+
+        /// 一括追加に渡す形。フォルダは中身を読ませず、日時を指定しない空の directory にする。
+        var addition: ArchiveAddition {
+            ArchiveAddition(path: path, source: isDirectory ? .directory(modificationDate: nil) : .contents(of: url))
+        }
     }
     struct Failure: Sendable {
         let name: String
@@ -41,9 +53,11 @@ nonisolated struct ArchiveImportPlan: Sendable {
         return ArchivePath.precomposed(raw)
     }
 
+    /// `recordsSourceStamps` は、確認を挟む追加だけが使う。走査時の stat から `items` と同じ順の `sourceStamps` を作る。
+    /// 既定では空のままにし、確認のない追加に照合を増やさない。
     static func build(urls: [URL], folder: String, existing: [ArchiveEntry], progress: Progress,
                       options: Options = Options(), format: GyoshukuKit.ArchiveFormat = .zip,
-                      occupancy cached: ArchivePathOccupancy.Overlay? = nil) throws -> Self {
+                      occupancy cached: ArchivePathOccupancy.Overlay? = nil, recordsSourceStamps: Bool = false) throws -> Self {
         let target = folder.isEmpty ? "" : try path(folder, format: format)
         var occupied = Set<String>(), files = Set<String>()
         for entry in cached == nil ? existing : [] {
@@ -74,6 +88,7 @@ nonisolated struct ArchiveImportPlan: Sendable {
                     throw ExtractionFailure.refused(String(localized: "同じ名前の項目が既にあります: \(rootPath)。"))
                 }
                 var pending = [(url, rootPath)], batch: [Item] = [], names = Set<String>()
+                var stamps: [ArchiveImportSourceStamp] = []
                 while let (source, name) = pending.popLast() {
                     try checkCancellation(progress)
                     let key = try path(name, format: format)
@@ -88,16 +103,19 @@ nonisolated struct ArchiveImportPlan: Sendable {
                     }
                     batch.append(Item(url: source, path: key, isDirectory: kind == S_IFDIR,
                                       byteCount: kind == S_IFREG ? UInt64(max(0, info.st_size)) : 0))
+                    if recordsSourceStamps { stamps.append(ArchiveImportSourceStamp(source, info: info)) }
                     // リンクを再帰しない。writer が lstat でリンク自体を保存する。
                     if kind == S_IFDIR {
                         let children = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
-                            .filter { !options.excludes($0) }
-                            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-                        pending.append(contentsOf: children.reversed().map { ($0, key + "/" + $0.lastPathComponent) })
+                            .map { (url: $0, name: $0.lastPathComponent) }
+                            .filter { !options.excludes(name: $0.name) }
+                            .sorted { $0.name < $1.name }
+                        pending.append(contentsOf: children.reversed().map { ($0.url, key + "/" + $0.name) })
                     }
                 }
                 occupied.formUnion(names)
                 plan.items.append(contentsOf: batch)
+                plan.sourceStamps.append(contentsOf: stamps)
             } catch is CancellationError { throw CancellationError() }
             catch { plan.failures.append(Failure(name: url.lastPathComponent, reason: ArchiveErrorText.describe(error))) }
         }

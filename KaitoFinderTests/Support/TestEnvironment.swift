@@ -1,6 +1,7 @@
 import Foundation
 
-/// テストが読む環境変数の一覧。キーの名前と意味はここで一度だけ述べ、値の解釈（既定値、"1" か、空でないか）は
+/// 複数のテストが共有する環境変数の一覧。一つの probe だけが読む `KAITOFINDER_PROBE_*` は、読むファイルのコメントで述べる
+/// （Documentation/ui-integration-testing.md に一覧がある）。ここにあるキーの名前と意味はここで一度だけ述べ、値の解釈（既定値、"1" か、空でないか）は
 /// 読む側が持つ。xcodebuild には `TEST_RUNNER_` を前置して渡す（例: `TEST_RUNNER_KAITOFINDER_PERFORMANCE_PROBES=1`）。
 /// Tools/verify_*.py は .xctestrun の環境変数として渡す。
 nonisolated enum TestEnvironment {
@@ -63,6 +64,8 @@ nonisolated enum TestEnvironment {
         case previewCaptureRequest = "KAITOFINDER_PREVIEW_CAPTURE_REQUEST"
         /// 実際の保存パネルのボタンを外部ツールに押させる要求 file（Tools/verify_ui_integration.py）。未設定なら skip する。
         case nativeSaveRequest = "KAITOFINDER_NATIVE_SAVE_REQUEST"
+        /// 手入力後の形式変更の検査を複数のプロセスに分けるときの担当。"0/5" なら 5 つに分けた最初の分（Tools/verify_ui_integration.py）。未設定なら全組み合わせ。
+        case nativeSavePart = "KAITOFINDER_NATIVE_SAVE_PART"
         /// Finder と同じ実入力を外部ツールに送らせる要求 file（Tools/verify_finder_interactions.py）。未設定なら skip する。
         case finderInputRequest = "KAITOFINDER_FINDER_INPUT_REQUEST"
         /// 最近使った項目を起動をまたいで検査するときの段階（Tools/verify_ui_integration.py）。未設定なら skip する。

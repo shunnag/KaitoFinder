@@ -38,7 +38,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
         for nanos in stride(from: 269_568_531, to: 269_568_660, by: 1) {
             var times = [timespec(tv_sec: 1_700_000_000, tv_nsec: 0), timespec(tv_sec: 1_700_000_000, tv_nsec: nanos)]
             XCTAssertEqual(utimensat(AT_FDCWD, fixture.gate.path, &times, 0), 0)
-            let result = ArchiveSplitSaveResult(published: .init(gateURL: fixture.gate, layout: layout,
+            let result = ArchiveSplitSaveResult(published: .init(layout: layout,
                 identity: try ArchiveSetIdentity.capture(layout: layout), oldVolumesDisposal: .none,
                 usedExclusiveRenameFallback: false), reloadFailure: nil, recompressedZIP: false)
             XCTAssertEqual(result.modificationDate,
@@ -135,7 +135,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
         XCTAssertTrue(document.session!.requiresSplitRecovery)
         document.checkDeferredIdentityWhenKey()
         // Let the actor task that used to present the bogus external-change sheet run.
-        try await Task.sleep(for: .milliseconds(150))
+        try await assertStays({ window.attachedSheet == nil }, for: .milliseconds(150))
         XCTAssertNil(window.attachedSheet)
         let controller = try XCTUnwrap(document.windowControllers.first as? ArchiveWindowController)
         let item = NSMenuItem(title: "Save As", action: #selector(ArchiveWindowController.saveArchiveAs(_:)), keyEquivalent: "")
@@ -242,7 +242,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
             var plan = ArchiveCreationPlan(sources: [], destination: fixture.root.appendingPathComponent("saved.7z"), format: .sevenZip, existing: existing)
             plan.splitSchedule = .uniform(size: singleton ? 100_000 : UInt64(fixture.size))
             let gate = try ArchiveCreationTransaction.run(plan: plan, progress: Progress(), volumeIndex: fixture.index, metadataStore: fixture.metadata)
-            let saved = try ArchiveSession(url: gate, allowsSplitSave: true, volumeMetadataStore: fixture.metadata)
+            let saved = try ArchiveSession(url: gate, splitEditing: .onSave, volumeMetadataStore: fixture.metadata)
             let layout = try XCTUnwrap(saved.volumeLayout)
             await saved.close()
             for volume in layout.volumes {
@@ -254,7 +254,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
             for stem in ["renamed", "duplicate"] {
                 for immediate in [false, true] {
                     let opened = try ArchiveSession(url: fixture.root.appendingPathComponent(stem + ".7z.001"),
-                        allowsSplitSave: !immediate, allowsImmediateSplitSave: immediate, volumeMetadataStore: fixture.metadata)
+                        splitEditing: immediate ? .immediate : .onSave, volumeMetadataStore: fixture.metadata)
                     XCTAssertTrue(opened.capabilities.canEdit, "\(stem): \(String(describing: opened.capabilities.readOnlyReason))")
                     XCTAssertNotEqual(opened.capabilities.refusal, .mixedVolumes)
                     await opened.close()
@@ -282,7 +282,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
         XCTAssertEqual(utimensat(AT_FDCWD, fixture.gate.path, &times, 0), 0)
         XCTAssertEqual(try ArchiveSetIdentity.capture(layout: layout), before)
         XCTAssertNil(try store.entry(for: fixture.gate), "Stale cache must be ignored, not interpreted as mixed")
-        let opened = try ArchiveSession(url: fixture.gate, allowsSplitSave: true, volumeMetadataStore: store)
+        let opened = try ArchiveSession(url: fixture.gate, splitEditing: .onSave, volumeMetadataStore: store)
         XCTAssertNil(opened.volumeLayout?.savedSchedule)
         XCTAssertTrue(opened.capabilities.canEdit)
     }
@@ -311,8 +311,7 @@ nonisolated final class SplitSaveRecoveryUITests: XCTestCase {
             try fixture.newBytes.write(to: publication.workURL)
             if direction == "commit" {
                 let result = try publication.publish(progress: Progress())
-                guard case .committed(let warning) = result.outcome else { return XCTFail("committed") }
-                XCTAssertNotNil(warning)
+                XCTAssertNotNil(result.cleanupFailure)
                 try fixture.assertNew()
             } else {
                 XCTAssertThrowsError(try publication.publish(progress: Progress())) { error in
