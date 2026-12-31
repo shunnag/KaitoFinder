@@ -1065,6 +1065,8 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
 
     /// 健全な書庫でも、どこが壊れた書庫でも、どの項目の後にどの項目を読んでも、新しい reader と同じ内容と失敗の理由になる。
     @MainActor func testSolidRARItemsReadTheSameAsWithANewReaderAfterAnyOtherItem() async throws {
+        // 前のテストが残した reader は、最長 15 秒、予約を持ち続ける。
+        try await waitForFreeHistory()
         var outcomes: [Outcome] = []
         for path in ["rar13/solid.rar", "rar15/solid.rar", "rar20/solid.rar", "rar4/solid_lz_rar300.rar", "rar4/r0-ppmd-solid.rar",
                      "rar5/file-copy-solid.rar"] {
