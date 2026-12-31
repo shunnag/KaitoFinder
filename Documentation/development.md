@@ -14,7 +14,7 @@ KaitoFinder は「一覧のできる圧縮ソフト」ではなく、**名前空
 
 ## バージョン
 
-[KaitoFinder 0.14.1（build 31）](releases/0.14.1.md) には KaitoKit 0.26.0、GyoshukuKit 0.21.0、[Sparkle 2.11.0](verification/2026-12-15-sparkle-2.11.0.md) を同梱。
+[KaitoFinder 0.15.0（build 32）](releases/0.15.0.md) には KaitoKit 0.28.0、GyoshukuKit 0.22.0、[Sparkle 2.11.0](verification/2026-12-15-sparkle-2.11.0.md) を同梱。
 
 ## 配布
 
@@ -94,7 +94,7 @@ PR と push は 26 言語の描画検査を 6 言語、7z の凍結行列を代�
 
 ## アーカイブ処理の技術詳細
 
-利用者向け文書から分離した実装上の補足。0.14.1 時点の挙動と設計の前提を保持する。
+利用者向け文書から分離した実装上の補足。0.15.0 時点の挙動と設計の前提を保持する。
 
 ### 読み取りと形式の補足
 
