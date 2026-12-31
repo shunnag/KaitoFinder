@@ -601,7 +601,7 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
                 try await scenarioWait { save.controller.format == target && !save.isReconfiguring && save.panel.isVisible }
                 XCTAssertEqual(save.controller.format, target)
                 XCTAssertNil(response, "Changing formats must not end the save operation")
-                XCTAssertEqual(save.panel.directoryURL?.resolvingSymlinksInPath(), directory.url.resolvingSymlinksInPath())
+                XCTAssertEqual(save.panel.directoryURL?.reportedPath, directory.url.resolvingSymlinksInPath().reportedPath)
                 XCTAssertEqual(save.panel.tagNames, ["Archive verification"])
                 if initial == .zip, target == .tarGzip {
                     var selected = target
@@ -619,14 +619,19 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
                 }
                 let renameWithoutExtension = (initial == .zip && target == .tarXZ)
                     || (initial == .tarGzip && target == .tarBzip2)
-                let renameAndSaveImmediately = initial == .zip && target == .tarXZ
-                if renameWithoutExtension && !renameAndSaveImmediately {
+                if renameWithoutExtension {
                     let edit: [String: Any] = ["pid": getpid(), "saveTitle": "Save", "editOnly": true,
                                               "expectedName": enteredStem + "." + outputExtension,
                                               "enteredName": "retitled"]
                     try JSONSerialization.data(withJSONObject: edit).write(to: request, options: .atomic)
                     try await scenarioWait { FileManager.default.fileExists(atPath: completed.path) }
                     try FileManager.default.removeItem(at: completed)
+                    // 名前は、別プロセスから少し遅れてパネルに届き、それを受けて形式が決まる。届くのと同時に「保存」を押すと、
+                    // システムが前の形式のまま名前を断ることがあるので、どちらも揃ってから押す。
+                    try await scenarioWait {
+                        save.panel.nameFieldStringValue == "retitled" && save.panel.isExtensionHidden
+                            && save.panel.currentContentType == save.controller.allowedContentTypes.first
+                    }
                 }
                 let finalName = (renameWithoutExtension ? "retitled" : enteredStem) + "." + outputExtension
                 let destination = directory.url.appendingPathComponent(finalName)
@@ -634,17 +639,14 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
                 let sentinel = Data("Original verification file".utf8)
                 if overwrite { try sentinel.write(to: destination) }
                 var confirmation: [String: Any] = ["pid": getpid(), "saveTitle": "Save",
-                    "expectedName": renameAndSaveImmediately ? enteredStem + "." + outputExtension
-                        : renameWithoutExtension ? "retitled" : finalName]
-                confirmation["expectedTag"] = "Archive verification"
-                if renameAndSaveImmediately { confirmation["enteredName"] = "retitled" }
+                    "expectedName": renameWithoutExtension ? "retitled" : finalName, "expectedTag": "Archive verification"]
                 if overwrite { confirmation["confirmationText"] = finalName }
                 try JSONSerialization.data(withJSONObject: confirmation)
                     .write(to: request, options: .atomic)
                 try await scenarioWait { response != nil }
                 XCTAssertEqual(response, .OK)
                 XCTAssertEqual(save.panel.url?.lastPathComponent, finalName)
-                XCTAssertEqual(save.panel.url?.deletingLastPathComponent().resolvingSymlinksInPath(), directory.url.resolvingSymlinksInPath())
+                XCTAssertEqual(save.panel.url?.deletingLastPathComponent().reportedPath, directory.url.resolvingSymlinksInPath().reportedPath)
                 if overwrite { XCTAssertEqual(try Data(contentsOf: destination), sentinel) }
             }
         }
@@ -705,7 +707,7 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
             XCTAssertEqual(response, .OK)
             let url = try XCTUnwrap(save.panel.url)
             XCTAssertEqual(url.lastPathComponent, finalName)
-            XCTAssertEqual(url.deletingLastPathComponent().resolvingSymlinksInPath(), directory.url.resolvingSymlinksInPath())
+            XCTAssertEqual(url.deletingLastPathComponent().reportedPath, directory.url.resolvingSymlinksInPath().reportedPath)
             XCTAssertEqual(save.baseDestination(url).lastPathComponent, renamed)
         }
     }
@@ -784,7 +786,7 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
                 try await waitUntilStable([save.panel, parent].compactMap { $0 }, for: .milliseconds(400))
                 XCTAssertEqual(save.encryptionSettings.password, "Archive verification password")
                 XCTAssertEqual(save.passwordFields.verifyField.stringValue, "Archive verification password")
-                XCTAssertEqual(save.panel.directoryURL?.resolvingSymlinksInPath(), directory.url.resolvingSymlinksInPath())
+                XCTAssertEqual(save.panel.directoryURL?.reportedPath, directory.url.resolvingSymlinksInPath().reportedPath)
                 XCTAssertEqual(save.panel.tagNames, ["Archive verification"])
                 XCTAssertEqual(save.panel.isExpanded, expanded)
                 XCTAssertEqual(save.panel.frame.width, initialFrame.width, accuracy: 1)
@@ -893,4 +895,10 @@ extension ArchiveCreationUITests {
         await document.sessionCleanup?.value
         await document.undoCleanup?.value
     }
+}
+
+nonisolated private extension URL {
+    /// 表示中のパネルが返す場所を比べるためのパス。パネルは一時的に「書類」を返すことがあり、`resolvingSymlinksInPath()` はその
+    /// フォルダを読んでしまうので、テストのフォルダに付く `/private` だけを文字列として外す。
+    var reportedPath: String { path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path }
 }

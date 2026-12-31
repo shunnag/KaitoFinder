@@ -793,7 +793,8 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     /// 閉じたパネルを新しいパネルに替える。アクセサリと `FilenameChange` の設定は呼び出し側が移す。
     ///
     /// 名前や場所は表示前にしか設定できない。中身を描く別プロセスが片付けを終えるまで、閉じたパネルは設定できる段階に戻らず、
-    /// それを知る公開 API もない。先に設定すると値が捨てられ、古い名前のまま保存もキャンセルもできないパネルが開く。
+    /// それを知る公開 API もない。先に設定すると値が捨てられることがあり、名前やタグが失われる場合と、「保存」を押しても応答が
+    /// 返らない場合とを測定で確かめた。
     private func replacePanel() {
         let closed = panel
         closed.delegate = nil
