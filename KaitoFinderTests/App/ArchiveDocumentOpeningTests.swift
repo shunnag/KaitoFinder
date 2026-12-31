@@ -210,6 +210,75 @@ nonisolated final class ArchiveDocumentOpeningTests: XCTestCase {
         XCTAssertEqual(delegate.welcomeWindowController?.window?.isVisible, true)
     }
 
+    @MainActor func testLaunchOptionValuesAreIgnoredAndKeepWelcomeEligible() throws {
+        let suite = try ArchivePreferencesTestDefaults()
+        let delegate = AppDelegate(preferencesStore: ArchivePreferencesStore(defaults: suite.defaults))
+        for arguments in [["-NSDocumentRevisionsDebugMode", "YES", "-last"], ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"],
+                          ["--level", "1"], ["--", "missing-" + UUID().uuidString], ["--"]] {
+            var presented: [NSError] = []
+            XCTAssertFalse(delegate.openLaunchArguments(arguments) { presented.append($0) }, "\(arguments)")
+            XCTAssertEqual(presented, [], "\(arguments)")
+        }
+        var presented: [NSError] = []
+        let hadFiles = delegate.openLaunchArguments(["-ApplePersistenceIgnoreState", "YES"]) { presented.append($0) }
+        XCTAssertFalse(hadFiles)
+        XCTAssertEqual(presented, [])
+        delegate.showWelcomeForLaunch(Notification(name: NSApplication.didFinishLaunchingNotification,
+            userInfo: [NSApplication.launchIsDefaultUserInfoKey: true]), argumentsHadFiles: hadFiles)
+        defer { delegate.welcomeWindowController?.close() }
+        XCTAssertEqual(delegate.welcomeWindowController?.window?.isVisible, true)
+    }
+
+    @MainActor func testExistingArchiveNameAfterLaunchOptionIsOpened() async throws {
+        let directory = try fixtureDirectory(), archive = directory.url.appendingPathComponent("launch.zip")
+        try directory.run(ExternalTool.zip, ["-q", "-D", archive.path, "note.txt"])
+        try requireDocumentTypeLookup(archive)
+        let suite = try ArchivePreferencesTestDefaults()
+        let delegate = AppDelegate(preferencesStore: ArchivePreferencesStore(defaults: suite.defaults))
+        // 相対名の URL は作業ディレクトリ（/private/var/…）を基点にするため、シンボリックリンクを解決して比べる。
+        let expected = archive.resolvingSymlinksInPath().path
+        func openedDocument() -> ArchiveDocument? {
+            NSDocumentController.shared.documents.first { $0.fileURL?.resolvingSymlinksInPath().path == expected } as? ArchiveDocument
+        }
+        addTeardownBlock { @MainActor in
+            if let document = openedDocument() {
+                document.close()
+                await document.undoCleanup?.value
+                await document.materializationCleanup?.value
+                await document.sessionCleanup?.value
+            }
+            withExtendedLifetime(directory) {}
+        }
+        let missing = "missing-" + UUID().uuidString
+        var presented: [NSError] = [], hadFiles = false
+        do {
+            // "/" を含まない名前が実在する場合を作る。引数の解釈は同期なので、作業ディレクトリはすぐに戻す。
+            let manager = FileManager.default, previous = manager.currentDirectoryPath
+            XCTAssertTrue(manager.changeCurrentDirectoryPath(directory.url.path))
+            defer { XCTAssertTrue(manager.changeCurrentDirectoryPath(previous)) }
+            hadFiles = delegate.openLaunchArguments(["-foo", archive.lastPathComponent, missing]) { presented.append($0) }
+        }
+        XCTAssertTrue(hadFiles)
+        XCTAssertEqual(presented.map { ($0.userInfo[NSURLErrorKey] as? URL)?.lastPathComponent }, [missing])
+        try await waitUntil(timeout: .seconds(5), "渡した書庫の文書とウインドウが開くこと") {
+            openedDocument()?.windowControllers.first?.window != nil
+        }
+        XCTAssertNotNil(openedDocument()?.session)
+    }
+
+    @MainActor func testMissingLaunchNameIsReportedUnlessItIsTheFirstOptionValue() throws {
+        let suite = try ArchivePreferencesTestDefaults()
+        let delegate = AppDelegate(preferencesStore: ArchivePreferencesStore(defaults: suite.defaults))
+        let value = "value-" + UUID().uuidString, missing = "missing-" + UUID().uuidString
+        for arguments in [[missing], [missing, "-foo", value], ["-foo", value, missing]] {
+            var presented: [NSError] = []
+            XCTAssertFalse(delegate.openLaunchArguments(arguments) { presented.append($0) }, "\(arguments)")
+            XCTAssertEqual(presented.map(\.domain), [NSCocoaErrorDomain], "\(arguments)")
+            XCTAssertEqual(presented.map(\.code), [NSFileNoSuchFileError], "\(arguments)")
+            XCTAssertEqual(presented.map { $0.userInfo[NSURLErrorKey] as? URL }, [URL(fileURLWithPath: missing)], "\(arguments)")
+        }
+    }
+
     private func requireDocumentTypeLookup(_ url: URL) throws {
         do { _ = try url.resourceValues(forKeys: [.contentTypeKey]) }
         catch {

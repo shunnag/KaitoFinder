@@ -451,7 +451,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func openLaunchArguments(_ arguments: [String], present: (NSError) -> Void) -> Bool {
         var argumentsHadFiles = false
-        for argument in arguments where !argument.hasPrefix("-") {
+        for (previous, argument) in zip([""] + arguments, arguments) where !argument.hasPrefix("-") {
+            // UserDefaults を上書きする起動引数は「-key value」の組で渡され（Xcode も使う）、AppKit はそれを取り除かない。
+            // オプションの直後にあり、"/" を含まず実在もしない引数は、その値とみなして黙って読み飛ばす。
+            if previous.hasPrefix("-"), !argument.contains("/"), !FileManager.default.fileExists(atPath: argument) { continue }
             let url = URL(fileURLWithPath: argument)
             guard FileManager.default.fileExists(atPath: url.path) else {
                 present(NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError,
