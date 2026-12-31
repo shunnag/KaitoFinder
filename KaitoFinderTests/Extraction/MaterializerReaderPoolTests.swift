@@ -8,7 +8,8 @@ import XCTest
 
 /// 一つの文書の項目を続けて実体化したとき（クイックルック・サイドバー・サムネイル・「開く」）に、どの順番で読んでも、項目ごとに
 /// reader を作り直して読むのと同じ内容と失敗の理由になることを確かめる。
-/// 書庫は GyoshukuKit の writer で作り、ほかの形式は KaitoKit の Fixtures（TestPaths.kaitoKitFixtures）を使う。
+/// 書庫は GyoshukuKit の writer で作り、ほかの形式は KaitoKit の Fixtures（TestPaths.kaitoKitFixtures）を使う。どちらにもない形の
+/// RAR は Fixtures/RAR に置く。
 nonisolated final class MaterializerReaderPoolTests: XCTestCase {
     private enum Outcome: Equatable, CustomStringConvertible {
         case bytes(Data), failed(String)
@@ -104,6 +105,12 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         })
     }
 
+    /// 64 byte の `data` の繰り返し。Fixtures/RAR の書庫の項目に使う。
+    private static func repeatedData(_ index: Int, count: Int) -> Data {
+        let pattern = data(index, count: 64)
+        return Data((0..<count).map { pattern[$0 % 64] })
+    }
+
     private static func write(_ items: [(name: String, data: Data)], to url: URL, format: GyoshukuKit.ArchiveFormat,
                               options: WriterOptions = .init()) throws {
         let writer = try ArchiveWriter.create(url: url, format: format, options: options)
@@ -129,8 +136,8 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         }
     }
 
-    private static func fixture(_ path: String) throws -> Data {
-        let url = TestPaths.kaitoKitFixtures.appendingPathComponent(path)
+    private static func fixture(_ path: String, in fixtures: URL = TestPaths.kaitoKitFixtures) throws -> Data {
+        let url = fixtures.appendingPathComponent(path)
         if FileManager.default.fileExists(atPath: url.path) { return try Data(contentsOf: url) }
         let encoded = try Data(contentsOf: url.appendingPathExtension("b64"))
         let bytes = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters), path)
@@ -138,6 +145,13 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         // 大きなイメージは KaitoKit 側の規約どおり gzip + base64 で収録されている。
         let gzip = try ArchiveReader.open(data: bytes, options: .kaitoFinder())
         return try gzip.read(XCTUnwrap(gzip.entries.first, path))
+    }
+
+    /// Fixtures/RAR の書庫を directory に書き出す。
+    private static func writeRAR(_ name: String, in directory: ArchiveTestDirectory) throws -> URL {
+        let archive = directory.url.appendingPathComponent(name.hasSuffix(".gz") ? String(name.dropLast(3)) : name)
+        try fixture("RAR/" + name, in: TestPaths.fixtures).write(to: archive)
+        return archive
     }
 
     /// 順方向、逆方向、同じ項目の繰り返し、離れた項目への行き来のどれでも、作り直した reader と同じ結果になる。
@@ -540,7 +554,7 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
             }
         }
 
-        private func sample() -> Bool {
+        @discardableResult func sample() -> Bool {
             let reserved = FinderArchiveLimits.decodeMemory.capacity - MaterializerReaderPoolTests.availableDecodeMemory
             return state.withLock { $0.peak = max($0.peak, reserved); return !$0.stopped }
         }
@@ -579,7 +593,8 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         let opened = Self.availableDecodeMemory
         let payload = try XCTUnwrap(name.map { name in payloads.first { $0.path.hasSuffix(name) } } ?? payloads[payloads.count / 2],
                                     title, file: file, line: line)
-        let outcome = await subject.materialized(payload)
+        // 項目を読む間の予約は書き出すたびにも調べ、別の thread が動かないうちに読み終えても見落とさない。
+        let outcome = await subject.materialized(payload, didWrite: { _ in sampler.sample() })
         guard case .bytes = outcome else { return XCTFail("\(title): \(outcome)", file: file, line: line) }
         // 先読みの予約は読み終えた後も続くので、落ち着くまで調べ続ける。
         try await waitUntilStable { Self.availableDecodeMemory }
@@ -671,31 +686,24 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
         try await assertParkedReader(of: archive, in: directory, reads: "middle.bin", decodesInParallel: true)
     }
 
-    /// rar は ~/.local に入れてある環境だけで使う。RAR4 の書庫は、RAR 6 までの rar でしか作れない。
-    private static let rar = NSHomeDirectory() + "/.local/bin/rar", rar6 = NSHomeDirectory() + "/.local/opt/rar-6.24/rar"
-
+    /// middle.bin は圧縮した長さが 64 KiB を超えるので、KaitoKit が並列に復号する。
     @MainActor func testParkedReaderOfASolidRAR5ArchiveHoldsNoDecodeMemory() async throws {
-        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("solid-rar5.rar")
-        try Self.write(Self.largeItems, with: Self.rar, ["a", "-idq", "-ma5", "-s", archive.path, "."], in: directory)
+        let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR("solid-rar5.rar.gz", in: directory)
         try await assertParkedReader(of: archive, in: directory, reads: "middle.bin", decodesInParallel: true)
     }
 
     @MainActor func testParkedReaderOfASolidRAR4ArchiveHoldsNoDecodeMemory() async throws {
-        let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent("solid-rar4.rar")
-        try Self.write(Self.largeItems, with: Self.rar6, ["a", "-idq", "-ma4", "-s", archive.path, "."], in: directory)
+        let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR("solid-rar4.rar.gz", in: directory)
         try await assertParkedReader(of: archive, in: directory, reads: "middle.bin", decodesInParallel: false)
     }
 
     /// solid でない RAR は、7z と同じように読み取りのたびに reader を開く。reader は読んだ項目の先を復号しておくが、読み終えたら
     /// 手放すので、先に復号した項目の予約は残らない。
     @MainActor func testNonSolidRARReadsOpenAReaderEachAndHoldNoDecodeMemoryAfterwards() async throws {
-        let part = Self.data(1, count: 1 << 20)
-        let items = (0..<2 * ProcessInfo.processInfo.activeProcessorCount + 4).map {
-            (name: String(format: "item%03d.bin", $0), data: part.prefix($0 < 3 ? 9_000 + $0 : part.count - $0))
-        }
-        for (name, tool, version) in [("rar5.rar", Self.rar, "-ma5"), ("rar4.rar", Self.rar6, "-ma4")] {
-            let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name)
-            try Self.write(items, with: tool, ["a", "-idq", version, "-s-", "-m1", "-md4m", archive.path] + items.map(\.name), in: directory)
+        // 先読みは続く項目を二つずつまとめて復号する。worker が 32 あっても、すべてに行き渡る数にする。
+        let items = (0..<68).map { (name: String(format: "item%03d.bin", $0), count: $0 < 3 ? 9_000 + $0 : (1 << 20) - $0) }
+        for name in ["independent-rar5.rar.gz", "independent-rar4.rar.gz"] {
+            let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR(name, in: directory)
             try await waitForFreeDecodeMemory()
             let capacity = FinderArchiveLimits.decodeMemory.capacity, available = Mutex(capacity)
             let subject = try Subject(archive, in: directory), entries = await subject.session.entries()
@@ -705,7 +713,7 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
                 let outcome = await subject.materialized(try await subject.payload(items[index].name), didWrite: { _ in
                     available.withLock { $0 = min($0, Self.availableDecodeMemory) }
                 })
-                XCTAssertEqual(outcome, .bytes(items[index].data), "\(name): \(index)")
+                XCTAssertEqual(outcome, .bytes(Self.repeatedData(1, count: items[index].count)), "\(name): \(index)")
                 // 先読みを始めていなければ、読み終えた後に何も残らないことに意味がない。最初に読む小さな項目の復号は、何も予約しない。
                 XCTAssertLessThan(available.withLock { $0 }, capacity, "\(name): \(index)")
                 XCTAssertEqual(subject.openCount, read + 1, name)
@@ -824,11 +832,9 @@ nonisolated final class MaterializerReaderPoolTests: XCTestCase {
 
     /// solid group の外の項目を読む間も、残してある reader は使わず、手放しもしない。その後の group の項目は、その reader で読む。
     func testRARReadsOutsideASolidGroupLeaveTheRetainedReader() async throws {
-        let items = (0..<5).map { (name: "item\($0).bin", data: Self.data($0 + 7, count: 100_000 + $0)) }
-        for (name, tool, version) in [("rar5.rar", Self.rar, "-ma5"), ("rar4.rar", Self.rar6, "-ma4")] {
-            let directory = try ArchiveTestDirectory(), archive = directory.url.appendingPathComponent(name)
-            // 二つずつ group にするので、最後の一つはどの group にも入らない。
-            try Self.write(items, with: tool, ["a", "-idq", version, "-s2", "-ds", archive.path] + items.map(\.name), in: directory)
+        let items = (0..<5).map { (name: "item\($0).bin", data: Self.repeatedData($0 + 7, count: 1_000 + $0)) }
+        for name in ["groups-rar5.rar", "groups-rar4.rar"] {
+            let directory = try ArchiveTestDirectory(), archive = try Self.writeRAR(name, in: directory)
             for limit in [1, 2] {
                 let subject = try Subject(archive, in: directory, maximumIdleReaders: limit), entries = await subject.session.entries()
                 XCTAssertEqual(entries.map(\.solidGroup), [0, 0, 2, 2, -1], name)
