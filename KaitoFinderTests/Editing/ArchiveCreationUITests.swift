@@ -652,6 +652,64 @@ nonisolated final class ArchiveCreationUITests: XCTestCase {
         }
     }
 
+    /// 拡張子を隠している間の名前欄は、最後の拡張子だけか、本体だけを返す。そこから分割を始めても、保存する名前には拡張子がすべて付く。
+    @MainActor func testPresentedSplitKeepsTheWholeExtensionThatWasHidden() async throws {
+        guard let path = TestEnvironment.value(.nativeSaveRequest) else {
+            throw XCTSkip("Run Tools/verify_ui_integration.py for native Save confirmation")
+        }
+        let request = URL(fileURLWithPath: path), completed = request.deletingPathExtension().appendingPathExtension("done")
+        // 分割するまでに選ぶ形式と、分割してから選ぶ形式。typed は拡張子を付けずに入力する名前。
+        let cases: [(source: String, initial: GyoshukuKit.ArchiveFormat, typed: String?, before: GyoshukuKit.ArchiveFormat?,
+                     after: GyoshukuKit.ArchiveFormat?, endsSplit: Bool, name: String)] = [
+            ("review.zip", .tarGzip, nil, nil, nil, true, "review.tar.gz.001"),
+            ("review.zip", .tarXZ, nil, nil, .sevenZip, false, "review.7z"),
+            ("photos.gz.zip", .tarCompress, nil, nil, .tarGzip, true, "photos.gz.tar.gz.001"),
+            ("review.tar.gz", .zip, "edited.v2", .tarBzip2, nil, true, "edited.v2.tar.bz2.001")]
+        for (source, initial, typed, before, after, endsSplit, name) in cases {
+            let directory = try ArchiveTestDirectory(), existing = directory.url.appendingPathComponent(source)
+            try Data(count: 100_000).write(to: existing)
+            let suite = try ArchivePreferencesTestDefaults(), store = ArchivePreferencesStore(defaults: suite.defaults)
+            store.preferences.defaultFormat = initial
+            let save = ArchiveSavePanel(sources: [], existingURL: existing, store: store)
+            let choices = try XCTUnwrap(save.splitControls).choices
+            save.panel.prompt = "Save"
+            let parent = documentWindow()
+            var response: NSApplication.ModalResponse?
+            save.begin(on: parent) { response = $0 }
+            defer { save.cancel(); parent.close() }
+            func settle() async throws {
+                try await scenarioWait { !save.isReconfiguring && save.panel.isVisible && save.panel.sheetParent === parent }
+                XCTAssertNil(response, "Changing the choices must not end the save operation")
+            }
+            func choose(_ popup: NSPopUpButton, _ index: Int) async throws {
+                popup.selectItem(at: index)
+                XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
+                try await settle()
+            }
+            try await settle()
+            if let typed {
+                let payload: [String: Any] = ["pid": getpid(), "saveTitle": "Save", "editOnly": true, "enteredName": typed,
+                                             "expectedName": ArchiveCreationPlan.archiveStem(for: existing)]
+                try JSONSerialization.data(withJSONObject: payload).write(to: request, options: .atomic)
+                try await scenarioWait { FileManager.default.fileExists(atPath: completed.path) }
+                try FileManager.default.removeItem(at: completed)
+                try await scenarioWait { save.panel.nameFieldStringValue == typed }
+            }
+            XCTAssertTrue(save.panel.isExtensionHidden, source)
+            if let before { try await choose(save.formatPopup, try XCTUnwrap(ArchivePreferences.formats.firstIndex(of: before))) }
+            try await choose(choices, choices.numberOfItems - 1)
+            if let after { try await choose(save.formatPopup, try XCTUnwrap(ArchivePreferences.formats.firstIndex(of: after))) }
+            if !endsSplit { try await choose(choices, 0) }
+            let confirmation: [String: Any] = ["pid": getpid(), "saveTitle": "Save", "expectedName": name]
+            try JSONSerialization.data(withJSONObject: confirmation).write(to: request, options: .atomic)
+            try await scenarioWait { response != nil }
+            XCTAssertEqual(response, .OK)
+            let url = try XCTUnwrap(save.panel.url)
+            XCTAssertEqual(url.lastPathComponent, name)
+            XCTAssertEqual(url.deletingLastPathComponent().reportedPath, directory.url.resolvingSymlinksInPath().reportedPath)
+        }
+    }
+
     /// 分割の切り替えと形式の変更は、どちらも名前を変えて開き直す。.001 を付け外ししながら続けても、見える名前と確定した URL が合う。
     /// 分割は開いている書庫の保存でだけ選べるので、実際と同じく、書庫のウインドウのシートで確かめる。
     @MainActor func testPresentedSplitSavePanelRenamesTheFirstVolumeAcrossChanges() async throws {

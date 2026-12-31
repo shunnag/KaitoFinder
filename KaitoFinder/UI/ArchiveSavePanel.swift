@@ -159,6 +159,18 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     private let fixedLevelNote: NSTextField
     /// `init` で作り、パネルを替えても使い続けるアクセサリ。
     private var accessory: ArchiveSaveAccessoryView?
+    /// いま保存したときに付く名前。分割の `.001` は含めない。
+    ///
+    /// 拡張子を隠している間の名前欄は、候補のままなら最後の拡張子だけを、入力し直した後は本体だけを返す。どちらにも形式の拡張子をすべて付ける。
+    private var completeFilename: String {
+        let entered = panel.nameFieldStringValue, base = Self.strippingFirstVolumeSuffix(entered)
+        // 先頭巻の名前には、隠している設定のままでも拡張子がすべて付いている。
+        let isFirstVolume = base != entered && controller.filenameStem(base) != base
+        guard panel.isExtensionHidden, !isFirstVolume, !entered.isEmpty else { return base }
+        return (entered == configuredFilename ? suggestedStem : entered) + "." + controller.filenameExtension
+    }
+    /// 拡張子を隠して開くときの名前。AppKit が隠すのは最後の拡張子だけなので、本体にはそれだけを付ける。
+    private var suggestedFilename: String { suggestedStem + "." + controller.filenameExtension.split(separator: ".").last! }
     /// パネルに付いているアクセサリ。最初に渡す前と、名前の変更で一時的に外している間は nil。
     private var installedAccessory: ArchiveSaveAccessoryView? { panel.accessoryView === accessory ? accessory : nil }
     private let bundle: Bundle
@@ -248,10 +260,8 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         panel.isExtensionHidden = true
         // 初期表示では AppKit が最後の拡張子だけを隠す。
         // 本体を残し、保存時の完全な拡張子は currentContentType に任せる。
-        let stem = ArchiveSavePanelController.filenameStem(suggestedName, format: controller.format)
-        let suffix = controller.filenameExtension.split(separator: ".").last!
-        suggestedStem = stem
-        configuredFilename = stem + "." + suffix
+        suggestedStem = ArchiveSavePanelController.filenameStem(suggestedName, format: controller.format)
+        configuredFilename = suggestedFilename
         panel.nameFieldStringValue = configuredFilename
         formatPopup.addItems(withTitles: ArchiveSavePanelController.formats.map { ArchiveSavePanelController.title(for: $0, bundle: bundle) })
         if controller.offersSingleStream {
@@ -291,7 +301,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         splitControls?.didChange = { [weak self] in self?.changeSplitChoice() }
         refreshSplitContentType()
         if splitControls?.isSplitting == true {
-            configuredFilename = Self.appendingFirstVolumeSuffix(configuredFilename)
+            configuredFilename = Self.appendingFirstVolumeSuffix(completeFilename)
             panel.nameFieldStringValue = configuredFilename
         }
     }
@@ -406,9 +416,8 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
     }
 
     private func changeSplitChoice() {
-        let entered = panel.nameFieldStringValue
-        let base = Self.strippingFirstVolumeSuffix(entered)
-        let name = splitControls?.isSplitting == true ? Self.appendingFirstVolumeSuffix(base) : base
+        let entered = panel.nameFieldStringValue, isSplitting = splitControls?.isSplitting == true
+        let name = isSplitting ? Self.appendingFirstVolumeSuffix(completeFilename) : Self.strippingFirstVolumeSuffix(entered)
         refreshSplitContentType()
         guard name != entered else { return }
         if panel.isVisible, completionHandler != nil {
@@ -417,8 +426,9 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
             panel.animationBehavior = .none
             panel.cancel(nil)
         } else {
-            configuredFilename = name
-            panel.nameFieldStringValue = name
+            // 開く前に分割をやめた候補は、拡張子を隠して開くときの形に戻す。
+            configuredFilename = !isSplitting && entered == configuredFilename ? suggestedFilename : name
+            panel.nameFieldStringValue = configuredFilename
         }
     }
 
@@ -744,7 +754,7 @@ final class ArchiveSavePanel: NSObject, NSOpenSavePanelDelegate {
         if !panel.isVisible, splitControls?.isSplitting != true {
             let entered = panel.nameFieldStringValue
             if entered == configuredFilename, panel.isExtensionHidden {
-                configuredFilename = suggestedStem + "." + controller.filenameExtension.split(separator: ".").last!
+                configuredFilename = suggestedFilename
             } else {
                 configuredFilename = controller.filenameByChangingFormat(entered, previousExtension: previousExtension)
                 suggestedStem = controller.filenameStem(configuredFilename)

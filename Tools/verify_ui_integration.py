@@ -170,6 +170,7 @@ def main():
                     "-o", str(output / "press-verification-save")], check=True)
     native_selection = ["ArchiveCreationUITests/testPresentedCompressedTarSavePanelAcceptsExactFilenameAndSwitchesFromEncryption",
                         "ArchiveCreationUITests/testPresentedSavePanelSwitchesEveryFormatWithoutDuplicatingExtensions",
+                        "ArchiveCreationUITests/testPresentedSplitKeepsTheWholeExtensionThatWasHidden",
                         "ArchiveCreationUITests/testPresentedSplitSavePanelRenamesTheFirstVolumeAcrossChanges",
                         "ArchiveCreationUITests/testPresentedSavePanelPreservesSettingsAndCancellationAcrossFilenameChanges",
                         "ArchiveCreationUITests/testPresentedSavePanelPreservesTypedNamesAndConfirmsTheExactOverwrite"]
